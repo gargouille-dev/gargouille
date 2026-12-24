@@ -738,6 +738,20 @@ item.more:
   en: "More"
 item.copy_link:
   en: "Copy link"
+link.comment:
+  en: "(comment)"
+link.code_comment:
+  en: "(code comment)"
+link.review:
+  en: "(review)"
+link.files:
+  en: "(files)"
+link.file:
+  en: "(file)"
+link.commit:
+  en: "(commit %{sha})"
+link.commits:
+  en: "(commits)"
 item.link_to_session:
   en: "Link to this session"
 item.unlink_from_session:

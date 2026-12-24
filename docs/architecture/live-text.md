@@ -8,8 +8,9 @@ Read this to work on live item chips and references in text, Markdown images, or
   in the update the rows change in, so a pull request merged changes in its inbox row, a chip in
   a conversation and an `@` suggestion in the same frame. Components look entities up while they
   draw and never make one: an item the inbox does not hold stays text (a link to it, a
-  link), and shows once the bridge learns it. Opening one opens its tab; its menu is the inbox
-  row's (Open, Mark done or not, through the engine); an `@` suggests the items whose reference or title holds what is typed, as the
+  link), and shows once the bridge learns it. Opening one opens its tab; its menu is every
+  item's (`item_menu`: Open, Open in the browser, Copy link, linking it to the session, the inbox's
+  moves and Mark done or not, through the engine); an `@` suggests the items whose reference or title holds what is typed, as the
   inbox groups them, 20 at most. References are found on one context (`Engine::reference_context`:
   the connections' hosts, the containers of the items known) read on the engine's threads, again
   only in a batch that touched items, feeds or connections; a GitHub `#12` is the candidate
@@ -29,6 +30,11 @@ Read this to work on live item chips and references in text, Markdown images, or
   at each run, so no text's author can write one, with a title of theirs a copy would hold
   unseen. The composer's tokens hold it as their text. Two links to one item are two chips, each
   with its own.
+  The app reads the link alone (`Engine::link`, neither the store nor the network: it is asked at
+  each draw) and words every `LinkTarget`: "(comment)", "(code comment)", "(review)", "(files)",
+  "(file)", "(commit 809ed39)", "(commits)". The menu of a chip made from a link copies that link
+  as written and opens it in the browser, even when the item's page is not known; without a link,
+  both are about the item's page. Only a web page is offered (`common::links`).
 
 - **A bare reference (`#12`, `!45`) is never guessed** (#1012). It is read in the text's home, a
   repository (`Container`): the item's for an item's texts; for a session, the only repository it

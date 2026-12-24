@@ -23,13 +23,13 @@ use gargouille_ui::{
 use gpui_kit::Focusable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, Hsla, Role, SharedString, Subscription, Task, TestSupportExt as _,
-    Window, div,
+    AnyElement, App, Context, Entity, Hsla, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div,
 };
 
 use crate::app_settings::DiscussionOrder;
 use crate::common::links::web_url;
 use crate::common::words::{short_time, text};
+use crate::item_menu::{browse, copy_link};
 use crate::shared_settings::SharedSettings;
 use crate::state::{Bridge, ItemModel, LiveQuery, briefs_off_shown};
 use crate::ui_state::BriefsOffDismissed;
@@ -1709,18 +1709,7 @@ impl ItemPanel {
             move |_, _| {
                 let menu = match url.clone() {
                     Some(url) => {
-                        let browsed = url.clone();
-                        let menu = Menu::new()
-                            .item(
-                                MenuItem::new(text("item.open"))
-                                    .icon(IconName::ExternalLink)
-                                    .on_click(move |_, _, cx| cx.open_url(&browsed)),
-                            )
-                            .item(MenuItem::new(text("item.copy_link")).icon(IconName::Copy).on_click(
-                                move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
-                                },
-                            ));
+                        let menu = Menu::new().item(browse(url.clone())).item(copy_link(url));
                         if actions.is_empty() { menu } else { menu.separator() }
                     }
                     None => Menu::new(),

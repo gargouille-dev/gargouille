@@ -35,7 +35,9 @@ pub enum Linking {
 pub enum Entry {
     /// Shows the item in the app.
     Open,
-    /// Copies its page's address.
+    /// Opens its address in the browser.
+    Browse,
+    /// Copies its address.
     CopyLink,
     /// Links it to the session the user is in.
     Link(SessionKey),
@@ -47,15 +49,15 @@ pub enum Entry {
     Done(bool),
 }
 
-/// The entries of an item's menu, in order: Open, Copy link (when it has a page on the web), Link
-/// or Unlink (in a session), then, when the inbox holds it, the moves to the other groups
-/// (`group`: where it is), and Mark done, or not done when `done` (a list's item the inbox does
-/// not hold may be done too).
+/// The entries of an item's menu, in order: Open, Open in the browser and Copy link (when it has
+/// an address on the web), Link or Unlink (in a session), then, when the inbox holds it, the moves
+/// to the other groups (`group`: where it is), and Mark done, or not done when `done` (a list's
+/// item the inbox does not hold may be done too).
 #[must_use]
 pub fn entries(has_url: bool, linking: Linking, group: Option<Group>, done: bool) -> Vec<Entry> {
     let mut entries = vec![Entry::Open];
     if has_url {
-        entries.push(Entry::CopyLink);
+        entries.extend([Entry::Browse, Entry::CopyLink]);
     }
     match linking {
         Linking::None => {}
@@ -73,10 +75,10 @@ pub fn entries(has_url: bool, linking: Linking, group: Option<Group>, done: bool
     entries
 }
 
-/// What can be done with `key`, wherever it is shown. Open does `open`; Copy link copies `url`;
-/// Link and Unlink go through the engine for the session the user is in; the moves and Mark done
-/// as the inbox's (only for an item it holds: `place`). The result of each shows through the
-/// bridge; a failure is told.
+/// What can be done with `key`, wherever it is shown. Open does `open`; Open in the browser and
+/// Copy link are about its [`url`](Self::url); Link and Unlink go through the engine for the
+/// session the user is in; the moves and Mark done as the inbox's (only for an item it holds:
+/// `place`). The result of each shows through the bridge; a failure is told.
 pub struct ItemMenu {
     engine: Arc<Engine>,
     key: ItemKey,
@@ -123,7 +125,8 @@ impl ItemMenu {
         self
     }
 
-    /// Its page on the web, when it has one.
+    /// Its address on the web, when it has one: the link that names it where the menu is asked,
+    /// else its page. Only what a click may open (`common::links`).
     #[must_use]
     pub fn url(mut self, url: Option<SharedString>) -> Self {
         self.url = url;
@@ -174,12 +177,8 @@ impl ItemMenu {
                     .icon(IconName::PanelRight)
                     .on_click(move |_, window, cx| open(window, cx))
             }
-            Entry::CopyLink => {
-                let url = self.url.clone().unwrap_or_default();
-                MenuItem::new(text("item.copy_link"))
-                    .icon(IconName::Copy)
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.to_string())))
-            }
+            Entry::Browse => browse(self.url.clone().unwrap_or_default()),
+            Entry::CopyLink => copy_link(self.url.clone().unwrap_or_default()),
             Entry::Link(session) => MenuItem::new(text("item.link_to_session"))
                 .icon(IconName::Link)
                 .on_click(move |_, window, cx| run(engine.link_item(session, key.clone()), window, cx)),
@@ -205,6 +204,20 @@ impl ItemMenu {
     }
 }
 
+/// Opens `url` in the browser: one entry for every menu that does, an item's header's too.
+pub(crate) fn browse(url: SharedString) -> MenuItem {
+    MenuItem::new(text("item.open"))
+        .icon(IconName::ExternalLink)
+        .on_click(move |_, _, cx| cx.open_url(&url))
+}
+
+/// Copies `url` as it is, as [`browse`] opens it.
+pub(crate) fn copy_link(url: SharedString) -> MenuItem {
+    MenuItem::new(text("item.copy_link"))
+        .icon(IconName::Copy)
+        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.to_string())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,9 +233,11 @@ mod tests {
     }
 
     #[test]
-    fn copy_link_needs_a_page_on_the_web() {
-        assert_eq!(entries(true, Linking::None, None, false)[1], Entry::CopyLink);
-        assert!(!entries(false, Linking::None, None, false).contains(&Entry::CopyLink));
+    fn open_in_the_browser_and_copy_link_need_an_address_on_the_web() {
+        assert_eq!(
+            entries(true, Linking::None, None, false),
+            [Entry::Open, Entry::Browse, Entry::CopyLink, Entry::Done(false)]
+        );
     }
 
     #[test]
@@ -239,6 +254,7 @@ mod tests {
             entries(true, Linking::Link(HERE), Some(Group::NeedsMe), false),
             [
                 Entry::Open,
+                Entry::Browse,
                 Entry::CopyLink,
                 Entry::Link(HERE),
                 Entry::MoveTo(Group::Later),
