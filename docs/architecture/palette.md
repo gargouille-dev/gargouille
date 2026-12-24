@@ -5,11 +5,12 @@ Read this to work on the palette's search (the store's full-text index) or a sea
 - **The command palette searches the store, and a source only when asked** (#686).
     `Engine::palette_search(text) -> Handle<PaletteResults>` lists `PALETTE_ITEMS` (20) at most, each
     a `PaletteItem { item, found }`:
-    - a link pasted, as a source kind reads it (`SourceKind::parse_link`; what it points at in the item is not used), gives its item alone
-      when it is stored (`PaletteMatch::Link`); when it is not, it is named
-      (`PaletteResults::link`), nothing read: `read_item` reads it when the user opens it (as
-      `fetch_item` does, but asked whatever failed or was missed lately, and joining a read of the
-      same key in flight rather than refused by it: the user asked);
+    - a link pasted, as a source kind reads it (`SourceKind::parse_link`), gives its item alone
+      when it is stored (`PaletteMatch::Link`), and itself either way (`PaletteResults::link`, with
+      what it points at: the item opens there); when it is not stored, nothing is read: `read_item`
+      reads it when the user opens it (as `fetch_item` does, but asked whatever failed or was
+      missed lately, and joining a read of the same key in flight rather than refused by it: the
+      user asked);
     - otherwise the stored items whose reference, as their kind writes it, is the text come first
       (`PaletteMatch::Reference`: `acme/widget#12`, `!88`, `KEY-12`, whatever the case; `#12` of
       any repository; a bare `12` is text), then the full-text index's matches

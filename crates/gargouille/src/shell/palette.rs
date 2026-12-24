@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_engine::{Engine, PaletteItem, PaletteMatch, PaletteResults, SearchField};
-use gargouille_model::{Item, ItemKey, ItemState, SourceIdentity, Timestamp};
+use gargouille_model::{Item, ItemKey, ItemLink, ItemState, SourceIdentity, Timestamp};
 use gargouille_ui::tokens::Width;
 use gargouille_ui::{
     CommandPalette, Empty, FocusCommandPalette, IconName, ItemMark, SearchListEvent, SearchListLabels, SearchListRow,
@@ -30,8 +30,8 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, SharedString, Subscription, Task, WeakEntity, Window};
 
-use super::Shell;
 use super::commands::{Command, Run, keys_of};
+use super::{Destination, Shell};
 use crate::text;
 
 /// How many outlines of results a forge's section shows while it searches.
@@ -95,9 +95,9 @@ enum LinkRead {
 /// What a result does when chosen, in the order the results are drawn.
 enum Target {
     Command(Run),
-    Open(ItemKey),
+    Open(Destination),
     /// Reads the linked item, not stored, then opens it.
-    ReadLink(ItemKey),
+    ReadLink(ItemLink),
     /// Searches the forge of a connection.
     Search(String),
 }
@@ -227,10 +227,10 @@ impl Palette {
                     }
                 }
             }
-            Target::Open(key) => self.open(&key, window, cx),
+            Target::Open(to) => self.open(to, window, cx),
             // Being read: once is enough.
             Target::ReadLink(_) if matches!(self.link, Some(LinkRead::Reading(_))) => {}
-            Target::ReadLink(key) => self.read_link(&key, window, cx),
+            Target::ReadLink(link) => self.read_link(&link, window, cx),
             Target::Search(connection) => self.search(connection, cx),
         }
     }
@@ -240,12 +240,12 @@ impl Palette {
         self.state.update(cx, |state, cx| state.dismiss(window, cx));
     }
 
-    /// Opens item `key` in a tab, the palette closed: the keys go to what opened, straight from
+    /// Opens `to` in a tab, the palette closed: the keys go to what opened, straight from
     /// the field (back where they were when nothing can take them).
-    fn open(&self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&self, to: Destination, window: &mut Window, cx: &mut Context<Self>) {
         let opened = self
             .shell
-            .update(cx, |shell, cx| shell.open_item_for_keys(key, window, cx))
+            .update(cx, |shell, cx| shell.open_item_for_keys(to, window, cx))
             .ok()
             .flatten();
         match opened {
@@ -256,11 +256,12 @@ impl Palette {
         }
     }
 
-    /// Reads the linked item `key` from its source, then opens it; says why when it cannot.
-    fn read_link(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
-        let read = self.engine.read_item(key.clone());
-        let source = self.source_name(key);
-        let asked = self.query.clone();
+    /// Reads the item of `link` from its source, then opens it at what the link points at; says why
+    /// when it cannot.
+    fn read_link(&mut self, link: &ItemLink, window: &mut Window, cx: &mut Context<Self>) {
+        let read = self.engine.read_item(link.key.clone());
+        let source = self.source_name(&link.key);
+        let (asked, link) = (self.query.clone(), link.clone());
         self.link = Some(LinkRead::Reading(cx.spawn_in(window, async move |palette, cx| {
             let read = read.await;
             let _ = palette.update_in(cx, |palette, window, cx| {
@@ -273,7 +274,11 @@ impl Palette {
                     Ok(Some(item)) => {
                         palette.link = None;
                         if palette.state.read(cx).focus_handle(cx).contains_focused(window, cx) {
-                            palette.open(&item.key, window, cx);
+                            let to = Destination {
+                                item: item.key,
+                                link: Some(link),
+                            };
+                            palette.open(to, window, cx);
                         }
                     }
                     Ok(None) => {
@@ -385,9 +390,7 @@ impl Palette {
         // The engine's answer for what is typed now, or for the text before while it searches.
         let found = self.found.as_ref();
         let current = found.filter(|_| self.searching.is_none());
-        let link = current.is_some_and(|found| {
-            found.link.is_some() || found.items.iter().any(|item| item.found == PaletteMatch::Link)
-        });
+        let link = current.is_some_and(|found| found.link.is_some());
         if let Some(found) = found {
             if words.is_empty() {
                 self.recent_section(found, now, &mut results);
@@ -472,32 +475,32 @@ impl Palette {
         results.sections.push(section);
         results
             .targets
-            .extend(recent.iter().map(|found| Target::Open(found.item.key.clone())));
+            .extend(recent.iter().map(|found| Target::Open(found.item.key.clone().into())));
     }
 
     /// The pasted link's section, when the engine found one: its item when it is stored; else
     /// the offer to read it, being read, or why it could not be.
     fn link_section(&self, found: &PaletteResults, now: Timestamp, results: &mut Results, cx: &mut Context<Self>) {
+        let Some(link) = found.link.clone() else { return };
         let section = SearchListSection::new("palette-link").title(text("palette.link"));
         if let Some(item) = found.items.iter().find(|item| item.found == PaletteMatch::Link) {
             results.sections.push(section.row(self.item_row(&item.item, now)));
-            results.targets.push(Target::Open(item.item.key.clone()));
+            results.targets.push(Target::Open(link.into()));
             return;
         }
-        let Some(key) = found.link.clone() else { return };
-        let source = self.source_name(&key);
+        let source = self.source_name(&link.key);
         match &self.link {
             Some(LinkRead::Failed(why)) => {
                 let palette = cx.weak_entity();
                 results
                     .sections
                     .push(section.problem(why.clone(), text("palette.retry"), move |window, cx| {
-                        let _ = palette.update(cx, |palette, cx| palette.read_link(&key, window, cx));
+                        let _ = palette.update(cx, |palette, cx| palette.read_link(&link, window, cx));
                     }));
             }
             reading => {
-                let reference = self.engine.reference(&key);
-                let detail = rust_i18n::t!("palette.link.detail", host = key.host(), source = source.clone());
+                let reference = self.engine.reference(&link.key);
+                let detail = rust_i18n::t!("palette.link.detail", host = link.key.host(), source = source.clone());
                 let mut row =
                     SearchListRow::new(rust_i18n::t!("palette.link.open", reference = reference).into_owned())
                         .icon(IconName::Link)
@@ -506,7 +509,7 @@ impl Palette {
                     row = row.waiting(rust_i18n::t!("palette.link.reading", source = source).into_owned());
                 }
                 results.sections.push(section.row(row));
-                results.targets.push(Target::ReadLink(key));
+                results.targets.push(Target::ReadLink(link));
             }
         }
     }
@@ -543,7 +546,7 @@ impl Palette {
             results.sections.push(section);
             results
                 .targets
-                .extend(own.iter().map(|found| Target::Open(found.item.key.clone())));
+                .extend(own.iter().map(|found| Target::Open(found.item.key.clone().into())));
         }
         if !deep.is_empty() {
             let section = deep.iter().fold(
@@ -555,7 +558,7 @@ impl Palette {
             results.sections.push(section);
             results
                 .targets
-                .extend(deep.iter().map(|found| Target::Open(found.item.key.clone())));
+                .extend(deep.iter().map(|found| Target::Open(found.item.key.clone().into())));
         }
         own.len() + deep.len()
     }
@@ -598,7 +601,7 @@ impl Palette {
                     results.sections.push(section);
                     results
                         .targets
-                        .extend(new.iter().map(|item| Target::Open(item.key.clone())));
+                        .extend(new.iter().map(|item| Target::Open(item.key.clone().into())));
                 }
                 Asked::Failed(why) => {
                     let (palette, connection) = (cx.weak_entity(), forge.connection.clone());

@@ -143,8 +143,11 @@ fn a_pasted_link_opens_its_item_stored_or_not() {
     let engine = start_idle(&dir, &script);
     store(&engine, &[titled(1, "Stored already")]);
 
-    let results = search(&engine, "  https://example.com/acme/widget/pull/1#issuecomment-3 ");
+    let url = "https://example.com/acme/widget/pull/1#comment-3";
+    let results = search(&engine, &format!("  {url} "));
     assert_eq!(found(&results), [(key(1), PaletteMatch::Link)]);
+    assert_eq!(results.link, engine.link(url), "with what it points at");
+    assert_eq!(results.link.unwrap().target, Some(LinkTarget::Comment("3".into())));
     assert!(
         script.looked_up.lock().unwrap().is_empty(),
         "stored: read from the store"
@@ -153,7 +156,7 @@ fn a_pasted_link_opens_its_item_stored_or_not() {
     // Not stored: the search names it and reads nothing; opening it reads it.
     let results = search(&engine, "https://example.com/acme/widget/pull/9");
     assert_eq!(keys(&results), []);
-    assert_eq!(results.link, Some(key(9)), "named, to open");
+    assert_eq!(results.link.map(|link| link.key), Some(key(9)), "named, to open");
     assert!(
         script.looked_up.lock().unwrap().is_empty(),
         "typing never reads the source"
@@ -162,13 +165,16 @@ fn a_pasted_link_opens_its_item_stored_or_not() {
     assert_eq!(opened.title, "Read from the source");
     let results = search(&engine, "https://example.com/acme/widget/pull/9");
     assert_eq!(
-        (found(&results), results.link),
-        (vec![(key(9), PaletteMatch::Link)], None)
+        (found(&results), results.link.map(|link| link.key)),
+        (vec![(key(9), PaletteMatch::Link)], Some(key(9)))
     );
 
     // No free text matched against a link's words.
     let results = search(&engine, "https://example.com/acme/widget/pull/404");
-    assert_eq!((keys(&results), results.link), (vec![], Some(key(404))));
+    assert_eq!(
+        (keys(&results), results.link.map(|link| link.key)),
+        (vec![], Some(key(404)))
+    );
 }
 
 #[test]

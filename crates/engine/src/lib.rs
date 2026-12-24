@@ -1024,9 +1024,9 @@ impl Engine {
     /// and [`PALETTE_ITEMS`] at most:
     ///
     /// - a link (`https://github.com/acme/widget/pull/12`), as a source kind reads it
-    ///   ([`SourceKind::parse_link`]), gives its item alone when it is stored; when it is not, it
-    ///   is named in [`PaletteResults::link`], nothing read: [`Engine::fetch_item`] reads it when
-    ///   the user opens it;
+    ///   ([`SourceKind::parse_link`]), gives its item alone when it is stored; when it is not, the
+    ///   link alone ([`PaletteResults::link`], which has it either way), nothing read:
+    ///   [`Engine::fetch_item`] reads the item when the user opens it;
     /// - nothing typed (blanks), the items the user opened lately ([`Engine::item_opened`]), the
     ///   latest first and [`PALETTE_RECENT`] at most, kept across restarts;
     /// - otherwise, the stored items whose reference, as their source writes it, is the text

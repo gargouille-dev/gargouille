@@ -6,6 +6,7 @@
 //! is never fetched, HTML is the text written, an item it names is a live chip. Nothing in it is
 //! followed or run.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,6 +27,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, div};
 
 use super::actions::{ActionShown, CheckMenu, Entry};
+use super::pointed::Mark;
 use crate::app_settings::DiscussionOrder;
 use crate::common::links::web_url;
 use crate::common::words::{full_time, short_time, text};
@@ -34,7 +36,9 @@ use crate::images::preview::{Gallery, Shows};
 /// The description lines shown (blank ones aside); the rest is in the browser.
 const DESCRIPTION_LINES: usize = 40;
 
-/// The lines of a comment shown (blank ones aside); the rest is in the browser.
+/// The lines of a comment shown (blank ones aside): the whole discussion is laid out at once, and
+/// anyone may write anything in it. One a link points at shows whole; the rest of the others is in
+/// the browser.
 const COMMENT_LINES: usize = 20;
 
 /// The local files of the pictures kept, by the URL their source names
@@ -212,7 +216,7 @@ impl TimeShown {
 pub(crate) fn parts(
     sections: &[Section],
     home: &ItemKey,
-    folds: &[CommentFold],
+    folds: Folds<'_>,
     engine: &Engine,
     avatars: &Avatars,
     now: Timestamp,
@@ -616,18 +620,37 @@ fn reviews_requirement(reviews: &Reviews) -> Option<(CheckState, SharedString)> 
     }
 }
 
-/// `comment` as drawn: folded or open as the user left it (`folds`), a bot's folded otherwise.
+/// Which comments are folded and which open.
+#[derive(Clone, Copy)]
+pub(crate) struct Folds<'a> {
+    /// Those the user folded or opened, as kept.
+    pub(crate) kept: &'a [CommentFold],
+    /// Those links opened here, by id: open whatever is kept.
+    pub(crate) opened: &'a HashSet<String>,
+    /// The one shown whole, by id: the last a link pointed at.
+    pub(crate) whole: Option<&'a str>,
+}
+
+/// `comment` as drawn: open when a link opened it, else folded or open as the user left it, a bot's
+/// folded otherwise; cut, but the one shown whole.
 fn comment_shown(
     comment: &Comment,
     home: &ItemKey,
-    folds: &[CommentFold],
+    folds: Folds<'_>,
     now: Timestamp,
     avatars: &Avatars,
 ) -> CommentShown {
-    let folded = folds
-        .iter()
-        .find(|fold| fold.comment == comment.id)
-        .map_or(comment.author_is_bot, |fold| fold.folded);
+    let folded = !folds.opened.contains(&comment.id)
+        && folds
+            .kept
+            .iter()
+            .find(|fold| fold.comment == comment.id)
+            .map_or(comment.author_is_bot, |fold| fold.folded);
+    let lines = if folds.whole == Some(comment.id.as_str()) {
+        usize::MAX
+    } else {
+        COMMENT_LINES
+    };
     let review = comment.review.map(|review| ReviewNote {
         verdict: match review.state {
             gargouille_model::ReviewState::Approved => Some(text("comment.review.approved")),
@@ -658,7 +681,7 @@ fn comment_shown(
         folded,
         excerpt,
         time: TimeShown::new(comment.at, now),
-        body: cut(&comment.body, COMMENT_LINES).into(),
+        body: cut(&comment.body, lines).into(),
         home: home.clone(),
         at: comment.at,
         review,
@@ -739,6 +762,9 @@ fn cut(text: &str, most: usize) -> String {
 /// What a comment's Reply does, given its author and its words.
 pub(crate) type ReplyHandler = std::rc::Rc<dyn Fn(&str, &str, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
+/// What folding or opening a section does, given how it is now.
+pub(crate) type SectionHandler = std::rc::Rc<dyn Fn(bool, &mut gpui_kit::Window, &mut gpui_kit::App)>;
+
 /// What folding or opening a comment does, given which and how it is now.
 pub(crate) type FoldHandler = std::rc::Rc<dyn Fn(CommentFold, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
@@ -764,6 +790,10 @@ pub(crate) struct Extras {
     pub(crate) reply: Option<ReplyHandler>,
     /// What folding or opening a comment does.
     pub(crate) fold: Option<FoldHandler>,
+    /// The comment a link points at.
+    pub(crate) mark: Option<Mark>,
+    /// Whether the discussion is open, and what folding or opening it does: its panel's state.
+    pub(crate) discussion: Option<(bool, SectionHandler)>,
     /// Opens the change's review, where it can be reviewed: its files count is a link to it.
     pub(crate) review: Option<ReviewHandler>,
     /// What choosing an entry of a check's menu does, where the item can be acted on.
@@ -870,6 +900,8 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -
                 reply: extras.reply.as_ref(),
                 fold: extras.fold.as_ref(),
                 review: extras.review.as_ref(),
+                mark: extras.mark.as_ref(),
+                section: extras.discussion.as_ref(),
             },
             extras.show_held.take(),
             |comment| extras.images.loader(Shown::Comment(comment), cx),
@@ -891,7 +923,8 @@ fn section(id: impl Into<ElementId>, title: &str, count: Option<usize>, content:
     }
 }
 
-/// What a Discussion's entries can do; none when the item cannot (a preview).
+/// What a Discussion and its entries can do, and the entry pointed at; none when the item cannot
+/// (a preview).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct DiscussionActions<'a> {
     /// Quotes a comment in the editor.
@@ -900,6 +933,10 @@ pub(crate) struct DiscussionActions<'a> {
     pub(crate) fold: Option<&'a FoldHandler>,
     /// Opens the item's review: where a review's comments on the code are.
     pub(crate) review: Option<&'a ReviewHandler>,
+    /// The entry a link points at.
+    pub(crate) mark: Option<&'a Mark>,
+    /// Whether the section is open, and folds or opens it.
+    pub(crate) section: Option<&'a (bool, SectionHandler)>,
 }
 
 /// Under a review's words: its verdict, then the way to its comments on the code (the review),
@@ -1128,7 +1165,13 @@ pub(crate) fn render_discussion(
     show_held: Option<AnyElement>,
     images: impl Fn(usize) -> Option<Arc<dyn ImageLoader>>,
 ) -> AnyElement {
-    let DiscussionActions { reply, fold, review } = actions;
+    let DiscussionActions {
+        reply,
+        fold,
+        review,
+        mark,
+        section: folding,
+    } = actions;
     let count = comments.len();
     let comments = drawn(comments, order, seen).into_iter().map(|(index, comment)| {
         let id = format!("comment-{index}");
@@ -1185,10 +1228,14 @@ pub(crate) fn render_discussion(
             Some(footer) => view.footer(footer),
             None => view,
         };
-        if comment.bot {
+        let view = if comment.bot {
             view.role(text("comment.bot"))
         } else {
             view
+        };
+        match mark.filter(|mark| mark.id == comment.id) {
+            Some(mark) => mark.on(view),
+            None => view.into_any_element(),
         }
     });
     // The editor on the side of the newest comment, what came waiting between them: above it
@@ -1209,6 +1256,12 @@ pub(crate) fn render_discussion(
         (count > 0).then_some(count),
         content,
     );
+    let section = match folding.cloned() {
+        Some((open, toggle)) => section
+            .open(open)
+            .on_toggle(move |open, window, cx| toggle(*open, window, cx)),
+        None => section,
+    };
     match show_in_title {
         Some(show) => section.trailing(show),
         None => section,
@@ -1581,8 +1634,54 @@ mod tests {
             review: None,
             on_code: false,
         };
-        let shown = comment_shown(&comment, &home, &[], Timestamp(0), &avatars);
+        let shown = comment_shown(&comment, &home, folded_by_user(&[]), Timestamp(0), &avatars);
         assert_eq!(shown.avatar.as_deref(), Some(kept.as_path()));
+    }
+
+    /// The folds the user kept, none opened by a link.
+    fn folded_by_user(folds: &[CommentFold]) -> Folds<'_> {
+        static NONE: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(HashSet::new);
+        Folds {
+            kept: folds,
+            opened: &NONE,
+            whole: None,
+        }
+    }
+
+    #[test]
+    fn the_comment_a_link_points_at_is_open_and_whole_whatever_is_kept() {
+        let home = ItemKey::issue("fake", "example.com", "acme/widget", 1);
+        let long = (0..60).fold(String::new(), |long, line| long + &format!("line {line}\n\n"));
+        let said = |id: &str| Comment {
+            id: id.into(),
+            author: "ci-bot".into(),
+            author_is_bot: true,
+            body: format!("{}{long}", "\n".repeat(5_000)),
+            at: Timestamp(1),
+            avatar: None,
+            review: None,
+        };
+        let folds = Folds {
+            kept: &[CommentFold {
+                comment: "11".into(),
+                folded: true,
+            }],
+            opened: &HashSet::from(["11".to_owned(), "13".to_owned()]),
+            whole: Some("11"),
+        };
+        let shown = |id: &str| comment_shown(&said(id), &home, folds, Timestamp(9), &Avatars::new());
+        let (opened, before, other) = (shown("11"), shown("13"), shown("12"));
+        assert!(!opened.folded);
+        assert_eq!(
+            opened.body,
+            long.trim_end(),
+            "whole, thousands of blank lines still nothing"
+        );
+        let lines = |shown: &CommentShown| shown.body.lines().filter(|line| !line.is_empty()).count();
+        assert!(!before.folded, "one pointed at before stays open");
+        assert_eq!(lines(&before), COMMENT_LINES, "and is cut: one whole at most");
+        assert!(other.folded, "the others as they were");
+        assert_eq!(lines(&other), COMMENT_LINES);
     }
 
     #[test]
@@ -1606,7 +1705,7 @@ mod tests {
             folded,
         };
         let folded = |comment: &Comment, folds: &[CommentFold]| {
-            comment_shown(comment, &home, folds, Timestamp(9), &no_avatars).folded
+            comment_shown(comment, &home, folded_by_user(folds), Timestamp(9), &no_avatars).folded
         };
         let (bot, other_bot, person) = (
             said("11", "codecov[bot]", true),
@@ -1623,12 +1722,12 @@ mod tests {
             "the same author's at the same time is another comment"
         );
         assert_eq!(
-            comment_shown(&bot, &home, &[], Timestamp(9), &no_avatars).id,
+            comment_shown(&bot, &home, folded_by_user(&[]), Timestamp(9), &no_avatars).id,
             "11",
             "what a fold names"
         );
         assert_eq!(
-            comment_shown(&bot, &home, &[], Timestamp(9), &no_avatars).excerpt,
+            comment_shown(&bot, &home, folded_by_user(&[]), Timestamp(9), &no_avatars).excerpt,
             "Coverage: 87%",
             "folded, its first line as plain text"
         );
@@ -1650,7 +1749,7 @@ mod tests {
                 on_code: false,
             },
             &home,
-            &[],
+            folded_by_user(&[]),
             Timestamp(2 * 3_600_000),
             &std::collections::HashMap::new(),
         );
