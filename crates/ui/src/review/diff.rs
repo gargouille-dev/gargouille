@@ -9,18 +9,19 @@ use gargouille_model::{FileStatus, Side};
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::diff::{
-    Diff as KitDiff, DiffAnnotation, DiffFile, DiffHoverHighlight, DiffLinePosition, DiffLineRange, DiffMode, DiffSide,
-    DiffState,
+    Diff as KitDiff, DiffAnnotation, DiffEvent, DiffFile, DiffHoverHighlight, DiffLinePosition, DiffLineRange,
+    DiffMode, DiffSide, DiffState,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, ElementId, Entity, FocusHandle, Focusable, Role, SharedString, StyleRefinement, Subscription,
-    TestSupportExt as _, Window, div,
+    AnyElement, App, Bounds, Context, ElementId, Entity, FocusHandle, Focusable, Pixels, Rems, Role, SharedString,
+    StyleRefinement, Subscription, TestSupportExt as _, Window, canvas, div, point,
 };
 
 use super::ReviewThread;
 use super::child;
-use crate::tokens::{ControlSize, Space, TypographyExt as _};
+use super::thread::PointedAt;
+use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{Button, ButtonVariant, Checkbox, IconName};
 
 type ThreadBuilder = Rc<dyn Fn(&mut Window, &mut App) -> ReviewThread>;
@@ -54,10 +55,41 @@ impl std::fmt::Debug for ReviewDiffLabels {
     }
 }
 
-/// Where a thread is: under a line, or under a file's header, on the whole file.
-enum Place {
+/// Where a thread is in a change under review: under a line ([`ReviewDiff::thread`]), or under a
+/// file's header, on the whole file ([`ReviewDiff::file_thread`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewPlace {
+    /// Under this line.
     Line(ReviewLine),
+    /// Under the header of the file at this path.
     File(SharedString),
+}
+
+impl ReviewPlace {
+    /// Its file's path.
+    #[must_use]
+    pub fn path(&self) -> &SharedString {
+        match self {
+            Self::Line(at) => &at.path,
+            Self::File(path) => path,
+        }
+    }
+
+    /// The room kept over a thread there, for it to be read: its file's header, and, under a line,
+    /// that line and the space from it to the thread.
+    fn room_over(&self) -> Rems {
+        match self {
+            Self::File(_) => header_room(),
+            Self::Line(_) => header_room() + Typography::Mono.line_height() + Space::Md.rems() + Space::Sm.rems(),
+        }
+    }
+}
+
+/// The room a file's header takes, pinned at the pane's top over what scrolls: the small controls
+/// it holds, gpui-kit's padding and its borders. gpui-kit doesn't give that height: to remove once
+/// it scrolls to an annotation itself, <https://github.com/gargouille-dev/gargouille/issues/1104>.
+fn header_room() -> Rems {
+    ControlSize::Sm.height() + Space::Md.rems()
 }
 
 /// A line of a change under review: its file, its side, its number on that side.
@@ -364,7 +396,17 @@ fn parse(files: impl IntoIterator<Item = ReviewFile>) -> Vec<DiffFile> {
 /// selected, where it is scrolled. Made from one patch per file ([`ReviewFile`]).
 pub struct ReviewDiffState {
     diff: Entity<DiffState>,
-    _diff: Subscription,
+    /// The thread brought into view, until the user takes over.
+    wanted: Option<Wanted>,
+    _diff: [Subscription; 3],
+}
+
+/// The thread a change was asked to bring into view.
+struct Wanted {
+    thread: ElementId,
+    at: ReviewPlace,
+    /// Whether the frame being drawn has a thread there, that one or another.
+    drawn: bool,
 }
 
 impl ReviewDiffState {
@@ -373,17 +415,48 @@ impl ReviewDiffState {
         let files = parse(files);
         let diff = cx.new(|cx| DiffState::new(files, cx));
         let observed = cx.observe(&diff, |_, _, cx| cx.notify());
-        Self { diff, _diff: observed }
+        // Only what the user does says so, their wheel and a header's fold: what is scrolled or
+        // folded from here doesn't.
+        let used = cx.subscribe(&diff, |this, _, event, _| match event {
+            DiffEvent::Scrolled => this.release(),
+            DiffEvent::FileCollapsed(path) => this.release_file(path),
+            _ => {}
+        });
+        // Before the keys do anything: those that scroll the change are actions, which its elements
+        // hear no key press of, and one that asks for a thread asks after this.
+        let this = cx.entity().downgrade();
+        let typed = cx.intercept_keystrokes(move |_, window, cx| {
+            // It fails once the state is gone, which has nothing to release then.
+            let _ = this.update(cx, |this, cx| {
+                if this.wanted.is_some() && this.diff.read(cx).focus_handle(cx).contains_focused(window, cx) {
+                    this.release();
+                }
+            });
+        });
+        Self {
+            diff,
+            wanted: None,
+            _diff: [observed, used, typed],
+        }
     }
 
-    /// The change read again: `files` replace the files shown. Those folded stay folded.
+    /// The change read again: `files` replace the files shown, from the top, or from the thread
+    /// still asked for ([`ReviewDiffState::scroll_to_thread`]). Those folded stay folded.
     pub fn set_files(&mut self, files: impl IntoIterator<Item = ReviewFile>, cx: &mut Context<Self>) {
         let files = parse(files);
         self.diff.update(cx, |diff, cx| diff.set_files(files, cx));
+        if let Some(at) = self.wanted.as_ref().map(|wanted| wanted.at.clone())
+            && !self.scroll_to_place(&at, cx)
+        {
+            self.release();
+        }
     }
 
     /// Folds the file at `path`, or unfolds it: a file marked viewed is folded.
     pub fn set_folded(&mut self, path: &str, folded: bool, cx: &mut Context<Self>) {
+        if folded {
+            self.release_file(path);
+        }
         self.diff
             .update(cx, |diff, cx| diff.set_file_collapsed(path, folded, cx));
     }
@@ -405,9 +478,147 @@ impl ReviewDiffState {
         if !self.diff.read(cx).files().iter().any(|file| file.path() == path) {
             return false;
         }
+        self.release();
         self.diff.update(cx, |diff, cx| diff.scroll_to_file(path, cx));
         window.focus(&self.diff.read(cx).focus_handle(cx), cx);
         true
+    }
+
+    /// Brings the thread `thread` (its [`ReviewThread`]'s id), which is at `at`, into view and gives
+    /// the change the focus, as [`ReviewDiffState::scroll_to_file`] does: its file is unfolded, and
+    /// so are the unchanged lines around its own. The whole thread shows, clear of its file's
+    /// header; taller than the change's pane, it shows from its first line, or, when that leaves
+    /// the comment pointed at ([`Comment::highlighted`](crate::Comment::highlighted)) out of view
+    /// or cut, from that comment's first line.
+    ///
+    /// Whether the change has that place. Without it (a file not in the change, or whose lines are
+    /// not shown; a line the patch doesn't have), nothing moves and the focus stays where it is: a
+    /// thread whose line is gone is where its owner draws it, on its file
+    /// ([`ReviewDiff::file_thread`]).
+    ///
+    /// It may be asked for before the change is first drawn, or before the thread is there: it
+    /// comes as the thread does. It then stays in view while what is around it changes size or the
+    /// files are read again, until the user scrolls, folds its file, presses a key or a mouse
+    /// button in the change, or something else is asked for: from then on, nothing moves by itself.
+    pub fn scroll_to_thread(
+        &mut self,
+        thread: impl Into<ElementId>,
+        at: &ReviewPlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.scroll_to_place(at, cx) {
+            return false;
+        }
+        self.wanted = Some(Wanted {
+            thread: thread.into(),
+            at: at.clone(),
+            drawn: false,
+        });
+        window.focus(&self.diff.read(cx).focus_handle(cx), cx);
+        true
+    }
+
+    /// Scrolls `at` to the top, whatever folds it unfolded; whether the change has it.
+    fn scroll_to_place(&self, at: &ReviewPlace, cx: &mut Context<Self>) -> bool {
+        self.diff.update(cx, |diff, cx| match at {
+            ReviewPlace::Line(at) => {
+                let at = at.kit();
+                let found = diff.has_line(&at);
+                diff.scroll_to_line(at, cx);
+                found
+            }
+            ReviewPlace::File(path) => {
+                let found = diff.files().iter().any(|file| file.path() == path);
+                diff.set_file_collapsed(path, false, cx);
+                diff.scroll_to_file(path, cx);
+                found
+            }
+        })
+    }
+
+    /// The user takes over, or something else is asked for: no thread moves the change any more.
+    fn release(&mut self) {
+        self.wanted = None;
+    }
+
+    /// The file at `path` is folded: a thread in it is no longer asked for.
+    fn release_file(&mut self, path: &str) {
+        if self.wanted.as_ref().is_some_and(|wanted| wanted.at.path() == path) {
+            self.release();
+        }
+    }
+
+    /// The thread `thread` of `at`, as it is drawn, is at `bounds` in the change's pane `pane`, its
+    /// comment pointed at, if it draws one, at `pointed`. When it is the thread asked for, what has
+    /// to show of it and is out of view is asked of the list drawing it, which scrolls there in the
+    /// same frame.
+    fn thread_drawn(
+        &mut self,
+        thread: &ElementId,
+        at: &ReviewPlace,
+        bounds: Bounds<Pixels>,
+        pointed: Option<Bounds<Pixels>>,
+        pane: Bounds<Pixels>,
+        window: &mut Window,
+    ) {
+        let Some(wanted) = self.wanted.as_mut().filter(|wanted| wanted.at == *at) else {
+            return;
+        };
+        wanted.drawn = true;
+        if wanted.thread != *thread {
+            return;
+        }
+        let rem = window.rem_size();
+        // Kept clear around the thread, and around a comment for its tint, which reaches as far.
+        let around = Space::Sm.rems().to_pixels(rem);
+        let start = bounds.top() - wanted.at.room_over().to_pixels(rem);
+        // From its start, the thread shows down to there: a comment that ends further needs its own.
+        let top = pointed
+            .filter(|comment| comment.bottom() + around > start + pane.size.height)
+            .map_or(start, |comment| comment.top() - around - header_room().to_pixels(rem));
+        let bottom = (bounds.bottom() + around).min(top + pane.size.height);
+        // Less than a pixel is the layout's rounding, not something out of view.
+        let hidden = (pane.top() - top).max(bottom - pane.bottom());
+        if f32::from(hidden) < 1. {
+            return;
+        }
+        window.request_autoscroll(Bounds::from_corners(
+            point(bounds.left(), top),
+            point(bounds.right(), bottom),
+        ));
+        // The header pinned over the files was chosen for where the list was.
+        self.draw_again(window);
+    }
+
+    /// Draws the change in the next frame too: gpui drops a notification made while it draws.
+    fn draw_again(&self, window: &Window) {
+        let diff = self.diff.entity_id();
+        window.on_next_frame(move |_, cx| cx.notify(diff));
+    }
+
+    /// After the change was drawn, its threads at `places`. gpui-kit scrolls to a line counting the
+    /// rows over it as one line tall until they are drawn: a tall one, a thread's, can leave the
+    /// line under the pane. That row's height is known now, so asked again it is right. To remove
+    /// once gpui-kit scrolls to an annotation itself,
+    /// <https://github.com/gargouille-dev/gargouille/issues/1104>.
+    ///
+    /// It ends: only the few rows counted into the header's height over the line can be taller
+    /// than counted, and each frame that leaves the line out measured one more of them. Once they
+    /// are known the line comes right under the header, so a pane taller than both draws it, and
+    /// its threads with it.
+    fn change_drawn(&mut self, places: &[ReviewPlace], pane: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(wanted) = &mut self.wanted else {
+            return;
+        };
+        let drawn = std::mem::take(&mut wanted.drawn);
+        let at = wanted.at.clone();
+        // In a lower pane the line may never be drawn, however often it is asked for.
+        let has_room = pane.size.height > at.room_over().to_pixels(window.rem_size());
+        if !drawn && has_room && places.contains(&at) {
+            self.scroll_to_place(&at, cx);
+            self.draw_again(window);
+        }
     }
 
     /// The lines selected, if any: what C comments on.
@@ -491,7 +702,7 @@ pub struct ReviewDiff {
     labels: ReviewDiffLabels,
     split: bool,
     wrap_lines: bool,
-    threads: Vec<(Place, ThreadBuilder)>,
+    threads: Vec<(ReviewPlace, ThreadBuilder)>,
     viewed: Rc<HashSet<SharedString>>,
     on_viewed: Option<ViewedHandler>,
     on_comment: Option<CommentHandler>,
@@ -537,7 +748,7 @@ impl ReviewDiff {
     /// A thread under the line `at`, drawn when visible; repeat for several.
     #[must_use]
     pub fn thread(mut self, at: ReviewLine, thread: impl Fn(&mut Window, &mut App) -> ReviewThread + 'static) -> Self {
-        self.threads.push((Place::Line(at), Rc::new(thread)));
+        self.threads.push((ReviewPlace::Line(at), Rc::new(thread)));
         self
     }
 
@@ -549,7 +760,7 @@ impl ReviewDiff {
         path: impl Into<SharedString>,
         thread: impl Fn(&mut Window, &mut App) -> ReviewThread + 'static,
     ) -> Self {
-        self.threads.push((Place::File(path.into()), Rc::new(thread)));
+        self.threads.push((ReviewPlace::File(path.into()), Rc::new(thread)));
         self
     }
 
@@ -612,14 +823,16 @@ impl RenderOnce for ReviewDiff {
             state.update(cx, |state, cx| state.set_mode(mode, cx));
         }
         let id = self.id;
+        let places: Rc<Vec<ReviewPlace>> = Rc::new(self.threads.iter().map(|(place, _)| place.clone()).collect());
         let threads: Rc<Vec<ThreadBuilder>> = Rc::new(self.threads.iter().map(|(_, thread)| thread.clone()).collect());
         let annotations = self.threads.into_iter().enumerate().map(|(index, (place, _))| {
             let id = ElementId::named_usize("thread", index);
             match place {
-                Place::Line(at) => DiffAnnotation::line(id, at.kit()),
-                Place::File(path) => DiffAnnotation::file(id, path),
+                ReviewPlace::Line(at) => DiffAnnotation::line(id, at.kit()),
+                ReviewPlace::File(path) => DiffAnnotation::file(id, path),
             }
         });
+        let (drawing, drawn_at) = (review.clone(), places.clone());
         let mut diff = KitDiff::new(&state)
             .code_font(cx)
             .hover_highlight(DiffHoverHighlight::Both)
@@ -630,49 +843,25 @@ impl RenderOnce for ReviewDiff {
                     ElementId::NamedInteger(_, index) => usize::try_from(index.to_owned()).ok(),
                     _ => None,
                 };
-                index.and_then(|index| threads.get(index)).map_or_else(
-                    || div().into_any_element(),
-                    |thread| thread(window, cx).into_any_element(),
-                )
+                index
+                    .and_then(|index| threads.get(index).zip(drawn_at.get(index)))
+                    .map_or_else(
+                        || div().into_any_element(),
+                        |(thread, at)| drawn_thread(thread(window, cx), at.clone(), drawing.clone()),
+                    )
             });
         if self.on_viewed.is_some() || self.on_comment_file.is_some() {
-            let (on_viewed, on_file) = (self.on_viewed, self.on_comment_file);
-            let (viewed, state, id, labels) = (self.viewed, state.clone(), id.clone(), self.labels.clone());
-            diff = diff.header_suffix(move |file, _, _| {
-                let path = file.path().clone();
-                // A comment on the whole file, then the box marking it viewed.
-                let comment = on_file.clone().map(|handler| {
-                    let path = path.clone();
-                    Button::icon(
-                        child(&id, format!("comment-{path}")),
-                        IconName::MessageSquarePlus,
-                        (labels.comment_file)(&path),
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .tooltip(labels.comment_file_tooltip.clone())
-                    .on_click(move |_, window, cx| handler(&path, window, cx))
-                });
-                let viewed = on_viewed.clone().map(|on_viewed| {
-                    let (state, path) = (state.clone(), path.clone());
-                    Checkbox::new(child(&id, format!("viewed-{path}")), labels.viewed.clone())
-                        .accessible_label((labels.viewed_file)(&path))
-                        .size(ControlSize::Sm)
-                        .checked(viewed.contains(&path))
-                        .on_change(move |viewed, window, cx| {
-                            state.update(cx, |state, cx| state.set_file_collapsed(&path, *viewed, cx));
-                            on_viewed(&path, *viewed, window, cx);
-                        })
-                });
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Space::Sm)
-                    .children(comment)
-                    .children(viewed)
-            });
+            diff = diff.header_suffix(file_controls(
+                id.clone(),
+                review.clone(),
+                self.labels.clone(),
+                self.viewed,
+                self.on_viewed,
+                self.on_comment_file,
+            ));
         }
-        let keys = self.on_comment.clone().map(|handler| (handler, review));
+        let keys = self.on_comment.clone().map(|handler| (handler, review.clone()));
+        let pressed = review.clone();
         if let Some(on_comment) = self.on_comment {
             diff = diff.on_add_annotation(move |range, window, cx| {
                 on_comment(&ReviewLines::from_kit(range), window, cx);
@@ -699,11 +888,95 @@ impl RenderOnce for ReviewDiff {
                     }
                 })
             })
+            .capture_any_mouse_down(move |_, _, cx| pressed.update(cx, |state, _| state.release()))
             .size_full()
             .child(diff)
+            // Placed after the change, once its rows are.
+            .child(
+                canvas(
+                    move |pane, window, cx| {
+                        review.update(cx, |state, cx| state.change_drawn(&places, pane, window, cx));
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .when(ring, |wrapper| wrapper.focus_ring_style(window, cx))
             .refine_style(&self.style)
     }
+}
+
+/// The controls at the end of each file's header: a button to comment on the whole file, then the
+/// box marking it viewed, each when it does something.
+fn file_controls(
+    id: ElementId,
+    state: Entity<ReviewDiffState>,
+    labels: ReviewDiffLabels,
+    viewed: Rc<HashSet<SharedString>>,
+    on_viewed: Option<ViewedHandler>,
+    on_file: Option<FileHandler>,
+) -> impl Fn(&DiffFile, &mut Window, &mut App) -> gpui_kit::Div + 'static {
+    move |file, _, _| {
+        let path = file.path().clone();
+        let comment = on_file.clone().map(|handler| {
+            let path = path.clone();
+            Button::icon(
+                child(&id, format!("comment-{path}")),
+                IconName::MessageSquarePlus,
+                (labels.comment_file)(&path),
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .tooltip(labels.comment_file_tooltip.clone())
+            .on_click(move |_, window, cx| handler(&path, window, cx))
+        });
+        let viewed = on_viewed.clone().map(|on_viewed| {
+            let (state, path) = (state.clone(), path.clone());
+            Checkbox::new(child(&id, format!("viewed-{path}")), labels.viewed.clone())
+                .accessible_label((labels.viewed_file)(&path))
+                .size(ControlSize::Sm)
+                .checked(viewed.contains(&path))
+                .on_change(move |viewed, window, cx| {
+                    state.update(cx, |state, cx| state.set_folded(&path, *viewed, cx));
+                    on_viewed(&path, *viewed, window, cx);
+                })
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .children(comment)
+            .children(viewed)
+    }
+}
+
+/// `thread`, at `at`, as the change draws it: laid out and drawn as alone, it says where it is to `state`.
+fn drawn_thread(thread: ReviewThread, at: ReviewPlace, state: Entity<ReviewDiffState>) -> AnyElement {
+    let id = thread.id().clone();
+    let pointed = PointedAt::default();
+    div()
+        .child(thread.pointed_at(pointed.clone()))
+        // Placed after the thread, once its comments are.
+        .child(
+            canvas(
+                move |bounds, window, cx| {
+                    // The list drawing the thread cuts it to the pane.
+                    let pane = window.content_mask().bounds;
+                    state.update(cx, |state, _| {
+                        state.thread_drawn(&id, &at, bounds, pointed.get(), pane, window);
+                    });
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -903,5 +1176,37 @@ mod tests {
         // The header says 1 old and 1 new line; the hunk has 2 of each (#380).
         let file = ReviewFile::new("lib.rs", FileStatus::Modified, "@@ -1 +1 @@\n a\n-b\n+c\n");
         assert_eq!(status(file), Some(DiffFileStatus::Modified));
+    }
+
+    /// Assistive technology presses the header's fold with no mouse button and no key.
+    #[gpui_kit::test]
+    fn a_file_folded_from_its_header_is_no_longer_asked_for(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let file = |path: &'static str| ReviewFile::new(path, FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n");
+        let (state, cx) =
+            cx.add_window_view(|_, cx| Shown(cx.new(|cx| ReviewDiffState::new([file("a.rs"), file("b.rs")], cx))));
+        let state = cx.read(|cx| state.read(cx).0.clone());
+        let at = ReviewPlace::Line(ReviewLine::new("a.rs", Side::New, 1));
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                assert!(state.scroll_to_thread("thread", &at, window, cx));
+            });
+        });
+        for (folded, asked) in [("b.rs", true), ("a.rs", false)] {
+            cx.update(|_, cx| {
+                let diff = state.read(cx).diff.clone();
+                diff.update(cx, |_, cx| cx.emit(DiffEvent::FileCollapsed(folded.into())));
+            });
+            assert_eq!(cx.read(|cx| state.read(cx).wanted.is_some()), asked, "{folded} folded");
+        }
+    }
+
+    /// A window's content that draws nothing of the state it keeps.
+    struct Shown(Entity<ReviewDiffState>);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
     }
 }

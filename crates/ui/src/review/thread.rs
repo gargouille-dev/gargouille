@@ -1,11 +1,15 @@
 //! The comments on a line or a file of a change: a thread posted, or your comment not sent yet.
 //! It folds to one line; its comments carry their reactions where the forge has them.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, FontWeight, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
+use gpui_kit::{
+    App, Bounds, ElementId, FontWeight, Pixels, Role, SharedString, StyleRefinement, TestSupportExt as _, Window,
+    canvas, div,
+};
 
 use super::child;
 use gargouille_model::Reaction;
@@ -78,6 +82,9 @@ enum Status {
 /// Its head folds it to one line (who started it, how it starts, how many replies) and opens it
 /// again: a click, or Enter or Space on it, a tab stop. Where its source has reactions
 /// ([`ReviewThread::reactions`]), each posted comment shows them and a button to add one.
+///
+/// The comment pointed at ([`Comment::highlighted`]) shows its highlight in it; folded, the
+/// thread's one line shows it in the comment's place.
 #[derive(IntoElement)]
 pub struct ReviewThread {
     id: ElementId,
@@ -97,8 +104,12 @@ pub struct ReviewThread {
     on_resolve: Option<Handler>,
     on_edit: Option<Handler>,
     on_delete: Option<Handler>,
+    pointed_at: Option<PointedAt>,
     style: StyleRefinement,
 }
+
+/// Where a thread, as it is laid out, puts the comment pointed at: nowhere when it draws none.
+pub(super) type PointedAt = Rc<Cell<Option<Bounds<Pixels>>>>;
 
 impl ReviewThread {
     /// A thread posted, in the words of `labels`; `label` says where for assistive technology
@@ -122,6 +133,7 @@ impl ReviewThread {
             on_resolve: None,
             on_edit: None,
             on_delete: None,
+            pointed_at: None,
             style: StyleRefinement::default(),
         }
     }
@@ -244,6 +256,18 @@ impl ReviewThread {
         self
     }
 
+    /// Its element's id.
+    pub(super) fn id(&self) -> &ElementId {
+        &self.id
+    }
+
+    /// Has it put in `place`, each time it is laid out, where its comment pointed at
+    /// ([`Comment::highlighted`]) is: for what scrolls the thread to bring that comment into view.
+    pub(super) fn pointed_at(mut self, place: PointedAt) -> Self {
+        self.pointed_at = Some(place);
+        self
+    }
+
     fn is_pending(&self) -> bool {
         self.status == Status::Pending
     }
@@ -351,12 +375,22 @@ impl ReviewThread {
         )
     }
 
+    /// Folded, its one line stands for its comments: for the one pointed at too, its highlight and
+    /// what says it. Open, that comment shows them itself.
+    fn head_highlight(&self) -> Option<(crate::Highlight, SharedString)> {
+        self.comments
+            .iter()
+            .filter(|_| self.collapsed)
+            .find_map(|(comment, _)| comment.highlight().cloned())
+    }
+
     /// Its head: a chevron, then folded who and what and how many replies, open how many
     /// comments; Resolved when it is.
     fn head(&self, window: &mut Window, cx: &mut App) -> gpui_kit::AnyElement {
         let id = child(&self.id, "head");
         let collapsed = self.collapsed;
         let author = self.comments.first().map(|(comment, _)| comment.author().clone());
+        let pointed = self.head_highlight().map(|(_, description)| description);
         let replies = self.replies();
         let said = if collapsed {
             (self.labels.folded)(&self.label, replies)
@@ -387,6 +421,7 @@ impl ReviewThread {
             })
             .role(Role::Button)
             .aria_label(said)
+            .when_some(pointed, StatefulInteractiveElement::aria_description)
             .aria_expanded(!collapsed)
             .flex()
             .items_center()
@@ -461,6 +496,9 @@ impl ReviewThread {
 impl RenderOnce for ReviewThread {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let head = self.head(window, cx);
+        let tint = self
+            .head_highlight()
+            .and_then(|(highlight, _)| highlight.under(&child(&self.id, "head"), window, cx));
         let theme = cx.theme();
         let border = if self.is_pending() { theme.warning } else { theme.border };
         let id = self.id.clone();
@@ -486,6 +524,11 @@ impl RenderOnce for ReviewThread {
             .take()
             .filter(|(choices, _)| !choices.is_empty() && !self.is_pending());
         let (picker_open, on_react) = (self.picker_open, self.on_react.clone());
+        let pointed = self
+            .comments
+            .iter()
+            .position(|(comment, _)| comment.highlight().is_some())
+            .zip(self.pointed_at.take());
         let comments: Vec<_> = std::mem::take(&mut self.comments)
             .into_iter()
             .enumerate()
@@ -505,6 +548,11 @@ impl RenderOnce for ReviewThread {
                             }
                         }),
                 )
+            })
+            .enumerate()
+            .map(|(at, comment)| match &pointed {
+                Some((pointed, place)) if *pointed == at => placed(comment, place.clone()),
+                _ => comment.into_any_element(),
             })
             .collect();
         div()
@@ -526,7 +574,8 @@ impl RenderOnce for ReviewThread {
             .border_color(border)
             .bg(cx.surfaces().island)
             .font_family(theme.font_family.clone())
-            .child(head)
+            // Under the head, whose own hover and focus show over it.
+            .child(div().children(tint).child(head))
             .when(!collapsed, |thread| {
                 thread.children(comments).children(hidden).when(has_actions, |thread| {
                     thread.child(
@@ -540,4 +589,18 @@ impl RenderOnce for ReviewThread {
             })
             .refine_style(&self.style)
     }
+}
+
+/// `comment`, laid out and drawn as alone, its bounds put in `place`.
+fn placed(comment: Comment, place: PointedAt) -> gpui_kit::AnyElement {
+    div()
+        .child(comment)
+        .child(
+            canvas(move |bounds, _, _| place.set(Some(bounds)), |_, (), _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+        .into_any_element()
 }

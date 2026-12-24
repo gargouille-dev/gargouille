@@ -100,12 +100,27 @@ pub(super) fn review_diff_labels() -> ReviewDiffLabels {
 }
 
 pub(super) fn stories() -> Vec<Story> {
-    let story = |component, name, width: f32, height: f32, render| Story {
+    [diff_stories(), thread_stories()].concat()
+}
+
+/// A story of `component`, `width` by `height` rems.
+fn story(
+    component: &'static str,
+    name: &'static str,
+    width: f32,
+    height: f32,
+    render: fn(&mut Window, &mut App) -> AnyElement,
+) -> Story {
+    Story {
         component,
         name,
         size: size(rems(width), rems(height)),
         render,
-    };
+    }
+}
+
+/// The whole change, in its states.
+fn diff_stories() -> Vec<Story> {
     vec![
         story("ReviewDiff", "review-diff", 90., 44., |window, cx| {
             review_diff("rd-split", true, window, cx)
@@ -121,6 +136,20 @@ pub(super) fn stories() -> Vec<Story> {
             24.,
             review_diff_file_opened,
         ),
+        story("ReviewDiff", "review-diff-thread-pointed", 60., 36., |window, cx| {
+            review_diff_thread_pointed("rd-pointed", false, window, cx)
+        }),
+        story(
+            "ReviewDiff",
+            "review-diff-split-thread-pointed",
+            90.,
+            36.,
+            |window, cx| review_diff_thread_pointed("rd-split-pointed", true, window, cx),
+        ),
+        // The thread is taller than the pane: from its second comment, the one pointed at.
+        story("ReviewDiff", "review-diff-comment-pointed", 60., 16., |window, cx| {
+            review_diff_thread_pointed("rd-comment-pointed", false, window, cx)
+        }),
         story(
             "ReviewDiff",
             "review-diff-highlighted",
@@ -170,6 +199,12 @@ pub(super) fn stories() -> Vec<Story> {
             24.,
             |window, cx| review_diff_long_lines("rd-split-wrapped", true, true, window, cx),
         ),
+    ]
+}
+
+/// What is in the change: its threads, their reactions, the menu showing or hiding them.
+fn thread_stories() -> Vec<Story> {
+    vec![
         story("ReviewThread", "review-thread", 44., 44., review_threads),
         story(
             "ReviewThread",
@@ -184,6 +219,13 @@ pub(super) fn stories() -> Vec<Story> {
             44.,
             14.,
             review_threads_collapsed,
+        ),
+        story(
+            "ReviewThread",
+            "review-thread-highlighted",
+            44.,
+            67.,
+            review_threads_highlighted,
         ),
         story("Reactions", "review-reactions", 44., 30., review_reactions),
         story(
@@ -214,6 +256,19 @@ fn part(id: &'static str, part: &'static str) -> ElementId {
 /// The one thread of tokio-rs/tokio#8870, on `local.rs` line 1113: two of its five comments
 /// shown. It has no reaction: only the button to add one.
 pub(super) fn tokio_thread(id: &'static str) -> ReviewThread {
+    tokio_thread_pointed(id, None)
+}
+
+/// That thread, its second comment maybe the one a link led to.
+fn tokio_thread_pointed(id: &'static str, highlight: Option<&crate::Highlight>) -> ReviewThread {
+    let answer = Comment::new(part(id, "darksonn"), "Darksonn")
+        .role("Author")
+        .time(RelativeTime::new(part(id, "t2"), "6d", "3 December 2026, 15:49"))
+        .body(Markdown::new(
+            part(id, "b2"),
+            "I'm not sure how that would help.\n\nWe called wake on the waker as we needed to. That \
+             it's broken is the person who wants the wakeup's problem.",
+        ));
     ReviewThread::new(id, "Thread on local.rs line 1113", review_thread_labels())
         .comment(
             Comment::new(part(id, "add-sp"), "ADD-SP")
@@ -225,16 +280,10 @@ pub(super) fn tokio_thread(id: &'static str) -> ReviewThread {
                      manually poll.\n\nShall we re-throw this panic after the `drop_reference()`?",
                 )),
         )
-        .comment(
-            Comment::new(part(id, "darksonn"), "Darksonn")
-                .role("Author")
-                .time(RelativeTime::new(part(id, "t2"), "6d", "3 December 2026, 15:49"))
-                .body(Markdown::new(
-                    part(id, "b2"),
-                    "I'm not sure how that would help.\n\nWe called wake on the waker as we needed to. That \
-                     it's broken is the person who wants the wakeup's problem.",
-                )),
-        )
+        .comment(match highlight {
+            Some(highlight) => answer.highlighted(highlight, "The comment the link leads to"),
+            None => answer,
+        })
         .excerpt("Since this change discards the panic, this future will hang forever silently until a manually poll.")
         .hidden_replies(3, |_, _| {})
         .reactions(samples::GITHUB.reactions, reactions_labels())
@@ -341,6 +390,36 @@ fn review_diff_file_opened(window: &mut Window, cx: &mut App) -> AnyElement {
     div()
         .size_full()
         .child(tokio_review_diff("rd-opened", &state, false))
+        .into_any_element()
+}
+
+/// The pull request's change, brought to the thread on `local.rs` before it was first drawn: under
+/// its file's header, with its line where the pane has room for it all, the comment a link led to
+/// highlighted, the change focused.
+fn review_diff_thread_pointed(key: &'static str, split: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    let at = ReviewLine::new(LOCAL, Side::New, 1113);
+    let place = crate::ReviewPlace::Line(at.clone());
+    let shown = window.use_keyed_state(key, cx, |window, cx| {
+        let state = cx.new(|cx| {
+            let mut state = ReviewDiffState::new(files(PATCH), cx);
+            state.fold_viewed([MOD, LOCAL], cx);
+            state.scroll_to_thread("thread-pointed", &place, window, cx);
+            state
+        });
+        (state, crate::Highlight::new())
+    });
+    let (state, highlight) = shown.read(cx).clone();
+    div()
+        .size_full()
+        .child(
+            ReviewDiff::new(key, &state, review_diff_labels())
+                .split(split)
+                .thread(at, move |_, _| tokio_thread_pointed("thread-pointed", Some(&highlight)))
+                .viewed([SharedString::from(MOD)])
+                .on_viewed(|_, _, _, _| {})
+                .on_comment(|_, _, _| {})
+                .on_comment_file(|_, _, _| {}),
+        )
         .into_any_element()
 }
 
@@ -666,6 +745,22 @@ fn review_threads_collapsed(_: &mut Window, _: &mut App) -> AnyElement {
         .child(tokio_thread("thread-folded").collapsed(true))
         .child(resolved_thread("thread-resolved"))
         .child(tokio_pending("pending-folded").collapsed(true))
+        .into_any_element()
+}
+
+/// Threads whose comment a link was followed to: open, open and resolved, then folded, open and
+/// resolved, each folded one's line standing for its comment.
+fn review_threads_highlighted(window: &mut Window, cx: &mut App) -> AnyElement {
+    let highlight = window.use_keyed_state("thread-highlight", cx, |_, _| crate::Highlight::new());
+    let highlight = highlight.read(cx).clone();
+    let thread = |id: &'static str| tokio_thread_pointed(id, Some(&highlight));
+    div()
+        .flex()
+        .flex_col()
+        .child(thread("pointed-open"))
+        .child(thread("pointed-resolved").resolved(true))
+        .child(thread("pointed-folded").collapsed(true))
+        .child(thread("pointed-folded-resolved").resolved(true).collapsed(true))
         .into_any_element()
 }
 
