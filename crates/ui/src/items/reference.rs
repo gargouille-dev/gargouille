@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gargouille_model::ItemKey;
 use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
@@ -91,6 +93,10 @@ impl Styled for ItemCard {
 /// while the text is on screen turns purple there. Opens the item on click, shows its
 /// [`ItemCard`] on hover and its menu on right click, like every item of the app.
 ///
+/// Written as a link, it says what the link points at in the item after the reference, muted
+/// ("acme/widget#12 (comment)"), as the [resolver](crate::live::ReferenceResolver::link) words
+/// it, and gives that link, as written, to what opens it and to its menu. Its card is the item's.
+///
 /// An item the [directory](crate::live::ItemDirectory) does not know stays the text it was.
 #[derive(Debug, IntoElement)]
 pub struct ItemChip {
@@ -103,7 +109,7 @@ pub struct ItemChip {
 }
 
 impl ItemChip {
-    /// `key`, written `text` where it was found.
+    /// `key`, written `text` where it was found: a reference, or a whole link.
     pub fn new(id: impl Into<ElementId>, key: ItemKey, text: impl Into<SharedString>) -> Self {
         Self {
             style: StyleRefinement::default(),
@@ -138,10 +144,19 @@ impl RenderOnce for ItemChip {
         let Some(item) = live::snapshot(&self.key, cx) else {
             return div().child(self.text).refine_style(&style).into_any_element();
         };
+        // Read as the item is, while it draws. A link the resolver now reads as another item's
+        // says nothing of this one.
+        let shown = live::link(&self.text, cx).filter(|shown| shown.link.key == self.key);
+        let (link, words) = shown.map_or((None, None), |shown| (Some(Rc::new(shown.link)), shown.words));
+        let named: SharedString = match &words {
+            Some(words) => format!("{} {words}", item.reference).into(),
+            None => item.reference.clone(),
+        };
         let hover = cx.theme().list_hover;
+        let muted = cx.theme().muted_foreground;
         let surface = cx.surfaces().inline;
         let radius = Radius::Sm.get(cx);
-        let open = self.key.clone();
+        let open = (self.key.clone(), link.clone());
         let chip_id = ElementId::from((self.id.clone(), "chip"));
         // A link in a text: a tab stop of its own, Enter opens it. Plain, in a text being
         // written, it stays out of the tab order.
@@ -151,7 +166,7 @@ impl RenderOnce for ItemChip {
             .test_support()
             // Plain, it is a picture of the item in a text being written: not a link.
             .role(if self.plain { Role::Label } else { Role::Link })
-            .aria_label(item.summary())
+            .aria_label(item.summary_as(&named))
             .when(!self.plain, |chip| chip.cursor_pointer())
             .flex()
             .items_center()
@@ -165,7 +180,7 @@ impl RenderOnce for ItemChip {
                 chip.on_click(move |event, window, cx| {
                     // A link: a click or Enter follows it; Space is left to scroll.
                     if keyboard::clicks(Role::Link, event) {
-                        live::open(&open, window, cx);
+                        live::open(&open.0, open.1.as_deref(), window, cx);
                     }
                 })
             })
@@ -178,18 +193,19 @@ impl RenderOnce for ItemChip {
             .when_some(self.line, |chip, (font_size, line_height)| {
                 chip.text_size(font_size).line_height(line_height)
             })
-            .child(item.reference.clone());
+            .child(item.reference.clone())
+            .when_some(words, |chip, words| chip.child(div().text_color(muted).child(words)));
         let chip = chip.refine_style(&style);
         if self.plain {
             return chip.into_any_element();
         }
-        let menu = self.key.clone();
+        let menu = self.key;
         let card = item.clone();
         let card_id = self.id.clone();
         HoverCard::new(
             (self.id.clone(), "hover"),
-            ContextMenu::new((self.id, "menu"), item.reference, chip, move |window, cx| {
-                live::menu(&menu, window, cx)
+            ContextMenu::new((self.id, "menu"), named, chip, move |window, cx| {
+                live::menu(&menu, link.as_deref(), window, cx)
             }),
             move |_, _| ItemCard::new((card_id.clone(), "card"), card.clone()).into_any_element(),
         )

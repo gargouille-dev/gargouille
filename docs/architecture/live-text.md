@@ -7,9 +7,9 @@ Read this to work on live item chips and references in text, Markdown images, or
   one `Entity<ItemSnapshot>` per item of the inbox's rows and replaces a changed one's snapshot
   in the update the rows change in, so a pull request merged changes in its inbox row, a chip in
   a conversation and an `@` suggestion in the same frame. Components look entities up while they
-  draw and never make one: an item the inbox does not hold stays text, and shows once the bridge
-  learns it. Opening one opens its tab; its menu is the inbox row's (Open, Mark done or not, through
-  the engine); an `@` suggests the items whose reference or title holds what is typed, as the
+  draw and never make one: an item the inbox does not hold stays text (a link to it, a
+  link), and shows once the bridge learns it. Opening one opens its tab; its menu is the inbox
+  row's (Open, Mark done or not, through the engine); an `@` suggests the items whose reference or title holds what is typed, as the
   inbox groups them, 20 at most. References are found on one context (`Engine::reference_context`:
   the connections' hosts, the containers of the items known) read on the engine's threads, again
   only in a batch that touched items, feeds or connections; a GitHub `#12` is the candidate
@@ -19,6 +19,14 @@ Read this to work on live item chips and references in text, Markdown images, or
   item. The resolver's revision changes when the context or the items known change (every
   window is drawn again, so texts are marked again), and comes from one counter, so an engine
   started again (a connection added) never repeats one.
+
+- **A link in a text keeps what it points at** (#1085). The chip made from one asks
+  `ReferenceResolver::link` while it draws, with the link as written: the `ItemLink` its source
+  reads there and the app's words for its target, shown after the reference ("(comment)").
+  `ItemDirectory::open` and `menu` are given that link with the key; none for an item named by a
+  reference. `Markdown` carries what was written to the chip in the title of the link it makes,
+  escaped, never in its text, which Markdown reads again; the composer's tokens hold it as their
+  text. Two links to one item are two chips, each with its own.
 
 - **A bare reference (`#12`, `!45`) is never guessed** (#1012). It is read in the text's home, a
   repository (`Container`): the item's for an item's texts; for a session, the only repository it

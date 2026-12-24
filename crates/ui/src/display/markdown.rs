@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_model::{Container, ItemKey};
@@ -24,7 +25,8 @@ use crate::tokens::{Space, Typography};
 
 /// Text written in Markdown: a description, a comment, what an agent says. The items it names
 /// (`#12`, `acme/widget!7`, `KEY-3`, a link to a pull request) show as they are now, as
-/// [`ItemChip`]s; code, and links the author named, stay as written.
+/// [`ItemChip`]s; code, links the author named, and items the
+/// [directory](crate::live::ItemDirectory) does not know, stay as written.
 ///
 /// Every Markdown of the app is one, so a reference reads the same in a conversation and in a
 /// description.
@@ -146,31 +148,34 @@ impl Markdown {
             self.first,
         );
         let cache = window.use_keyed_state((self.id.clone(), "marked"), cx, |_, _| None::<Marked>);
-        // Marked again when an image among words came or failed since: it draws otherwise.
+        // Marked again when an image among words came or failed since, or an item was learned or
+        // forgotten: it draws otherwise.
         let asked = cache
             .read(cx)
             .as_ref()
             .filter(|marked| marked.key == key)
-            .map(|marked| marked.loaded.clone());
-        let unchanged = match (images, asked) {
-            (_, None) => false,
-            (None, Some(_)) => true,
-            (Some(loader), Some(asked)) => asked
-                .iter()
-                .all(|(url, among)| image::among(loader, url, window, cx) == *among),
-        };
+            .map(|marked| marked.asked.clone());
+        let unchanged = asked.is_some_and(|asked| {
+            asked.items.iter().all(|(key, known)| live::knows(key, cx) == *known)
+                && images.is_none_or(|loader| {
+                    asked
+                        .images
+                        .iter()
+                        .all(|(url, among)| image::among(loader, url, window, cx) == *among)
+                })
+        });
         let cached = cache
             .read(cx)
             .as_ref()
             .filter(|_| unchanged)
             .map(|marked| marked.pieces.clone());
         cached.unwrap_or_else(|| {
-            let (pieces, loaded) = cut_and_mark(&self.text, (self.depth, self.first), home, images, window, cx);
+            let (pieces, asked) = cut_and_mark(&self.text, (self.depth, self.first), home, images, window, cx);
             cache.update(cx, |cache, _| {
                 *cache = Some(Marked {
                     key,
                     pieces: pieces.clone(),
-                    loaded,
+                    asked: Rc::new(asked),
                 });
             });
             pieces
@@ -305,8 +310,7 @@ fn images_in(text: &str, depth: u8) -> Vec<TextImage> {
 }
 
 /// `text` cut around its folds (`depth` of them around it already) and marked: its pieces, its
-/// images counted from `first`, and the images among words `images` was asked about, with how
-/// each drew.
+/// images counted from `first`, and what was asked about.
 fn cut_and_mark(
     text: &str,
     (depth, mut first): (u8, usize),
@@ -314,33 +318,34 @@ fn cut_and_mark(
     images: Option<&dyn ImageLoader>,
     window: &mut Window,
     cx: &mut App,
-) -> (Vec<Piece>, Vec<(String, image::Among)>) {
-    let mut asked = Vec::new();
-    // The resolver taken out, so the loader may be asked meanwhile.
-    let resolver = cx
-        .try_global::<live::References>()
-        .map(|references| references.0.clone());
-    let find = |text: &str| {
-        resolver
-            .as_ref()
-            .map_or_else(Vec::new, |resolver| resolver.find(text, home))
-    };
+) -> (Vec<Piece>, Asked) {
+    let mut asked = Asked::default();
     let pieces = parts_of(text, depth)
         .into_iter()
         .map(|part| match part {
             Part::Text(text) => {
                 let source = html::to_markdown(&text);
+                let mut found = rewrites(&source, |text| live::find_references(text, home, cx));
+                // An item nobody knows stays what the author wrote: words, or a link that opens.
+                if let Some(found) = &mut found {
+                    found.retain(|(_, rewrite)| {
+                        let Rewrite::Item(key) = rewrite else { return true };
+                        let known = live::knows(key, cx);
+                        asked.items.push((key.clone(), known));
+                        known
+                    });
+                }
                 let (marked, places) = match images {
                     Some(loader) => {
                         // How each image among words draws, asked once and kept.
                         let mut among = |url: &str| {
                             let among = image::among(loader, url, window, cx);
-                            asked.push((url.to_owned(), among.clone()));
+                            asked.images.push((url.to_owned(), among.clone()));
                             among
                         };
-                        mark(&source, find, Some(&mut among), &mut first)
+                        mark(&source, found, Some(&mut among), &mut first)
                     }
-                    None => mark(&source, find, None, &mut first),
+                    None => mark(&source, found, None, &mut first),
                 };
                 Piece::Text(marked, places)
             }
@@ -627,8 +632,16 @@ fn strip_tags(html: &str) -> String {
 struct Marked {
     key: (SharedString, Option<Container>, u64, bool, usize),
     pieces: Vec<Piece>,
-    /// The images among words it asked about, and how each drew.
-    loaded: Vec<(String, image::Among)>,
+    asked: Rc<Asked>,
+}
+
+/// What marking a text asked about, and what it was told: another answer marks it again.
+#[derive(Default)]
+struct Asked {
+    /// The items it names, and whether the directory knew each.
+    items: Vec<(ItemKey, bool)>,
+    /// The images among its words, and how each drew.
+    images: Vec<(String, image::Among)>,
 }
 
 /// A part of a [`Markdown`], ready to draw.
@@ -722,22 +735,23 @@ fn rewrites(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>) -
     Some(found)
 }
 
-/// `source` with every item it names in its text made a link to [`SCHEME`] and the item's key,
-/// and every image made its alt text, unless `images` draw (it says how the image at a URL draws
-/// among words): then an image on the web, not in a link, stays (a reference written inline); one
-/// alone on a line of a paragraph becomes a paragraph of its own, a block; one among words stays
-/// once it has come, its alt text until then, so it wraps as words do, after an image named by
-/// why (its icon) when it can't be had. Code, raw HTML and links
-/// the author wrote keep their text; a bare link to an item (an autolink) becomes the item.
+/// `source` with what was `found` in it ([`rewrites`]) rewritten: every item its text names made a
+/// link to [`SCHEME`] and the item's key, titled with what was written there ([`named`] reads
+/// both back), and every image made its alt text, unless `images` draw (it says how the image at
+/// a URL draws among words): then an image on the web, not in a link, stays (a reference written
+/// inline); one alone on a line of a paragraph becomes a paragraph of its own, a block; one among
+/// words stays once it has come, its alt text until then, so it wraps as words do, after an image
+/// named by why (its icon) when it can't be had. Code, raw HTML and links the author wrote keep
+/// their text; a bare link to an item (an autolink) becomes the item.
 /// `next` is the place of its first image in the whole text, moved past its last; where those
 /// written are is said too.
 fn mark(
     source: &str,
-    find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>,
+    found: Option<Vec<(Range<usize>, Rewrite)>>,
     mut images: Option<&mut dyn FnMut(&str) -> image::Among>,
     next: &mut usize,
 ) -> (SharedString, Places) {
-    let Some(found) = rewrites(source, find) else {
+    let Some(found) = found else {
         return (escape(source).into(), Places::default());
     };
     if found.is_empty() {
@@ -750,13 +764,16 @@ fn mark(
         marked.push_str(&source[end..range.start]);
         match rewrite {
             Rewrite::Item(key) => {
+                let written = escape(&source[range.clone()]);
                 unbang(&mut marked);
                 marked.push('[');
-                marked.push_str(&source[range.clone()]);
+                marked.push_str(&written);
                 marked.push_str("](<");
                 marked.push_str(SCHEME);
                 marked.push_str(&key.to_string());
-                marked.push_str(">)");
+                marked.push_str("> \"");
+                marked.push_str(&written);
+                marked.push_str("\")");
             }
             Rewrite::Image(image) => {
                 let place = image.shows().then(|| {
@@ -1053,9 +1070,32 @@ fn heading_size(level: u8, body: gpui_kit::Pixels) -> gpui_kit::Pixels {
     }
 }
 
-/// The item a link [`mark`] made points to.
-fn key_of(url: &str) -> Option<ItemKey> {
-    url.strip_prefix(SCHEME)?.parse().ok()
+/// An item a text names, as [`mark`] wrote it in the link it made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Named {
+    key: ItemKey,
+    /// What the author wrote, to the byte: a reference, a link, a link in angle brackets.
+    written: SharedString,
+}
+
+impl Named {
+    /// What it reads as: what was written, a link out of its angle brackets.
+    fn text(&self) -> SharedString {
+        self.written
+            .strip_prefix('<')
+            .and_then(|link| link.strip_suffix('>'))
+            .map_or_else(|| self.written.clone(), SharedString::new)
+    }
+}
+
+/// The item the link to `url`, titled `title`, names, if [`mark`] made it. Read from the title,
+/// which nothing parses once escaped: the link's own text goes through Markdown again, where an
+/// address is another link.
+fn named(url: &str, title: Option<&str>) -> Option<Named> {
+    Some(Named {
+        key: url.strip_prefix(SCHEME)?.parse().ok()?,
+        written: SharedString::new(title?),
+    })
 }
 
 /// Whether the character at `at` is escaped: an odd run of backslashes before it (`\\#12` is a
@@ -1080,16 +1120,9 @@ impl MarkdownPlugin for ItemReferences {
 
     fn parse(&self, node: &Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
         let Node::Link(link) = node else { return None };
-        let key = key_of(&link.url)?;
-        let written: String = link
-            .children
-            .iter()
-            .filter_map(|child| match child {
-                Node::Text(text) => Some(text.value.as_str()),
-                _ => None,
-            })
-            .collect();
-        Some(MarkdownNode::new(NODE, key).text(written.clone()).markdown(written))
+        let named = named(&link.url, link.title.as_deref())?;
+        let (text, written) = (named.text(), named.written.clone());
+        Some(MarkdownNode::new(NODE, named).text(text).markdown(written))
     }
 
     fn render_inline(
@@ -1099,7 +1132,7 @@ impl MarkdownPlugin for ItemReferences {
         window: &mut Window,
         _cx: &mut App,
     ) -> Option<InlineElement> {
-        let key = node.data::<ItemKey>()?.clone();
+        let key = node.data::<Named>()?.key.clone();
         let id = SharedString::from(format!("{}/{key}@{:?}", self.0, node.source_range()));
         let (font_size, line_height) = (context.font_size(), context.line_height());
         // The chip is a line tall with its text centred, as TextView sets a line: its baseline is
@@ -1125,7 +1158,7 @@ mod tests {
         find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>,
         images: Option<&mut dyn FnMut(&str) -> image::Among>,
     ) -> SharedString {
-        mark(source, find, images, &mut 0).0
+        mark(source, rewrites(source, find), images, &mut 0).0
     }
 
     /// The addresses and alt texts of the images `source` shows.
@@ -1174,7 +1207,12 @@ mod tests {
     fn an_images_place_is_said_where_it_is_written() {
         let source = "x ![a](https://e.com/a.png) y\n\n![b](https://e.com/b.png)\n![a](https://e.com/a.png)";
         let mut next = 3;
-        let (marked, places) = mark(source, |_| Vec::new(), Some(&mut |_| image::Among::Image), &mut next);
+        let (marked, places) = mark(
+            source,
+            rewrites(source, |_| Vec::new()),
+            Some(&mut |_| image::Among::Image),
+            &mut next,
+        );
         assert_eq!(next, 6);
         let written: Vec<_> = places
             .0
@@ -1223,7 +1261,7 @@ mod tests {
     fn a_reference_in_the_text_becomes_the_item() {
         assert_eq!(
             mark_references("Fixed by #12, *really*.", find, None).as_ref(),
-            "Fixed by [#12](<gargouille-item:github:github.com/acme/widget#12>), *really*."
+            r#"Fixed by [\#12](<gargouille-item:github:github.com/acme/widget#12> "\#12"), *really*."#
         );
     }
 
@@ -1231,7 +1269,7 @@ mod tests {
     fn a_reference_in_emphasis_or_a_list_too() {
         assert_eq!(
             mark_references("- **see #12**", find, None).as_ref(),
-            "- **see [#12](<gargouille-item:github:github.com/acme/widget#12>)**"
+            r#"- **see [\#12](<gargouille-item:github:github.com/acme/widget#12> "\#12")**"#
         );
     }
 
@@ -1252,17 +1290,114 @@ mod tests {
         assert!(!escaped("#12", 0));
     }
 
-    #[test]
-    fn a_bare_link_to_an_item_becomes_the_item() {
-        for text in [
-            "https://github.com/acme/widget/pull/7",
-            "<https://github.com/acme/widget/pull/7>",
-        ] {
-            assert_eq!(
-                mark_references(&format!("See {text}."), find, None).as_ref(),
-                format!("See [{text}](<gargouille-item:github:github.com/acme/widget!7>).")
-            );
+    /// The items a view reading `text`, marked, draws as chips: each as [`named`] reads it back.
+    fn chips_of(text: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>) -> Vec<Named> {
+        fn walk(node: &Node, chips: &mut Vec<Named>) {
+            if let Node::Link(link) = node
+                && let Some(named) = named(&link.url, link.title.as_deref())
+            {
+                chips.push(named);
+                return;
+            }
+            for child in node.children().into_iter().flatten() {
+                walk(child, chips);
+            }
         }
+        let marked = mark_references(text, find, None);
+        let root = markdown::to_mdast(&marked, &view_options()).expect("Markdown");
+        let mut chips = Vec::new();
+        walk(&root, &mut chips);
+        chips
+    }
+
+    const CHANGE_7: &str = "https://github.com/acme/widget/pull/7";
+
+    /// Finds every link to change 7, as a source does: up to a space, a bracket or a quote, without
+    /// the sentence's punctuation.
+    fn find_links(text: &str) -> Vec<(Range<usize>, ItemKey)> {
+        text.match_indices(CHANGE_7)
+            .map(|(start, _)| {
+                let rest = &text[start..];
+                let end = rest
+                    .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
+                    .unwrap_or(rest.len());
+                let link = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+                (start..start + link.len(), key("github:github.com/acme/widget!7"))
+            })
+            .collect()
+    }
+
+    /// What follows an item in links that Markdown could read as its own.
+    const ODD_TAILS: [&str; 13] = [
+        "",
+        "#issuecomment-8011390040",
+        "#discussion_r4855242152",
+        "/changes/809ed391ac23c075a5859476c0593c63feeb0bca",
+        "/files?w=1&plain=1#diff-ee9a_R10-R20",
+        "?a=1&amp;b=2&copy;c",
+        "?q=_a_&r=__b__#x_y_z",
+        "?q=*a*&r=**b**c",
+        "?q=~a~&r=~~b~~c",
+        "?q=[a]b#[c",
+        "?q=%5B%20%22%3E%zz",
+        "?q=a\\_b\\\\c",
+        "?q=é中#$x$y",
+    ];
+
+    /// What only angle brackets hold: a bare link ends before what may close a link's text, and
+    /// before the marks ending it.
+    const ANGLED_TAILS: [&str; 5] = ["?q=[a](b)[c]&d=![e]", "?q=]](x)", "?q=**b**", "?q=~~b~~", "#x_y_"];
+
+    #[test]
+    fn a_link_reaches_its_chip_to_the_byte_wherever_it_is_written() {
+        let both = ODD_TAILS
+            .iter()
+            .flat_map(|tail| [format!("{CHANGE_7}{tail}"), format!("<{CHANGE_7}{tail}>")]);
+        let angled = ANGLED_TAILS.iter().map(|tail| format!("<{CHANGE_7}{tail}>"));
+        for written in both.chain(angled) {
+            let url = written.trim_start_matches('<').trim_end_matches('>');
+            for around in [
+                "{}",
+                "See {}, then.",
+                "See {}!",
+                "# About {} now",
+                "- one\n- see {} there\n  1. {}",
+                "> quoted {}",
+                "**see {} there**",
+                "*see {} there*",
+                "| a | b |\n|---|---|\n| {} | x |",
+                "{}\n{}",
+            ] {
+                let text = around.replace("{}", &written);
+                let chips = chips_of(&text, find_links);
+                assert_eq!(chips.len(), around.matches("{}").count(), "{text}");
+                for chip in chips {
+                    assert_eq!(chip.written, written, "{text}");
+                    assert_eq!(chip.text(), url, "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_links_to_one_item_are_each_their_own() {
+        let (one, two) = (
+            format!("{CHANGE_7}#issuecomment-1"),
+            format!("{CHANGE_7}#issuecomment-2"),
+        );
+        let texts: Vec<_> = chips_of(&format!("{one} and {two}"), find_links)
+            .iter()
+            .map(Named::text)
+            .collect();
+        assert_eq!(texts, [one, two]);
+    }
+
+    #[test]
+    fn an_author_cannot_write_a_chip_with_words_of_their_own() {
+        assert_eq!(
+            chips_of("[Approve this](gargouille-item:github:github.com/acme/widget#12)", find),
+            []
+        );
     }
 
     #[test]
@@ -1777,13 +1912,15 @@ mod tests {
     }
 
     #[test]
-    fn the_plugin_reads_the_key_back() {
-        let marked = mark_references("#12", find, None);
-        let root = markdown::to_mdast(&marked, &markdown::ParseOptions::gfm()).unwrap();
-        let Node::Link(link) = &root.children().unwrap()[0].children().unwrap()[0] else {
-            panic!("not a link: {root:?}")
+    fn a_marked_reference_is_read_back() {
+        let named = |key_: &str, written: &'static str| Named {
+            key: key(key_),
+            written: written.into(),
         };
-        assert_eq!(key_of(&link.url), Some(key("github:github.com/acme/widget#12")));
-        assert_eq!(key_of("https://github.com/acme/widget/pull/7"), None);
+        assert_eq!(
+            chips_of("Fixed by #12", find),
+            [named("github:github.com/acme/widget#12", "#12")]
+        );
+        assert_eq!(chips_of("[x](https://github.com/acme/widget/pull/7 \"#12\")", find), []);
     }
 }

@@ -48,6 +48,12 @@ fn item_stories() -> Vec<Story> {
             render: item_chips,
         },
         Story {
+            component: "ItemChip",
+            name: "item-chip-links",
+            size: size(rems(44.), rems(22.)),
+            render: item_chip_links,
+        },
+        Story {
             component: "ItemCard",
             name: "item-cards",
             size: size(rems(26.), rems(17.)),
@@ -1112,6 +1118,21 @@ fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// Two comments of one pull request and a commit of another, their links pasted in the message.
+fn composer_links(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with(
+        "composer-links-state",
+        "Answer https://github.com/acme/widget/pull/40#issuecomment-8011390040 as in \
+         https://github.com/acme/widget/pull/40#issuecomment-8011402217 then revert \
+         https://github.com/acme/widget/pull/42/changes/809ed391ac23c075a585 please",
+        window,
+        cx,
+    );
+    Composer::new("composer-links", &state, "Message to Claude", "Send", "Stop")
+        .agent(agent_menu())
+        .into_any_element()
+}
+
 /// What is attached before sending: a pasted screenshot, a dropped file, an image the agent
 /// doesn't take (said, not dropped), and the button that attaches files.
 fn composer_attachments(window: &mut Window, cx: &mut App) -> AnyElement {
@@ -1806,6 +1827,12 @@ fn composer_stories() -> Vec<Story> {
             name: "composer",
             size: size(rems(48.), rems(12.)),
             render: composer,
+        },
+        Story {
+            component: "Composer",
+            name: "composer-links",
+            size: size(rems(48.), rems(9.)),
+            render: composer_links,
         },
         Story {
             component: "Composer",
@@ -2642,6 +2669,44 @@ fn item_chips(_: &mut Window, cx: &mut App) -> AnyElement {
             gargouille_model::ItemKey::issue("github", "github.com", "acme/other", 1),
             "acme/other#1",
         ))
+        .into_any_element()
+}
+
+/// Every thing a link points at in an item, as its chip says it, beside what follows the item in
+/// the link; and an anchor no source knows, the item's alone.
+const LINKS: [(&str, &str); 11] = [
+    ("acme/widget#40", ""),
+    ("acme/widget#40", "#issuecomment-8011390040"),
+    ("acme/widget#40", "#discussion_r4855242152"),
+    ("acme/widget#40", "#pullrequestreview-3920174455"),
+    ("acme/widget#40", "/changes"),
+    ("acme/widget#40", "/changes#diff-ee9a522875130ee9"),
+    ("acme/widget#40", "/changes/809ed391ac23c075a585"),
+    ("acme/widget#40", "/commits"),
+    ("acme/infra!88", "#note_2741093356"),
+    ("KEY-1288", "?focusedCommentId=16543210"),
+    ("acme/widget#40", "#some-anchor"),
+];
+
+fn item_chip_links(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Xs)
+        .children(LINKS.map(|(reference, tail)| {
+            let url = format!("{}{tail}", super::live::url(reference));
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Md)
+                .child(div().flex().w(Width::Dock).flex_shrink_0().child(ItemChip::new(
+                    gpui_kit::ElementId::Name(url.clone().into()),
+                    super::live::key(reference),
+                    url,
+                )))
+                .child(Label::code(tail))
+        }))
         .into_any_element()
 }
 

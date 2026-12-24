@@ -187,6 +187,24 @@ fn a_tables_head_reads_on_its_own_surface(cx: &mut TestAppContext) {
     });
 }
 
+/// What an item's chip says its link points at: small muted words, on the chip and under the
+/// pointer.
+#[gpui_kit::test]
+fn a_chips_muted_words_read_on_it_and_on_its_hover(cx: &mut TestAppContext) {
+    use gargouille_ui::theme::ActiveSurfaces as _;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            set_mode(mode, cx);
+            let (words, island) = (cx.theme().muted_foreground, cx.theme().background.into());
+            for (name, surface) in [("at rest", cx.surfaces().inline), ("hovered", cx.theme().list_hover)] {
+                let ratio = contrast(words.into(), over(island, surface, surface.a));
+                assert!(ratio >= 4.5, "{mode:?}: {name}, {ratio:.2}:1 is under 4.5:1");
+            }
+        }
+    });
+}
+
 /// gpui-kit's default theme gives a description list's names the text's colour (since 1.1, when
 /// its key started to be read): ours keeps them muted, on a table head's surface when bordered.
 #[gpui_kit::test]

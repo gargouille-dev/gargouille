@@ -11,7 +11,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use gargouille_model::{Container, ItemKey, ItemState, ItemType, SourceIdentity};
+use gargouille_model::{Container, ItemKey, ItemLink, ItemState, ItemType, SourceIdentity};
 use gpui_kit::{App, Entity, Global, SharedString, Window};
 
 use crate::Menu;
@@ -40,8 +40,24 @@ impl ItemSnapshot {
     /// cache".
     #[must_use]
     pub fn summary(&self) -> SharedString {
-        format!("{}, {}, {}", self.reference, self.state_label, self.title).into()
+        self.summary_as(&self.reference)
     }
+
+    /// [`summary`](Self::summary), the item written `reference`: what a link points at in it said
+    /// too, "acme/widget#12 (comment), Merged, Fix the cache".
+    pub(crate) fn summary_as(&self, reference: &str) -> SharedString {
+        format!("{reference}, {}, {}", self.state_label, self.title).into()
+    }
+}
+
+/// A link to an item, as a text naming it shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownLink {
+    /// The item, what the link points at in it, and the link as written.
+    pub link: ItemLink,
+    /// What it points at, in the user's words, as they follow the item's reference, brackets
+    /// included: "(comment)". `None` for the item itself.
+    pub words: Option<SharedString>,
 }
 
 /// Where components find items: one live entity per item, and what to do with one.
@@ -49,11 +65,12 @@ pub trait ItemDirectory {
     /// The entity of `key`, shared by everything showing it; `None` for an item nobody knows.
     fn item(&self, key: &ItemKey, cx: &mut App) -> Option<Entity<ItemSnapshot>>;
 
-    /// Opens `key`: its tab.
-    fn open(&self, key: &ItemKey, window: &mut Window, cx: &mut App);
+    /// Opens `key`: its tab. With the `link` that names it, when one does: what it points at.
+    fn open(&self, key: &ItemKey, link: Option<&ItemLink>, window: &mut Window, cx: &mut App);
 
-    /// What can be done with `key`, on right click: the same menu wherever the item is shown.
-    fn menu(&self, key: &ItemKey, window: &mut Window, cx: &mut App) -> Menu;
+    /// What can be done with `key`, on right click: the same menu wherever the item is shown,
+    /// about the `link` that names it when one does.
+    fn menu(&self, key: &ItemKey, link: Option<&ItemLink>, window: &mut Window, cx: &mut App) -> Menu;
 
     /// The items that match `query` (typed after `@`), the most likely first; none by default.
     fn suggest(&self, query: &str, cx: &mut App) -> Vec<ItemKey> {
@@ -81,17 +98,24 @@ pub fn snapshot(key: &ItemKey, cx: &mut App) -> Option<ItemSnapshot> {
     Some(entity.read(cx).clone())
 }
 
-/// Opens `key` with the directory in use.
-pub fn open(key: &ItemKey, window: &mut Window, cx: &mut App) {
+/// Whether the directory in use knows `key`, without following its changes.
+pub(crate) fn knows(key: &ItemKey, cx: &mut App) -> bool {
+    let directory = cx.try_global::<Directory>().map(|directory| directory.0.clone());
+    directory.is_some_and(|directory| directory.item(key, cx).is_some())
+}
+
+/// Opens `key`, named by `link` when it is one, with the directory in use.
+pub fn open(key: &ItemKey, link: Option<&ItemLink>, window: &mut Window, cx: &mut App) {
     if let Some(directory) = cx.try_global::<Directory>().map(|directory| directory.0.clone()) {
-        directory.open(key, window, cx);
+        directory.open(key, link, window, cx);
     }
 }
 
-/// The right-click menu of `key`, with the directory in use; empty without one.
-pub fn menu(key: &ItemKey, window: &mut Window, cx: &mut App) -> Menu {
+/// The right-click menu of `key`, named by `link` when it is one, with the directory in use;
+/// empty without one.
+pub fn menu(key: &ItemKey, link: Option<&ItemLink>, window: &mut Window, cx: &mut App) -> Menu {
     match cx.try_global::<Directory>().map(|directory| directory.0.clone()) {
-        Some(directory) => directory.menu(key, window, cx),
+        Some(directory) => directory.menu(key, link, window, cx),
         None => Menu::new(),
     }
 }
@@ -110,6 +134,13 @@ pub trait ReferenceResolver {
     /// one: byte ranges in order, without overlap, each
     /// with the item it most likely is.
     fn find(&self, text: &str, home: Option<&Container>) -> Vec<(Range<usize>, ItemKey)>;
+
+    /// The item `url`, a whole link, points to, what it points at there and its words; `None` for
+    /// anything else, and by default. Asked while a chip draws, so it only reads the link.
+    fn link(&self, url: &str) -> Option<ShownLink> {
+        let _ = url;
+        None
+    }
 
     /// Changes when what it finds may change (a project or a connection added): texts marked
     /// with it are marked again. Constant by default.
@@ -142,4 +173,12 @@ pub fn references_revision(cx: &App) -> u64 {
 pub fn find_references(text: &str, home: Option<&Container>, cx: &App) -> Vec<(Range<usize>, ItemKey)> {
     cx.try_global::<References>()
         .map_or_else(Vec::new, |references| references.0.find(text, home))
+}
+
+/// The item `url` links to, what it points at there and its words, with the resolver in use;
+/// `None` when it is no link to an item, and without one.
+#[must_use]
+pub fn link(url: &str, cx: &App) -> Option<ShownLink> {
+    cx.try_global::<References>()
+        .and_then(|references| references.0.link(url))
 }
