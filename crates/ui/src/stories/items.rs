@@ -30,6 +30,7 @@ use crate::{
 
 pub(super) fn stories() -> Vec<Story> {
     let mut stories = item_stories();
+    stories.extend(discussion_stories());
     stories.extend(agent_stories());
     stories.extend(turn_stories());
     stories.extend(composer_stories());
@@ -114,6 +115,12 @@ fn item_stories() -> Vec<Story> {
             size: size(rems(30.), rems(12.)),
             render: check_rows,
         },
+    ]
+}
+
+/// What is said and what happened on an item.
+fn discussion_stories() -> Vec<Story> {
+    vec![
         Story {
             component: "Comment",
             name: "comment",
@@ -131,6 +138,12 @@ fn item_stories() -> Vec<Story> {
             name: "comment-long-author",
             size: size(rems(24.), rems(9.)),
             render: comment_long_author,
+        },
+        Story {
+            component: "Comment",
+            name: "comment-highlighted",
+            size: size(rems(31.), rems(69.)),
+            render: comment_highlighted,
         },
         Story {
             component: "TimelineEvent",
@@ -650,6 +663,66 @@ fn comment_folded(_: &mut Window, _: &mut App) -> AnyElement {
         )
         .into_any_element()
 }
+
+/// Comments a link was followed to, each between others: a short one, a long one with what goes
+/// under it, a folded one, then one of the other size. The tint, whole, goes around each, so all
+/// line up.
+fn comment_highlighted(window: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    let highlight = window.use_keyed_state("comment-highlight", cx, |_, _| crate::Highlight::new());
+    let highlight = highlight.read(cx).clone();
+    let comment = |id: &'static str, author: &'static str, body: &'static str| {
+        Comment::new(id, author)
+            .size(ControlSize::Sm)
+            .time(RelativeTime::new(format!("{id}-time"), "14h", "9 December 2026, 21:10"))
+            .excerpt(crate::Markdown::excerpt(body))
+            .on_fold("Show the comment", "Fold the comment", |_, _, _| {})
+            .body(crate::Markdown::new(format!("{id}-body"), body).home(super::live::key("acme/widget#42")))
+    };
+    let pointed = |comment: Comment| comment.highlighted(&highlight, "The comment the link leads to");
+    div()
+        .w(Width::Margin)
+        .mx_auto()
+        .pt(Space::Sm)
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .child(comment(
+            "before",
+            "Grace Hopper",
+            "Could the cache be dropped on each sync?",
+        ))
+        .child(pointed(comment(
+            "short",
+            "Ada Lovelace",
+            "Done in #40, see `cache.rs`.",
+        )))
+        .child(comment("between", "Grace Hopper", "Thanks! One more thing below."))
+        .child(pointed(
+            comment("long", "Ada Lovelace", LONG_COMMENT).footer(Label::secondary("Approved these changes")),
+        ))
+        .child(comment("after", "Grace Hopper", "Merging once the checks pass."))
+        .child(pointed(
+            comment("folded", "codecov[bot]", LONG_COMMENT).role("Bot").folded(true),
+        ))
+        .child(comment("last", "Grace Hopper", "Merged."))
+        .child(pointed(comment("medium", "Ada Lovelace", "Thanks for the review.")).size(ControlSize::Md))
+        .into_any_element()
+}
+
+/// A review's comment, longer than a page's margin is tall.
+pub(super) const LONG_COMMENT: &str = "Moving `last_sync` to `state` and `reader` into `cache` makes sense. Three findings \
+on `cache.rs`, `sync/round.rs` and `sync/reader.rs`:\n\n\
+**1. `cache.rs` mixes what is kept with when it is dropped**\n\n\
+In `crates/infra/src/cache.rs` and `crates/infra/src/sync/round.rs`:\n\n\
+- `cache.rs` holds both the entries and `Cache::expire`, which reads the round's clock.\n\
+- Because it reads `sync::round`, it had to go in the `sync` layer, above `reader`.\n\
+- The tests of the entries then need a whole round to run.\n\n\
+**2. The reader keeps a page past its round**\n\n\
+`Reader::page` clones the entry, so a page read before the round and drawn after it shows what was \
+there before. Keeping the round's number beside the page is enough to tell.\n\n\
+**3. Nothing says why a page was dropped**\n\n\
+A line in the log at `debug` would have saved an hour here.";
 
 fn timeline_events(_: &mut Window, _: &mut App) -> AnyElement {
     div()

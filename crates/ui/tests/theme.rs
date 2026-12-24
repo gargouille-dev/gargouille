@@ -251,3 +251,28 @@ fn the_reduce_motion_names_are_the_kits(cx: &mut TestAppContext) {
         apply_system_reduce_motion(cx);
     });
 }
+
+#[gpui_kit::test]
+fn text_reads_on_what_was_pointed_at(cx: &mut TestAppContext) {
+    use gargouille_ui::theme::ActiveSurfaces as _;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            set_mode(mode, cx);
+            let theme = cx.theme();
+            let (island, pointed) = (theme.background.into(), cx.surfaces().pointed.into());
+            for (name, colour) in [
+                ("foreground", theme.foreground),
+                ("muted", theme.muted_foreground),
+                ("link", theme.link),
+            ] {
+                let ratio = contrast(colour.into(), pointed);
+                assert!(ratio >= 4.5, "{mode:?}: {name} is {ratio:.2}:1, under 4.5:1");
+            }
+            let selected = contrast(theme.list_active.into(), island);
+            let tint = contrast(pointed, island);
+            assert!(tint > 1.05, "{mode:?}: the tint is seen ({tint:.2}:1)");
+            assert!(tint < selected, "{mode:?}: quieter than a selection");
+        }
+    });
+}

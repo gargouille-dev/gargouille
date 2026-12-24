@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Space, Width};
-use crate::{Cut, Island, Label, PanelHeader, Separator, StatusBar, TabBar, TitleBar};
+use crate::{Cut, Island, Label, PanelHeader, RegionScroll, Separator, StatusBar, TabBar, TitleBar};
 
 /// The width of the side panel, one for the whole app, so switching places moves nothing:
 /// dragging its edge resizes it. Save it with the app's settings and set it back at start.
@@ -230,7 +230,11 @@ pub struct Document {
     wide: bool,
     children: Vec<AnyElement>,
     margin: Option<Margin>,
+    margin_scroll: Option<RegionScroll>,
 }
+
+/// The room over a margin's item: over its first line, and over what is brought to its top.
+const MARGIN_INSET: Space = Space::Md;
 
 /// A document's margin: what names it, the items it links on top (none when it links nothing),
 /// the chosen one's facts.
@@ -251,6 +255,7 @@ impl Document {
             wide: false,
             children: Vec::new(),
             margin: None,
+            margin_scroll: None,
         }
     }
 
@@ -293,6 +298,14 @@ impl Document {
         });
         self
     }
+
+    /// Scrolls its margin's item with `scroll`, by which its owner brings an element of it to the
+    /// top ([`RegionScroll::reveal`]). Without one, only the user scrolls it.
+    #[must_use]
+    pub fn margin_scroll(mut self, scroll: &RegionScroll) -> Self {
+        self.margin_scroll = Some(scroll.clone());
+        self
+    }
 }
 
 impl ParentElement for Document {
@@ -305,7 +318,24 @@ impl RenderOnce for Document {
     fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let id = self.id.clone();
+        let scroll = self.margin_scroll;
         let margin = self.margin.map(|Margin { label, top, item }| {
+            let item = div()
+                .id((id.clone(), "margin-item"))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .pt(MARGIN_INSET)
+                .pb(Space::Xl)
+                // It cuts what it holds a little into the gutters, not at its text: what is drawn
+                // around an element (a highlight, a focus ring) shows whole.
+                .mx(Space::Sm.negative())
+                .px(Space::Sm)
+                .child(item);
+            let item = match &scroll {
+                Some(scroll) => scroll.region(item, MARGIN_INSET),
+                None => item.into_any_element(),
+            };
             div()
                 .id((id.clone(), "margin"))
                 .test_support()
@@ -321,16 +351,7 @@ impl RenderOnce for Document {
                         .child(div().flex_shrink_0().pt(Space::Md).pb(Space::Sm).child(top))
                         .child(Separator::horizontal())
                 })
-                .child(
-                    div()
-                        .id((id.clone(), "margin-item"))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .pt(Space::Md)
-                        .pb(Space::Xl)
-                        .child(item),
-                )
+                .child(item)
                 .contain_text_selection((id.clone(), "margin-text"))
         });
         let wide = self.wide;
