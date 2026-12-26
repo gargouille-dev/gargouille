@@ -63,7 +63,7 @@ use crate::open_tabs::OpenTabs;
 use crate::settings::{EngineFilesChanged, Settings, SettingsDialog, SettingsPage};
 use crate::shared_settings::SharedSettings;
 use crate::shell::{Place, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome};
-use crate::state::{AgentsStore, Bridge};
+use crate::state::{AgentsStore, Bridge, ProvidersStore};
 use crate::ui_state::{BriefsOffDismissed, UiState, UiStateFile};
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -231,7 +231,8 @@ fn open_workspace_window(
                 let (vault, programs) = (Arc::clone(&setup.vault), setup.programs.clone());
                 AgentsStore::new(setup.agents.clone(), vault, programs, cx)
             });
-            let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), agents.clone(), cx));
+            let providers = cx.new(|_| ProvidersStore::new(agents.clone()));
+            let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), agents.clone(), providers.clone(), cx));
             let engine_files = cx.subscribe(&settings, |workspace: &mut Workspace, _, EngineFilesChanged, cx| {
                 workspace.restart(cx);
             });
@@ -243,6 +244,7 @@ fn open_workspace_window(
                 content: Content::Starting,
                 engine: None,
                 agents,
+                providers,
                 settings,
                 settings_dialog,
                 window: window.window_handle(),
@@ -298,6 +300,8 @@ pub struct Workspace {
     engine: Option<Arc<Engine>>,
     /// The coding agents, whatever the engine: kept across restarts, as the settings are.
     agents: Entity<AgentsStore>,
+    /// The AI providers, kept as the agents are.
+    providers: Entity<ProvidersStore>,
     /// What the settings show, whatever the engine: kept across restarts.
     settings: Entity<Settings>,
     /// The settings' dialog, whatever the frame under it.
@@ -436,6 +440,9 @@ impl Workspace {
     fn set_engine(&self, bridge: Option<&Entity<Bridge>>, cx: &mut Context<Self>) {
         self.agents
             .update(cx, |agents, cx| agents.set_engine(bridge.cloned(), cx));
+        let engine = bridge.map(|bridge| Arc::clone(bridge.read(cx).engine()));
+        self.providers
+            .update(cx, |providers, cx| providers.set_engine(engine, cx));
         self.settings
             .update(cx, |settings, cx| settings.set_engine(bridge.cloned(), cx));
     }

@@ -16,11 +16,10 @@ use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscr
 use super::dialogs::confirm_remove_agent;
 use super::start::{Start, StartEditor, start_section};
 use super::words::{models_line, own_sign_in, program, prompts, sessions};
-use crate::settings::Settings;
 use crate::settings::components::{column, eid, form_section, frame, page, problem_line, surface};
-use crate::settings::providers::{ProviderCheck, form_name};
+use crate::settings::providers::form_name;
 use crate::settings::setting::Setting;
-use crate::state::{AgentCheck, AgentsStore};
+use crate::state::{AgentCheck, AgentsStore, ProviderCheck, ProvidersStore};
 use crate::tell::told;
 use crate::text;
 
@@ -28,7 +27,7 @@ use crate::text;
 pub(in crate::settings) struct AgentPage {
     id: String,
     agents: Entity<AgentsStore>,
-    /// The AI providers it can be set to, as the settings last knew them.
+    /// The AI providers it can be set to, as they were last known.
     providers: Providers,
     /// "How it starts", a row of it edited.
     start: Entity<StartEditor>,
@@ -56,18 +55,17 @@ pub(in crate::settings) fn settings_of(agents: &AgentsStore, id: &str) -> Vec<Se
 }
 
 impl AgentPage {
-    /// The page of `agents`' agent `id`, which can be set to one of the AI providers `settings`
-    /// know. It is asked what it is, and they are listed, once per engine. The setting `found`
-    /// says is marked.
+    /// The page of `agents`' agent `id`, which can be set to one of the AI `providers`. It is asked
+    /// what it is, and they are listed, once per engine. The setting `found` says is marked.
     pub(in crate::settings) fn new(
         agents: Entity<AgentsStore>,
-        settings: &Entity<Settings>,
+        providers: &Entity<ProvidersStore>,
         id: String,
         found: Entity<FoundState>,
         cx: &mut Context<Self>,
     ) -> Self {
         agents.update(cx, |agents, cx| agents.check_once(Some(&id), cx));
-        settings.update(cx, Settings::providers_once);
+        providers.update(cx, ProvidersStore::list_once);
         let start = cx.new(|cx| StartEditor::new(agents.clone(), id.clone(), cx));
         Self {
             _changes: [
@@ -76,10 +74,10 @@ impl AgentPage {
                     agents.update(cx, |agents, cx| agents.check_once(Some(&page.id), cx));
                     cx.notify();
                 }),
-                // The settings change for much this page does not show: every sync of a feed.
-                cx.observe(settings, |page, settings, cx| {
-                    settings.update(cx, Settings::providers_once);
-                    let providers = Providers::known(settings.read(cx));
+                // They change for what this page does not show: a sign-in, the briefs' model.
+                cx.observe(providers, |page, providers, cx| {
+                    providers.update(cx, ProvidersStore::list_once);
+                    let providers = Providers::known(providers.read(cx));
                     if page.providers != providers {
                         page.providers = providers;
                         cx.notify();
@@ -89,7 +87,7 @@ impl AgentPage {
             ],
             id,
             agents,
-            providers: Providers::known(settings.read(cx)),
+            providers: Providers::known(providers.read(cx)),
             start,
             found,
         }
@@ -138,14 +136,14 @@ struct Providers {
 }
 
 impl Providers {
-    /// Those `settings` know now.
-    fn known(settings: &Settings) -> Self {
-        let listed: Option<Vec<ProviderConfig>> = match settings.providers() {
+    /// Those `store` knows now.
+    fn known(store: &ProvidersStore) -> Self {
+        let listed: Option<Vec<ProviderConfig>> = match store.all() {
             Some(Ok(listed)) => Some(listed.iter().map(|listed| listed.provider.clone()).collect()),
             _ => None,
         };
         let tests = listed.iter().flatten().filter_map(|provider| {
-            let ProviderCheck::Tested(test) = settings.provider_check(&provider.id)? else {
+            let ProviderCheck::Tested(test) = store.check_of(&provider.id)? else {
                 return None;
             };
             Some((provider.id.clone(), test.clone()))

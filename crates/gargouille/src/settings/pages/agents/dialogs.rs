@@ -7,10 +7,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Focusable as _, SharedString, WeakEntity, Window};
 
 use super::variable::unwritten;
+use crate::common::words::id_from;
 use crate::settings::components::column;
-use crate::settings::feeds::id_from;
 use crate::state::AgentsStore;
-use crate::tell::{once, told};
+use crate::tell::told_later;
 use crate::text;
 
 /// Asks before removing agent `id` from `agents`, then removes it.
@@ -31,14 +31,7 @@ pub(super) fn confirm_remove_agent(agents: &Entity<AgentsStore>, id: &str, windo
         .destructive()
         .on_confirm(move |window, cx| {
             if let Ok(removed) = agents.update(cx, |agents, cx| agents.remove(&id, cx)) {
-                once(
-                    removed,
-                    |removed, window, cx| {
-                        told(removed.map_err(unwritten), window, cx);
-                    },
-                    window,
-                    cx,
-                );
+                told_later(async move { removed.await.map_err(unwritten) }, window, cx);
             }
         })
     });

@@ -65,7 +65,7 @@ impl SettingsPageView {
             .flatten()
             .map(|notices| cx.observe(&notices, |_, _, cx| cx.notify()));
         let model_select = (page == SettingsPage::Section(Section::Providers))
-            .then(|| super::providers_page::ModelSelect::new(&settings, window, cx));
+            .then(|| super::providers_page::ModelSelect::new(&settings.read(cx).providers.clone(), window, cx));
         let appearance = (page == SettingsPage::Section(Section::Appearance))
             .then(|| super::appearance_page::AppearanceSelects::new(&settings, window, cx));
         Self {

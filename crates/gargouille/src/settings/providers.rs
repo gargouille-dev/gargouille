@@ -1,44 +1,30 @@
-//! The AI providers in the settings: what `providers.toml` lists and which keys the keychain
-//! holds, as the running engine reads them; each tested once per engine (the API forms it speaks,
-//! with how many models); adding and editing one in a dialog, testing it before; removing one.
-//! Every change goes through the engine, which keeps the file and the keychain together.
+//! The AI providers in the settings, over what is known of them (`state::ProvidersStore`): what
+//! their tests found in words, the models the briefs' select offers, adding and editing one in a
+//! dialog, testing it before, and removing one.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashSet;
 
 use gargouille_engine::{
-    ApiForm, ApiKey, ConfiguredProvider, Engine, FormTest, KeyChange, KnownProvider, ModelChoice, NewProvider,
-    ProviderTest, Role, normalize_url,
+    ApiForm, ApiKey, FormTest, KeyChange, KnownProvider, ModelChoice, NewProvider, ProviderTest, normalize_url,
 };
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
-    AlertDialog, AlertVariant, Button, Checkbox, Dialog, DialogHandle, Field, IconName, Input, InputEvent, InputState,
-    Label, Notification, SearchableListItem, open_alert_dialog, open_dialog, push_notification,
+    AlertDialog, Button, Checkbox, Dialog, DialogHandle, Field, IconName, Input, InputEvent, InputState, Label,
+    SearchableListItem, open_alert_dialog, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable as _, SharedString, Subscription, Task, WeakEntity, Window, div,
 };
 
-use super::Settings;
 use super::components::column;
-use super::feeds::id_from;
+use crate::state::{ProviderCheck, ProvidersStore};
+use crate::tell::{once, told, told_later};
 use crate::text;
 
 /// The API forms in the order they are shown, as the mockups show them: Anthropic's first.
 pub(super) const SHOWN_FORMS: [ApiForm; 2] = [ApiForm::Anthropic, ApiForm::OpenAi];
-
-/// What a test of a provider said, asked to the running engine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ProviderCheck {
-    /// Being asked.
-    Testing,
-    /// What it found, form by form.
-    Tested(ProviderTest),
-    /// The engine could not test it: why.
-    Failed(SharedString),
-}
 
 /// An API form's name: "OpenAI API".
 pub(super) fn form_name(form: ApiForm) -> SharedString {
@@ -123,31 +109,16 @@ impl SearchableListItem for ModelOption {
     }
 }
 
-/// A model chosen while another is written (none: "None"), written next.
-#[derive(Debug)]
-pub(super) struct Queued(Option<ModelChoice>);
-
-/// Whether `a` and `b` are the same model of the same provider (the form and the tokens aside).
-pub(super) fn same_model(a: Option<&ModelChoice>, b: Option<&ModelChoice>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a.provider == b.provider && a.model == b.model,
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 /// What the briefs' select offers: none first, then each provider's models, in the providers'
 /// order, as its last test listed them form by form (a model listed in two forms once, in the
-/// first); `chosen` among them even when no test lists it. Also the option to show as chosen.
-pub(super) fn model_options(
-    providers: &[ConfiguredProvider],
-    checks: &HashMap<String, ProviderCheck>,
-    chosen: Option<&ModelChoice>,
-) -> (Vec<ModelOption>, Option<ModelChoice>) {
-    if providers.is_empty() {
+/// first); the one chosen among them even when no test lists it. Also the option to show as chosen.
+pub(super) fn model_options(store: &ProvidersStore) -> (Vec<ModelOption>, Option<ModelChoice>) {
+    let providers = match store.all() {
+        Some(Ok(providers)) if !providers.is_empty() => providers,
         // Nothing to choose from: the select says so.
-        return (Vec::new(), None);
-    }
+        _ => return (Vec::new(), None),
+    };
+    let chosen = store.own_model();
     let mut options = vec![ModelOption {
         title: text("settings.providers.model.none"),
         choice: None,
@@ -156,7 +127,7 @@ pub(super) fn model_options(
     for configured in providers {
         let provider = &configured.provider;
         let mut listed: Vec<ModelChoice> = Vec::new();
-        if let Some(ProviderCheck::Tested(test)) = checks.get(&provider.id) {
+        if let Some(ProviderCheck::Tested(test)) = store.check_of(&provider.id) {
             let mut seen = HashSet::new();
             for form in SHOWN_FORMS {
                 let FormTest::Speaks { models: found } = test.form(form) else {
@@ -175,7 +146,7 @@ pub(super) fn model_options(
             }
         }
         if let Some(chosen) = chosen.filter(|chosen| chosen.provider == provider.id) {
-            match listed.iter().position(|listed| same_model(Some(listed), Some(chosen))) {
+            match listed.iter().position(|listed| listed.model == chosen.model) {
                 // As written: choosing it again writes nothing.
                 Some(at) => listed[at] = chosen.clone(),
                 None => listed.push(chosen.clone()),
@@ -190,351 +161,17 @@ pub(super) fn model_options(
     (options, shown)
 }
 
-impl Settings {
-    /// The AI providers as the running engine read them, or why they could not be; `None` until
-    /// it answered.
-    pub(super) fn providers(&self) -> Option<&Result<Vec<ConfiguredProvider>, SharedString>> {
-        self.providers.as_ref()
-    }
-
-    /// The provider `id`, if it was listed.
-    pub(super) fn provider(&self, id: &str) -> Option<&ConfiguredProvider> {
-        self.providers
-            .as_ref()?
-            .as_ref()
-            .ok()?
-            .iter()
-            .find(|provider| provider.provider.id == id)
-    }
-
-    /// What the last test of provider `id` said.
-    pub(super) fn provider_check(&self, id: &str) -> Option<&ProviderCheck> {
-        self.provider_checks.get(id)
-    }
-
-    /// Asks the running engine for the providers again; each one not tested yet with this engine
-    /// is tested once they are listed.
-    fn list_providers(&mut self, cx: &mut Context<Self>) {
-        let Some((engine, _)) = &self.engine else { return };
-        let (call, models) = (engine.providers(), engine.models());
-        self.listing_providers = Some(cx.spawn(async move |settings, cx| {
-            let listed = call.await.map_err(|error| SharedString::from(error.to_string()));
-            let models = models.await;
-            let _ = settings.update(cx, |settings, cx| {
-                match models {
-                    Ok(models) => settings.models = models,
-                    // The providers say why the file cannot be read.
-                    Err(error) => tracing::warn!("cannot read the models of providers.toml: {error}"),
-                }
-                let untested: Vec<String> = listed.as_ref().map_or_else(
-                    |_| Vec::new(),
-                    |providers| {
-                        providers
-                            .iter()
-                            .map(|provider| provider.provider.id.clone())
-                            .filter(|id| !settings.provider_checks.contains_key(id))
-                            .collect()
-                    },
-                );
-                settings.providers = Some(listed);
-                settings.listing_providers = None;
-                for id in untested {
-                    settings.test_provider(&id, cx);
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    /// The AI providers' page, or an agent's (which offers the providers it can use), is shown:
-    /// they are listed and tested, once per engine.
-    pub(super) fn providers_once(&mut self, cx: &mut Context<Self>) {
-        if self.providers.is_none() && self.listing_providers.is_none() {
-            self.list_providers(cx);
-        }
-    }
-
-    /// What the select shows: the choice being written or waiting to be, else `[models]`'s
-    /// default as written.
-    pub(super) fn own_model(&self) -> Option<&ModelChoice> {
-        match (&self.queued_model, &self.choosing_model) {
-            (Some(Queued(choice)), _) | (None, Some((choice, _))) => choice.as_ref(),
-            (None, None) => self.models.default.as_ref(),
-        }
-    }
-
-    /// The model the briefs take as `providers.toml` is written: their own, when `[models]` gives
-    /// them one; else the default; none when they are off. A choice not written yet is not
-    /// theirs: what says what uses a provider follows the file, not the select.
-    fn brief_model(&self) -> Option<&ModelChoice> {
-        self.models.for_role(Role::Brief)
-    }
-
-    /// Why the briefs do not take the model of the select, when they do not: a model of their
-    /// own in `providers.toml`, or theirs left out there.
-    pub(super) fn brief_override(&self) -> Option<SharedString> {
-        if self.models.off.contains(&Role::Brief) {
-            return Some(text("settings.providers.model.brief_off"));
-        }
-        let own = self.models.roles.get(&Role::Brief)?;
-        let provider = self
-            .provider(&own.provider)
-            .map_or(own.provider.as_str(), |provider| provider.provider.name.as_str());
-        Some(
-            rust_i18n::t!(
-                "settings.providers.model.brief_own",
-                model = format!("{provider} · {}", own.model)
-            )
-            .into_owned()
-            .into(),
-        )
-    }
-
-    /// Whether removing provider `id` turns the briefs off. A prediction: a choice being written,
-    /// or waiting to be, lands first (the engine makes one change of `providers.toml` at a time,
-    /// in order), so it counts, as [`Self::own_model`] says. The briefs are on, and every model
-    /// they could take then names it (its models go with it).
-    pub(super) fn briefs_off_without(&self, id: &str) -> bool {
-        if self.models.off.contains(&Role::Brief) {
-            return false;
-        }
-        let own = self.models.roles.get(&Role::Brief);
-        let default = self.own_model();
-        if own.or(default).is_none() {
-            return false;
-        }
-        let elsewhere = |choice: Option<&ModelChoice>| choice.is_some_and(|choice| choice.provider != id);
-        !elsewhere(own) && !elsewhere(default)
-    }
-
-    /// What uses provider `id`: the briefs, when their model is one of its; the agents reaching
-    /// their model through it.
-    pub(super) fn provider_users(&self, id: &str, cx: &App) -> Vec<String> {
-        let briefs = self
-            .brief_model()
-            .filter(|choice| choice.provider == id)
-            .map(|_| text("settings.provider.used.briefs").to_string());
-        briefs
-            .into_iter()
-            .chain(self.agents.read(cx).through(id).map(|agent| agent.name.clone()))
-            .collect()
-    }
-
-    /// Sets the model of Gargouille's own calls (`[models]`'s default, which the briefs, the
-    /// suggested actions and the next prompts take) to `choice`, or removes it (none), through
-    /// the engine: the briefs follow at once.
-    /// One write at a time: a choice made while one is written waits for it, the last one
-    /// only, so that the file ends with the last choice.
-    pub(super) fn choose_model(&mut self, choice: Option<ModelChoice>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.choosing_model.is_some() {
-            self.queued_model = Some(Queued(choice));
-            cx.notify();
-            return;
-        }
-        self.write_model(choice, window, cx);
-    }
-
-    fn write_model(&mut self, choice: Option<ModelChoice>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((engine, _)) = &self.engine else { return };
-        let call = engine.set_model(None, choice.clone());
-        let written_choice = choice.clone();
-        let task = cx.spawn_in(window, async move |settings, cx| {
-            let written = call.await;
-            let _ = settings.update_in(cx, |settings, window, cx| {
-                match written {
-                    // As the file says now: shown until the models are read again.
-                    Ok(()) => settings.models.default = written_choice,
-                    Err(error) => push_notification(
-                        window,
-                        cx,
-                        Notification::new(AlertVariant::Destructive, error.to_string()),
-                    ),
-                }
-                settings.choosing_model = None;
-                match settings.queued_model.take() {
-                    Some(Queued(next)) if !same_model(next.as_ref(), settings.models.default.as_ref()) => {
-                        settings.write_model(next, window, cx);
-                    }
-                    _ => settings.list_providers(cx),
-                }
-                cx.notify();
-            });
-        });
-        self.choosing_model = Some((choice, task));
-        cx.notify();
-    }
-
-    /// Tests provider `id` with its stored key: the "Test connection". The forms it found are
-    /// recorded by the engine.
-    pub fn test_provider(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some((engine, _)) = &self.engine else {
-            self.provider_checks.insert(
-                id.to_owned(),
-                ProviderCheck::Failed(text("settings.provider.test.no_engine")),
-            );
-            cx.notify();
-            return;
-        };
-        let call = engine.test_provider(id.to_owned());
-        let key = id.to_owned();
-        let task = cx.spawn(async move |settings, cx| {
-            let outcome = call.await;
-            let _ = settings.update(cx, |settings, cx| {
-                let check = match outcome {
-                    Ok(test) => {
-                        // What the engine recorded: an edit starts from it, not from the list as
-                        // it was read.
-                        if let Some(Ok(providers)) = &mut settings.providers
-                            && let Some(listed) = providers.iter_mut().find(|listed| listed.provider.id == key)
-                        {
-                            listed.provider.forms = test.recorded(&listed.provider.forms);
-                        }
-                        ProviderCheck::Tested(test)
-                    }
-                    Err(error) => ProviderCheck::Failed(error.to_string().into()),
-                };
-                settings.provider_testing.remove(&key);
-                settings.provider_checks.insert(key, check);
-                cx.notify();
-            });
-        });
-        self.provider_checks.insert(id.to_owned(), ProviderCheck::Testing);
-        self.provider_testing.insert(id.to_owned(), task);
-        cx.notify();
-    }
-
-    /// Provider `id` was added or changed, `test` being what the dialog's test found for it as
-    /// saved (none: it is tested again once listed).
-    fn provider_saved(&mut self, id: &str, test: Option<ProviderTest>, cx: &mut Context<Self>) {
-        self.provider_testing.remove(id);
-        match test {
-            Some(test) => {
-                self.provider_checks.insert(id.to_owned(), ProviderCheck::Tested(test));
-            }
-            None => {
-                self.provider_checks.remove(id);
-            }
-        }
-        self.list_providers(cx);
-        self.agents.update(cx, |agents, cx| agents.provider_changed(id, cx));
-    }
-
-    /// The sign-in under way, or why the last one gave no key.
-    pub(super) fn signing_in(&self) -> Option<&SigningIn> {
-        self.signing_in.as_ref()
-    }
-
-    /// The provider whose key a sign-in to `known` gave, if the keychain still holds it.
-    pub(super) fn signed_in(&self, known: &KnownProvider) -> Option<&ConfiguredProvider> {
-        self.providers
-            .as_ref()?
-            .as_ref()
-            .ok()?
-            .iter()
-            .find(|configured| configured.has_key && configured.provider.sign_in.as_deref() == Some(known.id))
-    }
-
-    /// Signs in to `known`: the engine listens on this machine, the browser opens the provider's
-    /// page, and the key it gives once the user approved is stored as a provider's. A sign-in
-    /// already under way is replaced (its listener closes).
-    pub fn sign_in_provider(&mut self, known: &'static KnownProvider, cx: &mut Context<Self>) {
-        let Some((engine, _)) = &self.engine else { return };
-        let start = engine.sign_in_provider(known.id.to_owned());
-        let task = cx.spawn(async move |settings, cx| {
-            let signed_in = async {
-                let sign_in = start.await?;
-                // Kept while the browser is away: dropping it closes the listener.
-                let _ = settings.update(cx, |_, cx| cx.open_url(&sign_in.url));
-                sign_in.done.await
-            }
-            .await;
-            let _ = settings.update(cx, |settings, cx| {
-                match signed_in {
-                    Ok(id) => {
-                        settings.signing_in = None;
-                        settings.provider_saved(&id, None, cx);
-                    }
-                    Err(error) => {
-                        settings.signing_in = Some(SigningIn {
-                            known,
-                            state: SignInState::Failed(error.to_string().into()),
-                        });
-                    }
-                }
-                cx.notify();
-            });
-        });
-        self.signing_in = Some(SigningIn {
-            known,
-            state: SignInState::Waiting { _task: task },
-        });
-        cx.notify();
-    }
-
-    /// Gives the sign-in under way up, and forgets why the last one failed.
-    pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
-        self.signing_in = None;
-        cx.notify();
-    }
-
-    /// Opens the page where the user manages (revokes) the key provider `id` signed in for.
-    pub fn manage_key(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((engine, _)) = &self.engine else { return };
-        let call = engine.provider_key_page(id.to_owned());
-        self.opening_key_page = Some(cx.spawn_in(window, async move |settings, cx| {
-            let page = call.await;
-            let _ = cx.update(|window, cx| match page {
-                Ok(Some(page)) => cx.open_url(&page),
-                // Its key went since it was listed: the row says so once read again.
-                Ok(None) => {
-                    let _ = settings.update(cx, |settings, cx| settings.list_providers(cx));
-                }
-                Err(error) => push_notification(
-                    window,
-                    cx,
-                    Notification::new(AlertVariant::Destructive, error.to_string()),
-                ),
-            });
-        }));
-    }
-
-    /// Removes provider `id`, and its key, through the engine.
-    fn remove_provider(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((engine, _)) = &self.engine else { return };
-        let call = engine.remove_provider(id.to_owned());
-        let key = id.to_owned();
-        self.removing_provider = Some(cx.spawn_in(window, async move |settings, cx| {
-            let removed = call.await;
-            let _ = settings.update_in(cx, |settings, window, cx| {
-                settings.removing_provider = None;
-                match removed {
-                    Ok(()) => {
-                        settings.provider_checks.remove(&key);
-                        settings.provider_testing.remove(&key);
-                    }
-                    Err(error) => push_notification(
-                        window,
-                        cx,
-                        Notification::new(AlertVariant::Destructive, error.to_string()),
-                    ),
-                }
-                settings.list_providers(cx);
-            });
-        }));
-    }
-}
-
-/// Asks before removing provider `id` from `settings`, then removes it and its key.
-pub fn confirm_remove_provider(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: &mut App) {
-    let name = settings
+/// Asks before removing provider `id` from `providers`, then removes it and its key.
+pub fn confirm_remove_provider(providers: &Entity<ProvidersStore>, id: &str, window: &mut Window, cx: &mut App) {
+    let name = providers
         .read(cx)
-        .provider(id)
+        .get(id)
         .map_or_else(|| id.to_owned(), |provider| provider.provider.name.clone());
     let mut description = text("settings.provider.remove.description").to_string();
     // Removing it here never revokes a key its provider minted: only its owner can, there.
-    let signed_in = settings
+    let signed_in = providers
         .read(cx)
-        .provider(id)
+        .get(id)
         // Without its key, there is nothing to manage there, and no menu entry to point at.
         .filter(|provider| provider.has_key)
         .and_then(|provider| provider.provider.sign_in.as_deref())
@@ -546,14 +183,14 @@ pub fn confirm_remove_provider(settings: &Entity<Settings>, id: &str, window: &m
             provider = known.name
         ));
     }
-    if settings.read(cx).briefs_off_without(id) {
+    if providers.read(cx).briefs_off_without(id) {
         description.push(' ');
         description.push_str(&text("settings.provider.remove.briefs"));
     }
     let description: SharedString = description.into();
-    let (settings, id) = (settings.downgrade(), id.to_owned());
+    let (providers, id) = (providers.downgrade(), id.to_owned());
     open_alert_dialog(window, cx, move |_, _| {
-        let (settings, id) = (settings.clone(), id.clone());
+        let (providers, id) = (providers.clone(), id.clone());
         AlertDialog::new(
             rust_i18n::t!("settings.provider.remove.title", provider = name).into_owned(),
             description.clone(),
@@ -562,28 +199,11 @@ pub fn confirm_remove_provider(settings: &Entity<Settings>, id: &str, window: &m
         )
         .destructive()
         .on_confirm(move |window, cx| {
-            let _ = settings.update(cx, |settings, cx| settings.remove_provider(&id, window, cx));
+            if let Ok(removed) = providers.update(cx, |providers, cx| providers.remove(&id, cx)) {
+                told_later(removed, window, cx);
+            }
         })
     });
-}
-
-/// A sign-in to a known provider in the browser.
-pub(crate) struct SigningIn {
-    /// The provider signed in to.
-    pub(super) known: &'static KnownProvider,
-    /// Where it stands.
-    pub(super) state: SignInState,
-}
-
-/// Where a sign-in stands.
-pub(crate) enum SignInState {
-    /// The browser is at the provider's page.
-    Waiting {
-        /// Held: dropping it gives the sign-in up.
-        _task: Task<()>,
-    },
-    /// It gave no key: why.
-    Failed(SharedString),
 }
 
 /// How `known` looks, for what draws a mark.
@@ -627,8 +247,7 @@ enum Tested {
 struct ProviderForm {
     /// Its dialog, closed once it is saved, whatever is open by then.
     dialog: DialogHandle,
-    settings: WeakEntity<Settings>,
-    engine: Option<Arc<Engine>>,
+    providers: WeakEntity<ProvidersStore>,
     mode: Mode,
     /// The stored key is to be removed: the provider takes none.
     remove_key: bool,
@@ -642,7 +261,7 @@ struct ProviderForm {
     error: Option<SharedString>,
     tested: Option<Tested>,
     testing: Option<Task<()>>,
-    saving: Option<Task<()>>,
+    saving: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -718,7 +337,7 @@ impl ProviderForm {
 /// Tests the provider `form` describes, as it is; nothing is written, unless it is a provider
 /// already saved tested as it is (the engine then records the forms it found).
 fn test(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
-    if form.read(cx).testing.is_some() || form.read(cx).saving.is_some() {
+    if form.read(cx).testing.is_some() || form.read(cx).saving {
         return;
     }
     let Some(described) = form.update(cx, |form, cx| form.described(false, cx)) else {
@@ -726,19 +345,22 @@ fn test(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
         return;
     };
     let state = form.read(cx);
-    let Some(engine) = state.engine.clone() else {
+    let call = state.providers.upgrade().and_then(|providers| {
+        let providers = providers.read(cx);
+        match &state.mode {
+            Mode::Edit { id, url, .. } if *url == described.url && described.key.is_none() && !state.remove_key => {
+                providers.test_saved(id)
+            }
+            _ => providers.test_new(described.url, described.key),
+        }
+    });
+    let Some(call) = call else {
         form.update(cx, |form, cx| {
             form.tested = Some(Tested::Failed(text("settings.provider.test.no_engine")));
             cx.notify();
         });
         window.refresh();
         return;
-    };
-    let call = match &state.mode {
-        Mode::Edit { id, url, .. } if *url == described.url && described.key.is_none() && !state.remove_key => {
-            engine.test_provider(id.clone())
-        }
-        _ => engine.test_new_provider(described.url, described.key),
     };
     let weak = form.downgrade();
     let task = window.spawn(cx, async move |cx| {
@@ -766,7 +388,7 @@ fn test(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
 /// Saves the provider `form` describes through the engine (its key to the keychain), then closes
 /// the dialog; or says why not, the dialog staying open.
 fn submit(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
-    if form.read(cx).saving.is_some() {
+    if form.read(cx).saving {
         return;
     }
     let Some(described) = form.update(cx, |form, cx| form.described(true, cx)) else {
@@ -774,14 +396,6 @@ fn submit(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
         return;
     };
     let state = form.read(cx);
-    let Some(engine) = state.engine.clone() else {
-        form.update(cx, |form, cx| {
-            form.error = Some(text("settings.provider.test.no_engine"));
-            cx.notify();
-        });
-        window.refresh();
-        return;
-    };
     let forms = state.forms(&described.url);
     let test = match &state.tested {
         Some(Tested::Found(test)) => Some(test.clone()),
@@ -792,68 +406,48 @@ fn submit(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
         Mode::Add => None,
         Mode::Edit { id, .. } => Some(id.clone()),
     };
-    let key_change = match key {
-        Some(key) => KeyChange::Replace(key),
-        None if state.remove_key => KeyChange::Remove,
-        None => KeyChange::Keep,
-    };
-    let (settings, weak) = (state.settings.clone(), form.downgrade());
-    let task = window.spawn(cx, async move |cx| {
-        let saved = async {
-            let Some(id) = edited else {
-                // The ids taken as the file is now: another may have come since the dialog opened.
-                let taken: Vec<String> = engine
-                    .providers()
-                    .await?
-                    .into_iter()
-                    .map(|listed| listed.provider.id)
-                    .collect();
-                let id = id_from(&name, "provider", &taken);
-                let key = match key_change {
-                    KeyChange::Replace(key) => Some(key),
-                    KeyChange::Keep | KeyChange::Remove => None,
-                };
-                let provider = NewProvider {
-                    id: id.clone(),
-                    name,
-                    url,
-                    forms,
-                };
-                engine.add_provider(provider, key).await?;
-                return Ok(id);
+    let remove_key = state.remove_key;
+    let saving = state.providers.clone().update(cx, |providers, cx| match edited {
+        None => providers.add(name, url, forms, key, test, cx),
+        Some(id) => {
+            let key = match key {
+                Some(key) => KeyChange::Replace(key),
+                None if remove_key => KeyChange::Remove,
+                None => KeyChange::Keep,
             };
-            let provider = NewProvider {
-                id: id.clone(),
-                name,
-                url,
-                forms,
-            };
-            engine.edit_provider(provider, key_change).await?;
-            Ok::<_, gargouille_engine::Error>(id)
+            providers.edit(NewProvider { id, name, url, forms }, key, test, cx)
         }
-        .await
-        .map_err(|error| SharedString::from(error.to_string()));
-        let _ = cx.update(|window, cx| {
-            let dialog = weak.update(cx, |form, cx| {
-                form.saving = None;
-                form.error = saved.as_ref().err().cloned();
-                cx.notify();
-                form.dialog.clone()
-            });
-            if let Ok(id) = &saved {
-                let _ = settings.update(cx, |settings, cx| settings.provider_saved(id, test, cx));
-                if let Ok(dialog) = dialog {
-                    dialog.close(window, cx);
-                }
-            }
-            window.refresh();
-        });
     });
+    // Gone: Gargouille is closing.
+    let Ok(saving) = saving else { return };
     form.update(cx, |form, cx| {
-        form.saving = Some(task);
+        form.saving = true;
         cx.notify();
     });
     window.refresh();
+    let weak = form.downgrade();
+    once(
+        saving,
+        move |saved, window, cx| {
+            let error = saved.as_ref().err().cloned();
+            let dialog = weak.update(cx, |form, cx| {
+                form.saving = false;
+                form.error = error;
+                cx.notify();
+                form.dialog.clone()
+            });
+            match dialog {
+                Ok(dialog) if saved.is_ok() => dialog.close(window, cx),
+                Ok(_) => window.refresh(),
+                // Closed meanwhile: what went wrong is told all the same.
+                Err(_) => {
+                    told(saved, window, cx);
+                }
+            }
+        },
+        window,
+        cx,
+    );
 }
 
 /// Which field has the focus when the dialog opens.
@@ -867,13 +461,13 @@ pub enum Focus {
 
 /// Opens the "add a provider" dialog; once added, the provider is in `providers.toml` and its key
 /// in the keychain.
-pub fn add_provider(settings: &Entity<Settings>, window: &mut Window, cx: &mut App) {
-    open_form(settings, Mode::Add, Focus::Name, window, cx);
+pub fn add_provider(providers: &Entity<ProvidersStore>, window: &mut Window, cx: &mut App) {
+    open_form(providers, Mode::Add, Focus::Name, window, cx);
 }
 
 /// Opens the dialog editing provider `id`, `focus` in it; its key stays unless another is typed.
-pub fn edit_provider(settings: &Entity<Settings>, id: &str, focus: Focus, window: &mut Window, cx: &mut App) {
-    let Some(provider) = settings.read(cx).provider(id).cloned() else {
+pub fn edit_provider(providers: &Entity<ProvidersStore>, id: &str, focus: Focus, window: &mut Window, cx: &mut App) {
+    let Some(provider) = providers.read(cx).get(id).cloned() else {
         return;
     };
     let mode = Mode::Edit {
@@ -888,17 +482,16 @@ pub fn edit_provider(settings: &Entity<Settings>, id: &str, focus: Focus, window
             .and_then(KnownProvider::by_id)
             .filter(|_| provider.has_key),
     };
-    open_form(settings, mode, focus, window, cx);
+    open_form(providers, mode, focus, window, cx);
 }
 
-fn open_form(settings: &Entity<Settings>, mode: Mode, focus: Focus, window: &mut Window, cx: &mut App) {
-    let (engine, existing) = {
-        let settings = settings.read(cx);
-        let existing = match &mode {
-            Mode::Edit { id, .. } => settings.provider(id).map(|provider| provider.provider.name.clone()),
-            Mode::Add => None,
-        };
-        (settings.engine(), existing)
+fn open_form(providers: &Entity<ProvidersStore>, mode: Mode, focus: Focus, window: &mut Window, cx: &mut App) {
+    let existing = match &mode {
+        Mode::Edit { id, .. } => providers
+            .read(cx)
+            .get(id)
+            .map(|provider| provider.provider.name.clone()),
+        Mode::Add => None,
     };
     let (stored_url, has_key) = match &mode {
         Mode::Edit { url, has_key, .. } => (url.clone(), *has_key),
@@ -924,8 +517,7 @@ fn open_form(settings: &Entity<Settings>, mode: Mode, focus: Focus, window: &mut
             };
         let subscriptions = vec![cx.subscribe(&url, forget), cx.subscribe(&key, forget)];
         ProviderForm {
-            settings: settings.downgrade(),
-            engine,
+            providers: providers.downgrade(),
             mode,
             remove_key: false,
             name: name.clone(),
@@ -937,7 +529,7 @@ fn open_form(settings: &Entity<Settings>, mode: Mode, focus: Focus, window: &mut
             error: None,
             tested: None,
             testing: None,
-            saving: None,
+            saving: false,
             dialog: DialogHandle::default(),
             _subscriptions: subscriptions,
         }
@@ -952,7 +544,7 @@ fn open_form(settings: &Entity<Settings>, mode: Mode, focus: Focus, window: &mut
     let opened = form.clone();
     let dialog = open_dialog(window, cx, move |_, cx| {
         let (body, save) = (form.clone(), form.clone());
-        let saving = form.read(cx).saving.is_some();
+        let saving = form.read(cx).saving;
         let dialog = Dialog::new(title.clone());
         let dialog = if editing {
             dialog

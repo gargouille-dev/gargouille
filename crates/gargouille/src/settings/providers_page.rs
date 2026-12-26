@@ -17,60 +17,63 @@ use super::components::{column, form_section, page, surface};
 use super::components::{eid, note, problem_line};
 use super::page::SettingsPageView;
 use super::providers::{
-    Focus, ModelOption, ProviderCheck, SHOWN_FORMS, SignInState, SigningIn, add_provider, brand,
-    confirm_remove_provider, edit_provider, endpoint, form_name, model_options, models, same_model, why_not,
+    Focus, ModelOption, SHOWN_FORMS, add_provider, brand, confirm_remove_provider, edit_provider, endpoint, form_name,
+    model_options, models, why_not,
 };
 use super::setting::Setting;
+use crate::state::{AgentsStore, ProviderCheck, ProvidersStore, SignInState, SigningIn};
+use crate::tell::told_later;
 use crate::text;
 
 /// What can be done to provider `id`, from its row's menu. One the user signed in to (`known`)
 /// signs in again and has its key managed at its provider, where one with a typed key replaces
 /// it.
 fn provider_menu(
-    settings: &Entity<Settings>,
+    providers: &Entity<ProvidersStore>,
     id: &str,
     signed_in: Option<&'static KnownProvider>,
 ) -> impl Fn(&mut Window, &mut App) -> Menu + 'static {
-    let (settings, id) = (settings.clone(), id.to_owned());
+    let (providers, id) = (providers.clone(), id.to_owned());
     move |_, _| {
         let test = {
-            let (settings, id) = (settings.clone(), id.clone());
+            let (providers, id) = (providers.clone(), id.clone());
             MenuItem::new(text("settings.check")).on_click(move |_, _, cx| {
-                settings.update(cx, |settings, cx| settings.test_provider(&id, cx));
+                providers.update(cx, |providers, cx| providers.check(&id, cx));
             })
         };
         let edit = {
-            let (settings, id) = (settings.clone(), id.clone());
+            let (providers, id) = (providers.clone(), id.clone());
             MenuItem::new(text("settings.provider.edit.open"))
-                .on_click(move |_, window, cx| edit_provider(&settings, &id, Focus::Name, window, cx))
+                .on_click(move |_, window, cx| edit_provider(&providers, &id, Focus::Name, window, cx))
         };
         let remove = {
-            let (settings, id) = (settings.clone(), id.clone());
+            let (providers, id) = (providers.clone(), id.clone());
             MenuItem::new(text("settings.remove.open"))
                 .destructive()
-                .on_click(move |_, window, cx| confirm_remove_provider(&settings, &id, window, cx))
+                .on_click(move |_, window, cx| confirm_remove_provider(&providers, &id, window, cx))
         };
         let menu = Menu::new().item(test).item(edit);
         let menu = if let Some(known) = signed_in {
             let again = {
-                let settings = settings.clone();
+                let providers = providers.clone();
                 MenuItem::new(text("settings.provider.sign_in.again")).on_click(move |_, _, cx| {
-                    settings.update(cx, |settings, cx| settings.sign_in_provider(known, cx));
+                    providers.update(cx, |providers, cx| providers.sign_in(known, cx));
                 })
             };
             let manage = {
-                let (settings, id) = (settings.clone(), id.clone());
+                let (providers, id) = (providers.clone(), id.clone());
                 MenuItem::new(rust_i18n::t!("settings.provider.key.manage", provider = known.name).into_owned())
                     .on_click(move |_, window, cx| {
-                        settings.update(cx, |settings, cx| settings.manage_key(&id, window, cx));
+                        let opened = providers.update(cx, |providers, cx| providers.manage_key(&id, cx));
+                        told_later(opened, window, cx);
                     })
             };
             menu.item(again).item(manage)
         } else {
-            let (settings, id) = (settings.clone(), id.clone());
+            let (providers, id) = (providers.clone(), id.clone());
             menu.item(
                 MenuItem::new(text("settings.provider.key.replace"))
-                    .on_click(move |_, window, cx| edit_provider(&settings, &id, Focus::Key, window, cx)),
+                    .on_click(move |_, window, cx| edit_provider(&providers, &id, Focus::Key, window, cx)),
             )
         };
         menu.separator().item(remove)
@@ -79,11 +82,11 @@ fn provider_menu(
 
 /// Under the buttons: what signing in does, that the browser is away, or why the last sign-in
 /// gave no key. Nothing when no provider is left to sign in to.
-fn sign_in_line(settings: &Settings, offered: bool, cx: &App) -> Option<Label> {
+fn sign_in_line(providers: &ProvidersStore, offered: bool, cx: &App) -> Option<Label> {
     let said = |key: &str, known: &KnownProvider| -> SharedString {
         rust_i18n::t!(key, provider = known.name).into_owned().into()
     };
-    match settings.signing_in() {
+    match providers.signing_in() {
         Some(SigningIn {
             known,
             state: SignInState::Waiting { .. },
@@ -114,50 +117,51 @@ pub(crate) struct ModelSelect {
     _follow: Subscription,
 }
 
-/// What the briefs' select offers as `settings` stand, and the row to show as chosen.
-fn options_of(settings: &Settings) -> (Vec<ModelOption>, Option<IndexPath>) {
-    let (options, chosen) = match settings.providers() {
-        Some(Ok(providers)) => model_options(providers, &settings.provider_checks, settings.own_model()),
-        _ => (Vec::new(), None),
-    };
+/// What the briefs' select offers as `providers` stand, and the row to show as chosen.
+fn options_of(providers: &ProvidersStore) -> (Vec<ModelOption>, Option<IndexPath>) {
+    let (options, chosen) = model_options(providers);
     let index = options
         .iter()
         .position(|option| *option.value() == chosen)
-        .filter(|_| !options.is_empty())
         .map(|row| IndexPath::default().row(row));
     (options, index)
 }
 
 impl ModelSelect {
-    /// The select of the AI providers' page, made with its page: it follows the settings (the
-    /// models the providers list, the one chosen) as they change, and writes a choice through
-    /// them.
-    pub(super) fn new(settings: &Entity<Settings>, window: &mut Window, cx: &mut Context<SettingsPageView>) -> Self {
-        let (options, index) = options_of(settings.read(cx));
+    /// The select of the AI providers' page, made with its page: it follows `providers`
+    /// (the models they list, the one chosen) as they change, and writes a choice through them.
+    pub(super) fn new(
+        providers: &Entity<ProvidersStore>,
+        window: &mut Window,
+        cx: &mut Context<SettingsPageView>,
+    ) -> Self {
+        let (options, index) = options_of(providers.read(cx));
         let state = cx.new(|cx| {
             SelectState::new(SearchableVec::new(options.clone()), index, window, cx)
                 // A gateway lists hundreds of models.
                 .searchable(true)
         });
+        let store = providers.clone();
         let confirm = cx.subscribe_in(
             &state,
             window,
-            |view: &mut SettingsPageView, _, event: &SelectEvent<SearchableVec<ModelOption>>, window, cx| {
+            move |_: &mut SettingsPageView, _, event: &SelectEvent<SearchableVec<ModelOption>>, window, cx| {
                 let SelectEvent::Confirm(Some(choice)) = event else {
                     return;
                 };
-                view.settings.update(cx, |settings, cx| {
-                    if !same_model(settings.own_model(), choice.as_ref()) {
-                        settings.choose_model(choice.clone(), window, cx);
-                    }
-                });
+                let chosen = store.update(cx, |providers, cx| providers.choose_model(choice.clone(), cx));
+                told_later(chosen, window, cx);
             },
         );
-        let follow = cx.observe_in(settings, window, |view: &mut SettingsPageView, settings, window, cx| {
-            if let Some(select) = &mut view.model_select {
-                select.follow(&settings, window, cx);
-            }
-        });
+        let follow = cx.observe_in(
+            providers,
+            window,
+            |view: &mut SettingsPageView, providers, window, cx| {
+                if let Some(select) = &mut view.model_select {
+                    select.follow(&providers, window, cx);
+                }
+            },
+        );
         Self {
             state,
             options,
@@ -166,9 +170,9 @@ impl ModelSelect {
         }
     }
 
-    /// Takes the options and the choice `settings` say now, when they changed.
-    fn follow(&mut self, settings: &Entity<Settings>, window: &mut Window, cx: &mut App) {
-        let (options, index) = options_of(settings.read(cx));
+    /// Takes the options and the choice `providers` say now, when they changed.
+    fn follow(&mut self, providers: &Entity<ProvidersStore>, window: &mut Window, cx: &mut App) {
+        let (options, index) = options_of(providers.read(cx));
         let changed = self.options != options;
         // The choice confirmed, not the row the keyboard is on.
         let chosen = index.map(|index| options[index.row].value());
@@ -196,11 +200,41 @@ const MODEL: Setting = Setting::new(
 
 /// The page's settings: none without an engine to read the providers, or when it cannot. Those it
 /// was not asked for yet are, once the page is shown.
-pub(super) fn settings_of(settings: &Settings) -> Vec<Setting> {
-    match settings.providers() {
-        Some(Err(_)) => Vec::new(),
-        Some(Ok(_)) | None => settings.engine().map(|_| MODEL).into_iter().collect(),
+pub(super) fn settings_of(providers: &ProvidersStore) -> Vec<Setting> {
+    let known = providers.has_engine() && !matches!(providers.all(), Some(Err(_)));
+    known.then_some(MODEL).into_iter().collect()
+}
+
+/// Why the briefs do not take the model of the select, when they do not: a model of their own in
+/// `providers.toml`, or theirs left out there.
+fn brief_override(providers: &ProvidersStore) -> Option<SharedString> {
+    if providers.briefs_off() {
+        return Some(text("settings.providers.model.brief_off"));
     }
+    let own = providers.briefs_own_model()?;
+    let provider = providers
+        .get(&own.provider)
+        .map_or(own.provider.as_str(), |provider| provider.provider.name.as_str());
+    Some(
+        rust_i18n::t!(
+            "settings.providers.model.brief_own",
+            model = format!("{provider} · {}", own.model)
+        )
+        .into_owned()
+        .into(),
+    )
+}
+
+/// What uses provider `id`: the briefs, when their model is one of its; the agents reaching their
+/// model through it.
+fn users(providers: &ProvidersStore, agents: &AgentsStore, id: &str) -> Vec<String> {
+    let briefs = providers
+        .writes_briefs(id)
+        .then(|| text("settings.provider.used.briefs").to_string());
+    briefs
+        .into_iter()
+        .chain(agents.through(id).map(|agent| agent.name.clone()))
+        .collect()
 }
 
 impl SettingsPageView {
@@ -210,7 +244,7 @@ impl SettingsPageView {
         let select = self.model_select.as_ref()?;
         let label = MODEL.title();
         let description = text("settings.providers.model.description");
-        let description: SharedString = match self.settings.read(cx).brief_override() {
+        let description: SharedString = match brief_override(self.settings.read(cx).providers.read(cx)) {
             Some(why) => format!("{description} {why}").into(),
             None => description,
         };
@@ -230,7 +264,8 @@ impl SettingsPageView {
 
     /// The AI providers, each with what its last test found; adding one.
     pub(super) fn providers(&self, settings: &Settings, cx: &App) -> AnyElement {
-        if settings.engine().is_none() {
+        let store = settings.providers.read(cx);
+        if !store.has_engine() {
             return Empty::new(
                 "providers-no-engine",
                 IconName::CircleAlert,
@@ -238,7 +273,7 @@ impl SettingsPageView {
             )
             .into_any_element();
         }
-        let list = match settings.providers() {
+        let list = match store.all() {
             None => Label::secondary(text("settings.providers.reading"))
                 .id("providers-reading")
                 .into_any_element(),
@@ -257,17 +292,17 @@ impl SettingsPageView {
             Some(Ok(providers)) => {
                 let rows = providers.iter().fold(
                     ItemGroup::new("providers", text("settings.section.providers")),
-                    |group, provider| group.item(self.provider_row(settings, provider, cx)),
+                    |group, provider| group.item(provider_row(settings, provider, cx)),
                 );
                 surface("providers", text("settings.section.providers"), rows, cx)
             }
         };
-        let entity = self.settings.clone();
-        let sign_in = self.sign_in_buttons(settings);
+        let entity = settings.providers.clone();
+        let sign_in = sign_in_buttons(&settings.providers, store);
         // A sign-in again from a row's menu shows where it stands here too.
         let offered = KNOWN
             .iter()
-            .any(|known| known.sign_in.is_some() && settings.signed_in(known).is_none());
+            .any(|known| known.sign_in.is_some() && store.signed_in(known).is_none());
         let providers = column()
             .gap(Space::Md)
             .child(list)
@@ -282,7 +317,7 @@ impl SettingsPageView {
                     )
                     .children(sign_in),
             )
-            .children(sign_in_line(settings, offered, cx))
+            .children(sign_in_line(store, offered, cx))
             .into_any_element();
         page(
             "providers-page",
@@ -292,127 +327,127 @@ impl SettingsPageView {
         )
         .into_any_element()
     }
+}
 
-    /// A "Sign in with …" for each known provider that has a sign-in and no key from one yet,
-    /// each with its mark; while one is under way, giving it up.
-    fn sign_in_buttons(&self, settings: &Settings) -> Vec<Button> {
-        let waiting = match settings.signing_in() {
-            Some(SigningIn {
-                known,
-                state: SignInState::Waiting { .. },
-            }) => Some(*known),
-            _ => None,
-        };
-        let mut buttons: Vec<Button> = KNOWN
-            .iter()
-            .filter(|known| known.sign_in.is_some() && settings.signed_in(known).is_none())
-            .map(|known| {
-                let entity = self.settings.clone();
-                Button::new(
-                    eid("sign-in", known.id),
-                    rust_i18n::t!("settings.provider.sign_in", provider = known.name).into_owned(),
-                )
-                .leading(move || SourceMark::new(eid("sign-in-mark", known.id), brand(known)))
-                .disabled(waiting.is_some())
-                .loading(waiting == Some(known))
-                .on_click(move |_, _, cx| entity.update(cx, |settings, cx| settings.sign_in_provider(known, cx)))
-            })
-            .collect();
-        // Giving the sign-in under way up, or putting away why the last one failed.
-        let put_away = match settings.signing_in().map(|signing_in| &signing_in.state) {
-            Some(SignInState::Waiting { .. }) => Some(("sign-in-cancel", "dialog.cancel")),
-            Some(SignInState::Failed(_)) => Some(("sign-in-dismiss", "settings.provider.sign_in.dismiss")),
-            None => None,
-        };
-        if let Some((id, label)) = put_away {
-            let entity = self.settings.clone();
-            buttons.push(
-                Button::new(id, text(label))
-                    .variant(ButtonVariant::Ghost)
-                    .on_click(move |_, _, cx| entity.update(cx, |settings, cx| settings.cancel_sign_in(cx))),
-            );
-        }
-        buttons
-    }
-
-    /// One provider's row: its name; where it is, the forms it speaks with their models, whether
-    /// it takes a key, or why the last test found nothing; what uses it. A click edits it.
-    fn provider_row(&self, settings: &Settings, configured: &ConfiguredProvider, cx: &App) -> Item {
-        let provider = &configured.provider;
-        let id = provider.id.as_str();
-        let check = settings.provider_check(id);
-        let test = match check {
-            Some(ProviderCheck::Tested(test)) => Some(test),
-            _ => None,
-        };
-        let mut about = vec![endpoint(&provider.url)];
-        for form in SHOWN_FORMS {
-            match test.map(|test| test.form(form)) {
-                Some(gargouille_engine::FormTest::Speaks { models: found }) => {
-                    about.push(format!("{}, {}", form_name(form), models(found.len())));
-                }
-                // What it is recorded as speaking, until a test says how many models.
-                None if provider.forms.contains(&form) => about.push(form_name(form).to_string()),
-                _ => {}
-            }
-        }
-        // Its key is the sign-in's while the keychain holds it.
-        let signed_in = provider
-            .sign_in
-            .as_deref()
-            .and_then(KnownProvider::by_id)
-            .filter(|_| configured.has_key);
-        if signed_in.is_some() {
-            about.push(text("settings.provider.signed_in").to_string());
-        } else if !configured.has_key {
-            about.push(text("settings.provider.no_key").to_string());
-        }
-        let item = Item::new(eid("provider", id)).size(ItemSize::Sm);
-        // A provider known by name shows its mark, however its key came.
-        let item = match KnownProvider::at(&provider.url) {
-            Some(known) => item.media(SourceMark::new(eid("provider-mark", id), brand(known))),
-            None => item.media(IconName::Server),
-        };
-        let item = item.title(provider.name.clone());
-        let item = match check {
-            Some(ProviderCheck::Tested(test)) if test.forms().is_empty() => {
-                let line: SharedString = format!("{} · {}", endpoint(&provider.url), why_not(test)).into();
-                item.description_element(problem_line(eid("provider-problem", id), line, cx))
-            }
-            Some(ProviderCheck::Failed(error)) => {
-                item.description_element(problem_line(eid("provider-problem", id), error.clone(), cx))
-            }
-            Some(ProviderCheck::Testing) => {
-                about.push(text("settings.provider.testing").to_string());
-                item.description(about.join(" · "))
-            }
-            _ => item.description(about.join(" · ")),
-        };
-        let edit = {
-            let (settings, id) = (self.settings.clone(), id.to_owned());
-            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-                edit_provider(&settings, &id, Focus::Name, window, cx);
-            }
-        };
-        let users = settings.provider_users(id, cx);
-        let used: SharedString = if users.is_empty() {
-            text("settings.provider.not_used")
-        } else {
-            users.join(", ").into()
-        };
-        item.on_click(edit)
-            .context_menu(provider_menu(&self.settings, id, signed_in))
-            .action(note(eid("provider-used", id), used))
-            // The menu's button keeps its click: the row's dialog stays closed.
-            .action(DropdownMenu::new(
-                Button::icon(
-                    eid("provider-more", id),
-                    IconName::Ellipsis,
-                    rust_i18n::t!("settings.provider.more", provider = provider.name).into_owned(),
-                )
+/// A "Sign in with …" for each known provider that has a sign-in and no key from one yet,
+/// each with its mark; while one is under way, giving it up.
+fn sign_in_buttons(providers: &Entity<ProvidersStore>, store: &ProvidersStore) -> Vec<Button> {
+    let waiting = match store.signing_in() {
+        Some(SigningIn {
+            known,
+            state: SignInState::Waiting { .. },
+        }) => Some(*known),
+        _ => None,
+    };
+    let mut buttons: Vec<Button> = KNOWN
+        .iter()
+        .filter(|known| known.sign_in.is_some() && store.signed_in(known).is_none())
+        .map(|known| {
+            let providers = providers.clone();
+            Button::new(
+                eid("sign-in", known.id),
+                rust_i18n::t!("settings.provider.sign_in", provider = known.name).into_owned(),
+            )
+            .leading(move || SourceMark::new(eid("sign-in-mark", known.id), brand(known)))
+            .disabled(waiting.is_some())
+            .loading(waiting == Some(known))
+            .on_click(move |_, _, cx| providers.update(cx, |providers, cx| providers.sign_in(known, cx)))
+        })
+        .collect();
+    // Giving the sign-in under way up, or putting away why the last one failed.
+    let put_away = match store.signing_in().map(|signing_in| &signing_in.state) {
+        Some(SignInState::Waiting { .. }) => Some(("sign-in-cancel", "dialog.cancel")),
+        Some(SignInState::Failed(_)) => Some(("sign-in-dismiss", "settings.provider.sign_in.dismiss")),
+        None => None,
+    };
+    if let Some((id, label)) = put_away {
+        let providers = providers.clone();
+        buttons.push(
+            Button::new(id, text(label))
                 .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm),
-                provider_menu(&self.settings, id, signed_in),
-            ))
+                .on_click(move |_, _, cx| providers.update(cx, ProvidersStore::cancel_sign_in)),
+        );
     }
+    buttons
+}
+
+/// One provider's row: its name; where it is, the forms it speaks with their models, whether
+/// it takes a key, or why the last test found nothing; what uses it. A click edits it.
+fn provider_row(settings: &Settings, configured: &ConfiguredProvider, cx: &App) -> Item {
+    let provider = &configured.provider;
+    let id = provider.id.as_str();
+    let check = settings.providers.read(cx).check_of(id);
+    let test = match check {
+        Some(ProviderCheck::Tested(test)) => Some(test),
+        _ => None,
+    };
+    let mut about = vec![endpoint(&provider.url)];
+    for form in SHOWN_FORMS {
+        match test.map(|test| test.form(form)) {
+            Some(gargouille_engine::FormTest::Speaks { models: found }) => {
+                about.push(format!("{}, {}", form_name(form), models(found.len())));
+            }
+            // What it is recorded as speaking, until a test says how many models.
+            None if provider.forms.contains(&form) => about.push(form_name(form).to_string()),
+            _ => {}
+        }
+    }
+    // Its key is the sign-in's while the keychain holds it.
+    let signed_in = provider
+        .sign_in
+        .as_deref()
+        .and_then(KnownProvider::by_id)
+        .filter(|_| configured.has_key);
+    if signed_in.is_some() {
+        about.push(text("settings.provider.signed_in").to_string());
+    } else if !configured.has_key {
+        about.push(text("settings.provider.no_key").to_string());
+    }
+    let item = Item::new(eid("provider", id)).size(ItemSize::Sm);
+    // A provider known by name shows its mark, however its key came.
+    let item = match KnownProvider::at(&provider.url) {
+        Some(known) => item.media(SourceMark::new(eid("provider-mark", id), brand(known))),
+        None => item.media(IconName::Server),
+    };
+    let item = item.title(provider.name.clone());
+    let item = match check {
+        Some(ProviderCheck::Tested(test)) if test.forms().is_empty() => {
+            let line: SharedString = format!("{} · {}", endpoint(&provider.url), why_not(test)).into();
+            item.description_element(problem_line(eid("provider-problem", id), line, cx))
+        }
+        Some(ProviderCheck::Failed(error)) => {
+            item.description_element(problem_line(eid("provider-problem", id), error.clone(), cx))
+        }
+        Some(ProviderCheck::Testing) => {
+            about.push(text("settings.provider.testing").to_string());
+            item.description(about.join(" · "))
+        }
+        _ => item.description(about.join(" · ")),
+    };
+    let edit = {
+        let (providers, id) = (settings.providers.clone(), id.to_owned());
+        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+            edit_provider(&providers, &id, Focus::Name, window, cx);
+        }
+    };
+    let users = users(settings.providers.read(cx), settings.agents.read(cx), id);
+    let used: SharedString = if users.is_empty() {
+        text("settings.provider.not_used")
+    } else {
+        users.join(", ").into()
+    };
+    item.on_click(edit)
+        .context_menu(provider_menu(&settings.providers, id, signed_in))
+        .action(note(eid("provider-used", id), used))
+        // The menu's button keeps its click: the row's dialog stays closed.
+        .action(DropdownMenu::new(
+            Button::icon(
+                eid("provider-more", id),
+                IconName::Ellipsis,
+                rust_i18n::t!("settings.provider.more", provider = provider.name).into_owned(),
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm),
+            provider_menu(&settings.providers, id, signed_in),
+        ))
 }

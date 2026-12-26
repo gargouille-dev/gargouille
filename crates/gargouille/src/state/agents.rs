@@ -8,13 +8,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use futures::future::LocalBoxFuture;
+use futures::channel::oneshot;
 use gargouille_engine::{AgentConfig, AgentsConfig, AgentsFile, Engine, EnvValue, secret_account};
 use gargouille_model::agent::CheckedAgent;
 use gargouille_platform::Programs;
 use gpui_kit::{App, AsyncApp, Context, Entity, SharedString, Subscription, Task};
 
 use super::Bridge;
+use super::changing::{Changing, Turns};
 use crate::setup::{Vault, off_the_ui};
 use crate::text;
 
@@ -40,8 +41,8 @@ pub(crate) enum Unwritten {
     Left(SharedString),
 }
 
-/// What a change of an agent's variables ends with. It is made whether this is waited for or not.
-pub(crate) type Writing = LocalBoxFuture<'static, Result<(), Unwritten>>;
+/// What a change of an agent's variables ends with.
+pub(crate) type Writing = Changing<Unwritten>;
 
 /// The coding agents, shared by every settings page.
 pub struct AgentsStore {
@@ -65,9 +66,8 @@ pub struct AgentsStore {
     checks: HashMap<String, AgentCheck>,
     /// The checks in flight, by agent; a new one replaces (cancels) the last.
     checking: HashMap<String, Task<()>>,
-    /// The last of the agents' variables to write, or of their secrets to read: it waits for the
-    /// one before ([`Self::in_turn`]).
-    last_turn: Option<Task<()>>,
+    /// The changes of the agents' variables, and the reads of their secrets: one after the other.
+    turns: Turns,
     /// The secrets the user asked to see, being read, by keychain account.
     reading: HashSet<String>,
     /// The secrets the user asked to see, by keychain account: read then, dropped once hidden, or
@@ -102,7 +102,7 @@ impl AgentsStore {
             refreshing: None,
             checks: HashMap::new(),
             checking: HashMap::new(),
-            last_turn: None,
+            turns: Turns::default(),
             reading: HashSet::new(),
             shown_secrets: HashMap::new(),
             sessions_changes: None,
@@ -406,31 +406,16 @@ impl AgentsStore {
 
     // What an agent's variables are, and its secrets: written in turn.
 
-    /// Does `work` once what was asked before is done, to its end: whoever asked may go meanwhile
-    /// (a dialog closed, its window), only the answer is lost. The keychain answers when it wants
-    /// (the user may be asked to unlock it), so two changes of a variable that did not wait for
-    /// each other could leave `agents.toml` naming a secret the keychain no longer has.
+    /// Does `work` in its turn: a change that did not wait for the one before could leave
+    /// `agents.toml` naming a secret the keychain no longer has.
     fn in_turn(
         &mut self,
         work: impl AsyncFnOnce(Entity<Self>, &mut AsyncApp) -> Result<(), Unwritten> + 'static,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Writing {
-        let before = self.last_turn.take();
-        let (answer, answered) = futures::channel::oneshot::channel();
-        // Held by its own turn until it ends, whoever else lets go of it.
-        let store = cx.entity();
-        self.last_turn = Some(cx.spawn(async move |_, cx| {
-            if let Some(before) = before {
-                before.await;
-            }
-            let _ = answer.send(work(store, cx).await);
-        }));
-        Box::pin(async move {
-            // Never answered: Gargouille is closing.
-            answered
-                .await
-                .unwrap_or_else(|error| Err(Unwritten::File(error.to_string().into())))
-        })
+        // Never answered: Gargouille is closing.
+        let lost = Err(Unwritten::File(oneshot::Canceled.to_string().into()));
+        self.turns.take(work, lost, cx)
     }
 
     /// Removes the secrets the keychain keeps under `accounts`, no longer named by `agents.toml`,
@@ -615,64 +600,13 @@ impl AgentsStore {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::sync::Mutex;
 
-    use futures::future::BoxFuture;
-    use gargouille_engine::{NewAgent, TokenStore};
+    use gargouille_engine::NewAgent;
     use gargouille_platform::ProgramPath;
     use gpui_kit::{AppContext as _, TestAppContext};
 
+    use super::super::fixture::{Memory, engine};
     use super::*;
-    use crate::setup::Setup;
-
-    /// The keychain, in memory; a deletion fails while `locked`, and waits for `held` when set.
-    #[derive(Default)]
-    struct Memory {
-        kept: Mutex<HashMap<String, String>>,
-        locked: Mutex<bool>,
-        held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    }
-
-    impl Memory {
-        fn holds(&self, account: &str) -> Option<String> {
-            self.kept.lock().unwrap().get(account).cloned()
-        }
-    }
-
-    impl TokenStore for Memory {
-        fn get<'a>(&'a self, account: &'a str) -> BoxFuture<'a, gargouille_engine::Result<Option<String>>> {
-            let kept = self.holds(account);
-            Box::pin(async move { Ok(kept) })
-        }
-    }
-
-    impl Vault for Memory {
-        fn set(&self, account: String, secret: String) -> BoxFuture<'static, Result<(), String>> {
-            self.kept.lock().unwrap().insert(account, secret);
-            Box::pin(async { Ok(()) })
-        }
-
-        fn delete(&self, account: String) -> BoxFuture<'static, Result<(), String>> {
-            if let Some(held) = self.held.lock().unwrap().take() {
-                let _ = held.recv();
-            }
-            let locked = *self.locked.lock().unwrap();
-            if !locked {
-                self.kept.lock().unwrap().remove(&account);
-            }
-            Box::pin(async move { if locked { Err("locked".to_owned()) } else { Ok(()) } })
-        }
-
-        fn has(&self, account: String) -> BoxFuture<'static, Result<bool, String>> {
-            let has = self.holds(&account).is_some();
-            Box::pin(async move { Ok(has) })
-        }
-
-        fn read(&self, account: String) -> BoxFuture<'static, Result<Option<String>, String>> {
-            let kept = self.holds(&account);
-            Box::pin(async move { Ok(kept) })
-        }
-    }
 
     /// A store with no engine, its `agents.toml` in a folder of the test's own, removed with it.
     struct Fixture {
@@ -730,23 +664,7 @@ mod tests {
 
         /// Runs an engine on the files of the test's folder, for the store.
         fn run_an_engine(&self, cx: &mut TestAppContext) {
-            let file = |name: &str| self.folder.join(name);
-            // None of the user's own files.
-            let setup = Setup {
-                agents: file("agents.toml"),
-                sources: file("sources.toml"),
-                providers: file("providers.toml"),
-                notifications: file("notifications.toml"),
-                settings: file("settings.toml"),
-                ui_state: file("ui.toml"),
-                database: file("gargouille.db"),
-                avatars: file("avatars"),
-                images: file("images"),
-                vault: Arc::clone(&self.vault) as Arc<dyn Vault>,
-                programs: Programs::fixed(ProgramPath::new(OsString::new(), None)),
-                ..Setup::detect().unwrap()
-            };
-            let bridge = cx.update(|cx| Bridge::new(setup.start_engine().unwrap(), cx));
+            let bridge = cx.update(|cx| Bridge::new(engine(&self.folder, &self.vault), cx));
             self.store.update(cx, |store, cx| store.set_engine(Some(bridge), cx));
         }
 
