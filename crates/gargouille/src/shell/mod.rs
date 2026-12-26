@@ -44,6 +44,7 @@ use self::palette::Palette;
 pub use self::stopped::Stopped;
 use self::tabs::{CenterFocus, TabId, Tabs};
 use self::waiting::Waiting;
+pub(crate) use self::window_chrome::MayClose;
 pub use self::window_chrome::WindowChrome;
 use crate::common::actions::{ShowAgents, ShowInbox, ShowViews, ToggleSidePanel};
 use crate::inbox::{AddConnection, InboxView};
