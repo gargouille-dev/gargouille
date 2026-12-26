@@ -569,6 +569,45 @@ fn a_pane_too_low_for_a_thread_rests_too(cx: &mut TestAppContext) {
     assert_whole(cx, "thread");
 }
 
+/// A line of code can fill a low pane alone, once wrapped: its thread, in the same row, is still
+/// brought into view, and it ends there.
+#[gpui_kit::test]
+fn under_a_wrapped_line_taller_than_the_pane_a_thread_comes_into_view_and_rests(cx: &mut TestAppContext) {
+    let long = |name: &str| format!("let {name} = \"{}\";", "word ".repeat(600));
+    // The lines over it wrap as much: none is as tall as counted.
+    let hunk = format!(
+        "@@ -1,4 +1,4 @@\n {}\n {}\n-let c = 2;\n+{}\n let d = 3;\n",
+        long("a"),
+        long("b"),
+        long("c")
+    );
+    for (split, side) in [(false, Side::New), (true, Side::New), (true, Side::Old)] {
+        let at = line(LIB, side, 3);
+        let (pane, cx) = pane(cx, vec![("thread", at.clone(), 10.)], split);
+        let read_again = |cx: &mut VisualTestContext| {
+            let mut files = files();
+            files[0] = ReviewFile::new(LIB, FileStatus::Modified, hunk.clone());
+            with_state(&pane, cx, |state, _, cx| state.set_files(files, cx));
+        };
+        change(&pane, cx, |pane| pane.wrap = true);
+        for height in (60..=200).step_by(10) {
+            let what = format!("{height} high, side by side: {split}, {side:?}");
+            change(&pane, cx, |pane| pane.height = f32::from(u8::try_from(height).unwrap()));
+            // Read again: no line is measured yet.
+            read_again(cx);
+            assert!(scroll_to(&pane, cx, "thread", &at), "{what}");
+            assert_rests(&pane, cx, &what);
+            if height > 90 {
+                let (top, _) = place(cx, "thread").unwrap_or_else(|| panic!("{what}: not drawn"));
+                assert!(
+                    (HEADER..f32::from(u8::try_from(height).unwrap())).contains(&top),
+                    "{what}: {top}"
+                );
+            }
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn a_comment_far_down_a_long_thread_is_in_view(cx: &mut TestAppContext) {
     let (on_line, on_file) = (line(LIB, Side::New, 250), ReviewPlace::File(MAIN.into()));

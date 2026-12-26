@@ -606,7 +606,9 @@ impl ReviewDiffState {
     /// It ends: only the few rows counted into the header's height over the line can be taller
     /// than counted, and each frame that leaves the line out measured one more of them. Once they
     /// are known the line comes right under the header, so a pane taller than both draws it, and
-    /// its threads with it.
+    /// its threads with it: they are in its own row, drawn whole however tall the line wraps, and
+    /// even when it leaves them under the pane ([`ReviewDiffState::thread_drawn`] then brings the
+    /// one asked for).
     fn change_drawn(&mut self, places: &[ReviewPlace], pane: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let Some(wanted) = &mut self.wanted else {
             return;
