@@ -8,17 +8,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use futures::channel::oneshot;
 use gargouille_engine::{
     ConnectionCheck, ConnectionStatus, Engine, Handle, NewConnection, SourcesConfig, SourcesFile, account,
 };
 use gargouille_model::Timestamp;
 use gargouille_source::{Account, Auth, ConnectionConfig, FeedConfig, SourceKind, TokenUse};
-use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
+use gpui_kit::{App, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
-use super::changing::{Changing, at_once, unless_lost};
+use super::changing::{Changing, Turns};
 use super::{Bridge, SyncStatus};
-use crate::setup::off_the_ui;
+use crate::setup::{Vault, off_the_ui};
 use crate::{Setup, text};
 
 /// Whether a connection has a token in the keychain.
@@ -62,9 +61,9 @@ pub struct ConnectionsStore {
     checking: HashMap<String, Task<()>>,
     /// Looking up which tokens are stored.
     lookup: Option<Task<()>>,
-    /// Removing tokens, by what goes (a connection's tokens, a write token): each runs to its
-    /// end, another removal does not cancel it.
-    removing: HashMap<String, Task<()>>,
+    /// What changes a connection and its tokens, by its id: one after the other. Another's does not
+    /// wait for it: the keychain may be asking the user.
+    turns: HashMap<String, Turns>,
     /// Following the running engine's status.
     status_changes: Option<Subscription>,
 }
@@ -91,16 +90,26 @@ impl ConnectionsStore {
             checks: HashMap::new(),
             checking: HashMap::new(),
             lookup: None,
-            removing: HashMap::new(),
+            turns: HashMap::new(),
             status_changes: None,
         };
         store.reload(cx);
         store
     }
 
-    /// The engine started (`bridge` is on it), or stopped: what was asked of the last one goes.
+    /// The engine started (`bridge` is on it), or stopped. It reads `sources.toml` as it starts: so
+    /// does the store. What was asked of the last one goes.
     pub(crate) fn set_engine(&mut self, bridge: Option<Entity<Bridge>>, cx: &mut Context<Self>) {
         self.bridge = bridge;
+        if self.bridge.is_some() {
+            let sources = read(&self.setup);
+            // Changed by hand: the tokens of the ones it has now are looked up. The keychain is
+            // not asked again for the same ones.
+            if sources != self.sources {
+                self.sources = sources;
+                self.look_up(cx);
+            }
+        }
         self.status_changes = self
             .status(cx)
             .cloned()
@@ -212,7 +221,13 @@ impl ConnectionsStore {
 
     /// Reads `sources.toml` again, and which tokens are stored.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.sources = SourcesConfig::load(&self.setup.sources).map_err(|error| error.to_string().into());
+        self.sources = read(&self.setup);
+        self.look_up(cx);
+        cx.notify();
+    }
+
+    /// Looks up which tokens of the connections are stored.
+    fn look_up(&mut self, cx: &mut Context<Self>) {
         let asks: Vec<(String, bool)> = self
             .all()
             .iter()
@@ -244,7 +259,6 @@ impl ConnectionsStore {
                 cx.notify();
             });
         }));
-        cx.notify();
     }
 
     /// `sources.toml` or a token changed: read again, and the engine is to start again on them.
@@ -365,109 +379,122 @@ impl ConnectionsStore {
             .map_err(|error| error.to_string().into())
     }
 
-    /// Adds `connection` to `sources.toml` once its `token`, if it has one, is in the keychain: no
-    /// connection is ever without its token. Given up when the task is dropped.
-    pub(crate) fn add(
-        &self,
-        connection: NewConnection,
-        token: Option<String>,
+    /// Does `work` in connection `id`'s turn: a token written while another change removes it, or its
+    /// connection, would be lost, or left with nothing to use it.
+    fn in_turn(
+        &mut self,
+        id: &str,
+        work: impl AsyncFnOnce(Entity<Self>, &mut AsyncApp) -> Result<(), SharedString> + 'static,
         cx: &Context<Self>,
-    ) -> Task<Result<(), SharedString>> {
-        // Before its token is kept: one with its id would lose its own.
-        if let Err(error) = self.can_add(&connection) {
-            return Task::ready(Err(error));
-        }
+    ) -> Changing {
+        // Never answered: Gargouille is closing.
+        self.turns.entry(id.to_owned()).or_default().take(work, Ok(()), cx)
+    }
+
+    /// Adds `connection` to `sources.toml` once its `token`, if it has one, is in the keychain: no
+    /// connection is ever without its token. When the file cannot be saved, the keychain gets back
+    /// what it held.
+    pub(crate) fn add(&mut self, connection: NewConnection, token: Option<String>, cx: &mut Context<Self>) -> Changing {
         let vault = Arc::clone(&self.setup.vault);
-        cx.spawn(async move |store, cx| {
-            if let Some(token) = token {
+        let id = connection.id.clone();
+        self.in_turn(
+            &id,
+            async move |store, cx| {
+                // As the file is now, before its token is kept: one with its id would lose its own.
+                store.read_with(cx, |store, _| store.can_add(&connection))?;
                 let name = account(&connection.id, TokenUse::Read);
-                off_the_ui(&vault, move |vault| vault.set(name, token))
-                    .await
-                    .map_err(|error| keychain(&error))?;
-            }
-            store
-                .update(cx, |store, cx| {
+                let held = match token {
+                    Some(token) => Some(replace(&vault, &name, token).await?),
+                    None => None,
+                };
+                let added = store.update(cx, |store, cx| {
                     store.change(|file| file.add_connection(&connection), cx)
-                })
-                // Gone: Gargouille is closing.
-                .unwrap_or(Ok(()))
-        })
+                });
+                if let (Err(_), Some(held)) = (&added, held) {
+                    // The keychain as it was.
+                    let _ = match held {
+                        Some(old) => off_the_ui(&vault, move |vault| vault.set(name, old)).await,
+                        None => off_the_ui(&vault, move |vault| vault.delete(name)).await,
+                    };
+                }
+                added
+            },
+            cx,
+        )
     }
 
     /// Keeps `token` as connection `id`'s, the one it reads with or acts with; the engine is to
-    /// start again on it. Given up when the task is dropped.
-    pub(crate) fn keep_token(
-        &self,
-        id: &str,
-        usage: TokenUse,
-        token: String,
-        cx: &Context<Self>,
-    ) -> Task<Result<(), SharedString>> {
-        let (vault, name) = (Arc::clone(&self.setup.vault), account(id, usage));
-        cx.spawn(async move |store, cx| {
-            off_the_ui(&vault, move |vault| vault.set(name, token))
-                .await
-                .map_err(|error| keychain(&error))?;
-            let _ = store.update(cx, Self::changed);
-            Ok(())
-        })
+    /// start again on it.
+    pub(crate) fn keep_token(&mut self, id: &str, usage: TokenUse, token: String, cx: &mut Context<Self>) -> Changing {
+        let vault = Arc::clone(&self.setup.vault);
+        let of = id.to_owned();
+        self.in_turn(
+            id,
+            async move |store, cx| {
+                // Removed before its turn came: nothing would use the token, nor remove it.
+                if store.read_with(cx, |store, _| store.get(&of).is_none()) {
+                    return Err(text("settings.connection.gone"));
+                }
+                let name = account(&of, usage);
+                off_the_ui(&vault, move |vault| vault.set(name, token))
+                    .await
+                    .map_err(|error| keychain("settings.error.keychain", &error))?;
+                store.update(cx, Self::changed);
+                Ok(())
+            },
+            cx,
+        )
     }
 
-    /// Removes connection `id`, its feeds and both its tokens.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::change`].
-    pub(crate) fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), SharedString> {
-        self.change(|file| file.remove_connection(id), cx)?;
-        self.checks.remove(id);
-        self.checking.remove(id);
-        let key = format!("connection/{id}");
-        if self.removing.contains_key(&key) {
-            // Already going.
-            return Ok(());
-        }
+    /// Removes connection `id` and its feeds, then both its tokens: nothing is left in the keychain
+    /// for a connection that is gone.
+    pub(crate) fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Changing {
         let vault = Arc::clone(&self.setup.vault);
-        let (id, task_key) = (id.to_owned(), key.clone());
-        let task = cx.spawn(async move |store, cx| {
-            // Both tokens go: nothing is left in the keychain for a connection that is gone.
-            for usage in [TokenUse::Read, TokenUse::Write] {
-                let name = account(&id, usage);
-                if let Err(error) = off_the_ui(&vault, move |vault| vault.delete(name)).await {
-                    tracing::warn!("cannot remove a token of {id}: {error}");
+        let of = id.to_owned();
+        self.in_turn(
+            id,
+            async move |store, cx| {
+                store.update(cx, |store, cx| {
+                    store.change(|file| file.remove_connection(&of), cx)?;
+                    store.checks.remove(&of);
+                    store.checking.remove(&of);
+                    cx.notify();
+                    Ok::<_, SharedString>(())
+                })?;
+                let mut forgotten = Ok(());
+                for usage in [TokenUse::Read, TokenUse::Write] {
+                    let name = account(&of, usage);
+                    // One left does not keep the other.
+                    if let Err(error) = off_the_ui(&vault, move |vault| vault.delete(name)).await {
+                        forgotten = Err(keychain("settings.error.token_left", &error));
+                    }
                 }
-            }
-            let _ = store.update(cx, |store, cx| {
-                store.removing.remove(&task_key);
-                cx.notify();
-            });
-        });
-        self.removing.insert(key, task);
-        Ok(())
+                forgotten
+            },
+            cx,
+        )
     }
 
     /// Removes connection `id`'s write token: it acts with its read token again.
     pub(crate) fn remove_write_token(&mut self, id: &str, cx: &mut Context<Self>) -> Changing {
-        let key = format!("write/{id}");
-        if self.removing.contains_key(&key) {
-            // Already going.
-            return at_once(Ok(()));
-        }
-        let (vault, name) = (Arc::clone(&self.setup.vault), account(id, TokenUse::Write));
-        let (answer, answered) = oneshot::channel();
-        let task_key = key.clone();
-        let task = cx.spawn(async move |store, cx| {
-            let removed = off_the_ui(&vault, move |vault| vault.delete(name)).await;
-            let _ = store.update(cx, |store, cx| {
-                store.removing.remove(&task_key);
-                if removed.is_ok() {
-                    store.changed(cx);
+        let vault = Arc::clone(&self.setup.vault);
+        let name = account(id, TokenUse::Write);
+        self.in_turn(
+            id,
+            async move |store, cx| {
+                let asked = name.clone();
+                if off_the_ui(&vault, move |vault| vault.has(asked)).await == Ok(false) {
+                    // Gone already: nothing to start again for.
+                    return Ok(());
                 }
-            });
-            let _ = answer.send(removed.map_err(|error| keychain(&error)));
-        });
-        self.removing.insert(key, task);
-        unless_lost(answered, Ok(()))
+                off_the_ui(&vault, move |vault| vault.delete(name))
+                    .await
+                    .map_err(|error| keychain("settings.error.token_left", &error))?;
+                store.update(cx, Self::changed);
+                Ok(())
+            },
+            cx,
+        )
     }
 
     /// Hides connection `connection`'s default view `view` (#420), or shows it again.
@@ -496,9 +523,27 @@ impl ConnectionsStore {
     }
 }
 
-/// What the keychain refused, as the user is told.
-fn keychain(error: &str) -> SharedString {
-    format!("{}: {error}", text("settings.error.keychain")).into()
+/// What `setup`'s `sources.toml` says, or why it cannot be read.
+fn read(setup: &Setup) -> Result<SourcesConfig, SharedString> {
+    SourcesConfig::load(&setup.sources).map_err(|error| error.to_string().into())
+}
+
+/// Keeps `token` under `name` in `vault`; what it held before.
+async fn replace(vault: &Arc<dyn Vault>, name: &str, token: String) -> Result<Option<String>, SharedString> {
+    let refused = |error: String| keychain("settings.error.keychain", &error);
+    let (aside, written) = (name.to_owned(), name.to_owned());
+    let held = off_the_ui(vault, move |vault| vault.read(aside))
+        .await
+        .map_err(refused)?;
+    off_the_ui(vault, move |vault| vault.set(written, token))
+        .await
+        .map_err(refused)?;
+    Ok(held)
+}
+
+/// What the keychain refused, as the user is told: what did not happen (`key`), then why.
+fn keychain(key: &str, error: &str) -> SharedString {
+    format!("{}: {error}", text(key)).into()
 }
 
 #[cfg(test)]
@@ -509,7 +554,7 @@ mod tests {
 
     use gpui_kit::{AppContext as _, TestAppContext};
 
-    use super::super::fixture::{Memory, setup};
+    use super::super::fixture::{Memory, engine, setup};
     use super::*;
 
     /// A store with no engine, its files in a folder of the test's own, removed with it.
@@ -551,9 +596,24 @@ mod tests {
             }
         }
 
-        fn add(&self, token: &str, cx: &mut TestAppContext) -> Task<Result<(), SharedString>> {
+        fn add(&self, token: &str, cx: &mut TestAppContext) -> Changing {
             let token = Some(token.to_owned());
             self.store.update(cx, |store, cx| store.add(connection(), token, cx))
+        }
+
+        fn remove(&self, cx: &mut TestAppContext) -> Changing {
+            self.store.update(cx, |store, cx| store.remove("forge", cx))
+        }
+
+        fn keep(&self, usage: TokenUse, token: &str, cx: &mut TestAppContext) -> Changing {
+            let token = token.to_owned();
+            self.store
+                .update(cx, |store, cx| store.keep_token("forge", usage, token, cx))
+        }
+
+        /// What the keychain keeps for the connection: its read token, its write token.
+        fn kept(&self) -> [Option<String>; 2] {
+            [TokenUse::Read, TokenUse::Write].map(|usage| self.vault.holds(&account("forge", usage)))
         }
 
         /// Makes `sources.toml` one that cannot be read, nor changed.
@@ -572,19 +632,12 @@ mod tests {
         }
     }
 
-    fn name(usage: TokenUse) -> String {
-        account("forge", usage)
-    }
-
     #[gpui_kit::test]
     async fn a_connection_added_has_its_token_kept_and_the_engine_starts_again(cx: &mut TestAppContext) {
         let connections = Fixture::new("added", cx);
         assert_eq!(connections.add("s3cret", cx).await, Ok(()));
         cx.run_until_parked();
-        assert_eq!(
-            connections.vault.holds(&name(TokenUse::Read)).as_deref(),
-            Some("s3cret")
-        );
+        assert_eq!(connections.kept(), [Some("s3cret".into()), None]);
         assert_eq!(connections.restarts.get(), 1);
         connections
             .store
@@ -597,7 +650,7 @@ mod tests {
         connections.add("first", cx).await.unwrap();
         assert!(connections.add("second", cx).await.is_err());
         cx.run_until_parked();
-        assert_eq!(connections.vault.holds(&name(TokenUse::Read)).as_deref(), Some("first"));
+        assert_eq!(connections.kept(), [Some("first".into()), None]);
         assert_eq!(connections.restarts.get(), 1, "nothing changed");
     }
 
@@ -605,39 +658,107 @@ mod tests {
     async fn a_connection_removed_leaves_no_token(cx: &mut TestAppContext) {
         let connections = Fixture::new("removed", cx);
         connections.add("read", cx).await.unwrap();
-        let kept = connections.store.update(cx, |store, cx| {
-            store.keep_token("forge", TokenUse::Write, "write".into(), cx)
-        });
-        kept.await.unwrap();
-        connections
-            .store
-            .update(cx, |store, cx| store.remove("forge", cx))
-            .unwrap();
-        for _ in 0..500 {
-            cx.run_until_parked();
-            if connections.store.read_with(cx, |store, _| store.removing.is_empty()) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(connections.vault.holds(&name(TokenUse::Read)), None);
-        assert_eq!(connections.vault.holds(&name(TokenUse::Write)), None);
+        connections.keep(TokenUse::Write, "write", cx).await.unwrap();
+        assert_eq!(connections.remove(cx).await, Ok(()));
+        assert_eq!(connections.kept(), [None, None]);
         connections
             .store
             .read_with(cx, |store, _| assert!(store.get("forge").is_none()));
     }
 
     #[gpui_kit::test]
+    async fn a_token_left_by_a_connection_removed_is_said(cx: &mut TestAppContext) {
+        let connections = Fixture::new("token-left", cx);
+        connections.add("read", cx).await.unwrap();
+        *connections.vault.locked.lock().unwrap() = true;
+        assert!(connections.remove(cx).await.is_err_and(|why| why.contains("locked")));
+        connections.store.read_with(cx, |store, _| {
+            assert!(store.get("forge").is_none(), "gone all the same");
+        });
+    }
+
+    /// The dialog closed while the keychain is asked: its token and its connection go together.
+    #[gpui_kit::test]
+    async fn a_connection_nobody_waits_for_is_added_to_its_end(cx: &mut TestAppContext) {
+        let connections = Fixture::new("left", cx);
+        drop(connections.add("first", cx));
+        drop(connections.keep(TokenUse::Read, "second", cx));
+        // The next in turn: done once those before are.
+        connections.keep(TokenUse::Write, "write", cx).await.unwrap();
+        cx.run_until_parked();
+        assert_eq!(connections.kept(), [Some("second".into()), Some("write".into())]);
+        assert_eq!(connections.restarts.get(), 3, "the engine reads each");
+    }
+
+    /// The keychain is slow to remove the first one's token: the second one's stays.
+    #[gpui_kit::test]
+    async fn a_connection_added_again_while_it_is_removed_keeps_its_token(cx: &mut TestAppContext) {
+        let connections = Fixture::new("again", cx);
+        connections.add("old", cx).await.unwrap();
+        let (let_go, held) = std::sync::mpsc::channel();
+        *connections.vault.held.lock().unwrap() = Some(held);
+        let (removed, added) = (connections.remove(cx), connections.add("new", cx));
+        let_go.send(()).unwrap();
+        assert_eq!((removed.await, added.await), (Ok(()), Ok(())));
+        assert_eq!(connections.kept(), [Some("new".into()), None]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_token_for_a_connection_removed_meanwhile_is_not_kept(cx: &mut TestAppContext) {
+        let connections = Fixture::new("meanwhile", cx);
+        connections.add("read", cx).await.unwrap();
+        let (removed, kept) = (connections.remove(cx), connections.keep(TokenUse::Write, "write", cx));
+        assert_eq!(removed.await, Ok(()));
+        assert!(kept.await.is_err());
+        assert_eq!(connections.kept(), [None, None]);
+    }
+
+    /// The file changes by hand while the keychain is asked: the connection is not added, and the
+    /// keychain is as it was.
+    #[gpui_kit::test]
+    async fn a_connection_the_file_cannot_take_leaves_the_keychain_as_it_was(cx: &mut TestAppContext) {
+        for before in [None, Some("older")] {
+            let connections = Fixture::new("restored", cx);
+            if let Some(older) = before {
+                let name = account("forge", TokenUse::Read);
+                Vault::set(&*connections.vault, name, older.into()).await.unwrap();
+            }
+            let file = connections.folder.join("sources.toml");
+            *connections.vault.on_set.lock().unwrap() =
+                Some(Box::new(move || std::fs::write(&file, "not = [toml").unwrap()));
+            assert!(connections.add("s3cret", cx).await.is_err());
+            assert_eq!(connections.kept(), [before.map(str::to_owned), None]);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_engine_started_again_has_the_connections_of_the_file(cx: &mut TestAppContext) {
+        let connections = Fixture::new("restarted", cx);
+        std::fs::write(
+            connections.folder.join("sources.toml"),
+            "version = 1\n\n[[connection]]\nid = \"by-hand\"\nkind = \"github\"\nurl = \"https://github.example.com\"\nauth = \"none\"\n",
+        )
+        .unwrap();
+        let bridge = cx.update(|cx| Bridge::new(engine(&connections.folder, &connections.vault), cx));
+        connections.store.update(cx, |store, cx| {
+            assert!(store.get("by-hand").is_none());
+            store.set_engine(Some(bridge), cx);
+            assert!(store.get("by-hand").is_some());
+        });
+    }
+
+    #[gpui_kit::test]
     async fn a_write_token_the_keychain_keeps_says_so(cx: &mut TestAppContext) {
         let connections = Fixture::new("locked", cx);
         connections.add("read", cx).await.unwrap();
+        connections.keep(TokenUse::Write, "write", cx).await.unwrap();
         *connections.vault.locked.lock().unwrap() = true;
         let removed = connections
             .store
             .update(cx, |store, cx| store.remove_write_token("forge", cx));
         assert!(removed.await.is_err_and(|why| why.contains("locked")));
         cx.run_until_parked();
-        assert_eq!(connections.restarts.get(), 1, "only as it was added");
+        assert_eq!(connections.restarts.get(), 2, "only as they were kept");
     }
 
     #[gpui_kit::test]
@@ -645,12 +766,12 @@ mod tests {
         let connections = Fixture::new("unsaved", cx);
         connections.add("read", cx).await.unwrap();
         connections.break_file();
-        connections.store.update(cx, |store, cx| {
-            assert!(store.remove("forge", cx).is_err());
-            assert!(store.get("forge").is_some(), "as last read");
-        });
+        assert!(connections.remove(cx).await.is_err());
+        connections
+            .store
+            .read_with(cx, |store, _| assert!(store.get("forge").is_some(), "as last read"));
         cx.run_until_parked();
         assert_eq!(connections.restarts.get(), 1);
-        assert!(connections.vault.holds(&name(TokenUse::Read)).is_some());
+        assert!(connections.kept()[0].is_some());
     }
 }

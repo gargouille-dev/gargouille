@@ -17,6 +17,8 @@ pub(super) struct Memory {
     kept: Mutex<HashMap<String, String>>,
     pub(super) locked: Mutex<bool>,
     pub(super) held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Done once, as a secret is next set: what changes meanwhile.
+    pub(super) on_set: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Memory {
@@ -46,6 +48,9 @@ impl TokenStore for Memory {
 impl Vault for Memory {
     fn set(&self, account: String, secret: String) -> BoxFuture<'static, Result<(), String>> {
         self.kept.lock().unwrap().insert(account, secret);
+        if let Some(meanwhile) = self.on_set.lock().unwrap().take() {
+            meanwhile();
+        }
         Box::pin(async { Ok(()) })
     }
 

@@ -20,6 +20,7 @@ use gpui_kit::{
 use super::components::column;
 use super::host;
 use crate::state::ConnectionsStore;
+use crate::tell::{once, told};
 use crate::{Setup, text};
 
 /// How the connection signs in.
@@ -327,29 +328,17 @@ fn submit(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
                 .map(Some)
                 .map_err(|(program, error)| Failed::SignIn(login_cli_failed(program, &host, error))),
         };
-        let saved = match token {
-            Ok(token) => match connections.update(cx, |connections, cx| connections.add(connection, token, cx)) {
-                Ok(added) => added.await.map_err(Failed::Saving),
+        let _ = cx.update(|window, cx| match token {
+            Ok(token) => {
+                let added = connections.update(cx, |connections, cx| connections.add(connection, token, cx));
                 // Gone: Gargouille is closing.
-                Err(_) => Ok(()),
-            },
-            Err(failed) => Err(failed),
-        };
-        let _ = cx.update(|window, cx| {
-            let dialog = weak.update(cx, |form, cx| {
-                form.saving = None;
-                match &saved {
-                    Err(Failed::SignIn(error)) => form.sign_in_error = Some(error.clone()),
-                    Err(Failed::Saving(error)) => form.error = Some(error.clone()),
-                    Ok(()) => {}
-                }
-                cx.notify();
-                form.dialog.clone()
-            });
-            if let (Ok(()), Ok(dialog)) = (saved, dialog) {
-                dialog.close(window, cx);
+                let Ok(added) = added else { return };
+                let say = move |added: Result<(), SharedString>, window: &mut Window, cx: &mut App| {
+                    submitted(&weak, added.map_err(Failed::Saving), window, cx);
+                };
+                once(added, say, window, cx);
             }
-            window.refresh();
+            Err(failed) => submitted(&weak, Err(failed), window, cx),
         });
     });
     form.update(cx, |form, cx| {
@@ -357,6 +346,32 @@ fn submit(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
         cx.notify();
     });
     window.refresh();
+}
+
+/// The connection `form` described was `added`: its dialog closes, or says why not; closed
+/// meanwhile, what went wrong is told all the same.
+fn submitted(form: &WeakEntity<ConnectionForm>, added: Result<(), Failed>, window: &mut Window, cx: &mut App) {
+    let dialog = form.update(cx, |form, cx| {
+        form.saving = None;
+        match &added {
+            Err(Failed::SignIn(error)) => form.sign_in_error = Some(error.clone()),
+            Err(Failed::Saving(error)) => form.error = Some(error.clone()),
+            Ok(()) => {}
+        }
+        cx.notify();
+        form.dialog.clone()
+    });
+    match dialog {
+        Ok(dialog) if added.is_ok() => dialog.close(window, cx),
+        Ok(_) => window.refresh(),
+        Err(_) => {
+            told(
+                added.map_err(|(Failed::SignIn(why) | Failed::Saving(why))| why),
+                window,
+                cx,
+            );
+        }
+    }
 }
 
 /// Tests the connection `form` describes, as it is: reads its token (the login tool's once, kept
@@ -775,27 +790,19 @@ fn submit_token(form: &Entity<TokenForm>, window: &mut Window, cx: &mut App) {
                 .map_err(|(program, error)| login_cli_failed(program, &host, error)),
             None => Ok(token),
         };
-        let saved = match token {
+        let _ = cx.update(|window, cx| match token {
             Ok(token) => {
-                match connections.update(cx, |connections, cx| connections.keep_token(&id, usage, token, cx)) {
-                    Ok(kept) => kept.await,
-                    // Gone: Gargouille is closing.
-                    Err(_) => Ok(()),
-                }
+                let kept = connections.update(cx, |connections, cx| connections.keep_token(&id, usage, token, cx));
+                // Gone: Gargouille is closing.
+                let Ok(kept) = kept else { return };
+                once(
+                    kept,
+                    move |kept, window, cx| submitted_token(&weak, kept, window, cx),
+                    window,
+                    cx,
+                );
             }
-            Err(error) => Err(error),
-        };
-        let _ = cx.update(|window, cx| {
-            let dialog = weak.update(cx, |form, cx| {
-                form.saving = None;
-                form.error = saved.as_ref().err().cloned();
-                cx.notify();
-                form.dialog.clone()
-            });
-            if let (Ok(()), Ok(dialog)) = (saved, dialog) {
-                dialog.close(window, cx);
-            }
-            window.refresh();
+            Err(error) => submitted_token(&weak, Err(error), window, cx),
         });
     });
     form.update(cx, |form, cx| {
@@ -803,6 +810,24 @@ fn submit_token(form: &Entity<TokenForm>, window: &mut Window, cx: &mut App) {
         cx.notify();
     });
     window.refresh();
+}
+
+/// The token `form` said was `kept`: its dialog closes, or says why not; closed meanwhile, what
+/// went wrong is told all the same.
+fn submitted_token(form: &WeakEntity<TokenForm>, kept: Result<(), SharedString>, window: &mut Window, cx: &mut App) {
+    let dialog = form.update(cx, |form, cx| {
+        form.saving = None;
+        form.error = kept.as_ref().err().cloned();
+        cx.notify();
+        form.dialog.clone()
+    });
+    match dialog {
+        Ok(dialog) if kept.is_ok() => dialog.close(window, cx),
+        Ok(_) => window.refresh(),
+        Err(_) => {
+            told(kept, window, cx);
+        }
+    }
 }
 
 /// Opens the dialog replacing the token of connection `id`: pasted, or read from the forge's login

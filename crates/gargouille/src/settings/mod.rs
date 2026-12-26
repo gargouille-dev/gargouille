@@ -33,7 +33,7 @@ pub use self::navigation::{Section, SettingsPage};
 pub(crate) use self::page::feed_about;
 use crate::shared_settings::SharedSettings;
 use crate::state::{AgentsStore, ConnectionsStore, ProvidersStore};
-use crate::tell::{told, told_later};
+use crate::tell::told_later;
 use crate::{Setup, text};
 
 /// What the settings show, shared by their pages, whatever the engine: the stores of what they
@@ -120,7 +120,7 @@ pub fn confirm_remove(connections: &Entity<ConnectionsStore>, id: &str, window: 
         .destructive()
         .on_confirm(move |window, cx| {
             if let Ok(removed) = connections.update(cx, |connections, cx| connections.remove(&id, cx)) {
-                told(removed, window, cx);
+                told_later(removed, window, cx);
             }
         })
     });

@@ -1548,6 +1548,8 @@ settings.error.token:
   en: A token is needed.
 settings.error.keychain:
   en: The token could not be stored
+settings.error.token_left:
+  en: A token is still in the keychain
 settings.error.no_login:
   en: "%{program} has no login for %{host}. Log in with %{program} first, or paste a token."
 settings.error.login_cli:
