@@ -155,6 +155,33 @@ fn a_tint_seen_doesnt_play_again_when_the_comment_comes_back(cx: &mut TestAppCon
     }
 }
 
+/// Left while it plays (another tab, a list scrolled), it plays on: it never starts over.
+#[gpui_kit::test]
+fn a_tint_left_midway_goes_on_from_where_time_has_it(cx: &mut TestAppContext) {
+    for reduce_motion in [false, true] {
+        let (comments, cx) = comments(cx, reduce_motion);
+        let show = |cx: &mut VisualTestContext, shown| change(&comments, cx, |comments| comments.shown = shown);
+        point_at(&comments, cx);
+        wait(cx, HALF);
+        show(cx, false);
+        cx.executor().advance_clock(LONG);
+        show(cx, true);
+        assert!(tint(cx).is_none(), "its time went by while it was not drawn");
+
+        // Back before its end: what is left of it, no more.
+        point_at(&comments, cx);
+        wait(cx, HALF);
+        show(cx, false);
+        show(cx, true);
+        assert!(tint(cx).is_some());
+        assert_eq!(frames(cx), 0, "it still holds");
+        cx.executor().advance_clock(Duration::from_millis(1300));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(tint(cx).is_none(), "gone when it would have been");
+    }
+}
+
 #[gpui_kit::test]
 fn without_motion_the_tint_stays_as_long_then_goes_in_one_step(cx: &mut TestAppContext) {
     let (comments, cx) = comments(cx, true);
