@@ -59,7 +59,34 @@ Read this to work on live item chips and references in text, Markdown images, or
     A review that says nothing but its verdict has no entry in the conversation (its event and the
     Reviews section say it), which the words allow for.
 
-  Links to a file, a commit or a comment on the code open the item alone.
+- **A link to a file, a commit or a comment on the code opens the review there** (#1091): the
+  same `Destination`, asked the same ways; `Shell::open_review` opens the review's tab, or brings
+  it forward, and tells its page what to point at (`ReviewPage::point_at`, the page's own state in
+  `review::pointed`, never stored). Only a change has a review: for anything else, the item opens.
+  - A file, over all the commits: found by comparing each file's `Engine::file_anchor` with the
+    link's, opened as from the files at the left (unfolded though viewed, its header on top).
+  - A commit: the review of that commit alone, once the commits read have exactly one whose id
+    starts as the link's. The files: all the commits. The commits have no page in the app: the
+    review opens as it is, its picker lists them.
+  - A comment, over all the commits: its thread is open whatever the "⋯" menu and the user's folds
+    say, writing neither, until the user folds it or chooses in the menu; the comment is on its
+    `Highlight`, brought into view by the kit (`ReviewDiffState::scroll_to_thread`). A thread
+    whose line is gone, or not among those its patch shows, is on its file
+    (`ReviewFiles::thread_lines`: the page draws it there too).
+  - What the review as shown does not have is looked for by reading it again, whole; only then is
+    it said not to be there, over the changes, with the link to open in the browser
+    (`pointed::not_here`, the item panel's note too). A review that could not be read says that
+    instead, and still leads there once read again.
+  - Found once, it is the user's: nothing moves again by itself, and the review asked for alone, or
+    other commits chosen, points at nothing. The review takes the keys, unless the user went
+    elsewhere while it was read.
+
+- **A link that may be to a comment on the code** (GitLab's `#note_…` on a merge request, as its
+  kind says: `SourceKind::may_be_on_code`, the app knows no kind by name) is looked for in the
+  conversation first, which costs no review read; when it is not there, the panel gives it to the
+  shell (`item::OnTheCode`), which opens the review at it. Only while the panel is on screen, or as
+  it comes back there: no tab opens over what the user went to. When both are read already and
+  only the review has it, the review opens at once. Its words stay "(comment)".
 
 - **A bare reference (`#12`, `!45`) is never guessed** (#1012). It is read in the text's home, a
   repository (`Container`): the item's for an item's texts; for a session, the only repository it

@@ -36,6 +36,7 @@ use crate::state::{Bridge, ItemModel, LiveQuery, briefs_off_shown};
 use crate::ui_state::BriefsOffDismissed;
 use actions::{ActionShown, Place};
 pub use events::EventShown;
+pub use pointed::OnTheCode;
 use sections::{Extras, FactValue, Folds, Part, TimeShown};
 
 /// The user chose an item where it is named, in a list or a conversation, to open in its tab.
@@ -77,6 +78,16 @@ pub fn links(view: &ItemView) -> Vec<(gargouille_model::ItemKey, SharedString)> 
         .flatten()
         .map(|link| (link.key.clone(), sections::relation_word(link.relation)))
         .collect()
+}
+
+/// Whether the conversation of `view` has the comment `id`; `None` until its details are read.
+#[must_use]
+pub fn has_comment(view: &ItemView, id: &str) -> Option<bool> {
+    let sections = view.sections.as_ref()?;
+    Some(sections.iter().any(|section| match section {
+        Section::Discussion(discussion) => discussion.comments.iter().any(|comment| comment.id == id),
+        _ => false,
+    }))
 }
 
 /// Things to ask about `view` before a conversation starts, as the translation keys of their
@@ -970,6 +981,7 @@ impl ItemPanel {
         let key = self.model.read(cx).key().clone();
         self.watch = Some(self.bridge.read(cx).engine().watch_details(key));
         self.refresh_if_old(cx);
+        self.hand_to_review(cx);
         self.ticking = Some(cx.spawn(async move |panel, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;

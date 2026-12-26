@@ -6,10 +6,13 @@
 //! "Finish review" opening the review being written (`FinishReview`), and the review's "⋯" menu
 //! (`ReviewOptions`). A comment on lines picked in the diff, a reply or an edit is written in a
 //! dialog. "Send to agent" picks threads and drafts in a dialog and gives them to the agent of the
-//! item's session ([`SendToAgent`], which the shell sends).
+//! item's session ([`SendToAgent`], which the shell sends). A link to a file, a commit or a comment
+//! on the code opens it there ([`ReviewPage::point_at`]).
 //!
 //! Everything is read through the bridge's [`ReviewModel`]; every write (a draft, a file viewed,
 //! the review, a reply) goes through the engine, and comes back through the bridge.
+
+mod pointed;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -30,12 +33,12 @@ use gargouille_ui::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, Role, SharedString, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, div,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window, div,
 };
 
 use crate::common::words::{full_time, short_time, text};
-use crate::state::{Bridge, ChangesRead, ReviewFiles, ReviewModel};
+use crate::state::{Bridge, ChangesRead, ItemModel, ReviewFiles, ReviewModel};
 
 /// What a text written in a dialog is for, once sent.
 type Send = Rc<dyn Fn(&mut ReviewPage, String, &mut Context<ReviewPage>)>;
@@ -81,6 +84,10 @@ struct Pickable {
 pub struct ReviewPage {
     engine: Arc<Engine>,
     model: Entity<ReviewModel>,
+    /// The item: what its source lets the user say of it.
+    item: Entity<ItemModel>,
+    /// The page's own focus, while the change is not there to take the keys.
+    focus: FocusHandle,
     /// The files at the left.
     tree: Entity<FileTreeState>,
     /// The change, once read: every file with a patch.
@@ -97,10 +104,10 @@ pub struct ReviewPage {
     visibility: ThreadVisibility,
     /// Threads (or drafts) folded or opened by hand, by id.
     toggled: HashMap<SharedString, bool>,
+    /// What links pointed at in it.
+    pointed: pointed::Pointed,
     summary: Entity<TextareaState>,
     verdict: gargouille_ui::Verdict,
-    /// The verdicts its source offers.
-    verdicts: Vec<gargouille_ui::Verdict>,
     /// Whether "Finish review" is open: closed once the review is sent.
     finishing: bool,
     /// The review was sent: its summary is emptied when next drawn (emptying a text wants
@@ -118,6 +125,7 @@ pub struct ReviewPage {
     /// What "Send to agent" picked.
     sending: Sending,
     _model: Subscription,
+    _item: Subscription,
     _tree: Subscription,
     /// Puts the change in the order of the files at the left when they are shown otherwise.
     _tree_mode: Subscription,
@@ -134,16 +142,75 @@ impl std::fmt::Debug for ReviewPage {
 }
 
 impl ReviewPage {
-    /// The review of `key`, offering the verdicts its source offers (`actions`, as the item's).
-    pub fn new(
-        bridge: &Entity<Bridge>,
-        key: ItemKey,
-        actions: &[Action],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    /// The review of `key`.
+    pub fn new(bridge: &Entity<Bridge>, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let engine = Arc::clone(bridge.read(cx).engine());
+        let (model, item) = bridge.update(cx, |bridge, cx| {
+            (bridge.open_review(key.clone(), cx), bridge.open(key, cx))
+        });
+        let observe = cx.observe_in(&model, window, |page, _, window, cx| {
+            page.find_pointed(window, cx);
+            page.follow(cx);
+            // The change is there to take the keys the page kept for it.
+            if page.focus.is_focused(window) {
+                window.focus(&page.focus_handle(cx), cx);
+            }
+            cx.notify();
+        });
+        let observe_item = cx.observe(&item, |_, _, cx| cx.notify());
+        let tree = cx.new(|cx| FileTreeState::new([], cx));
+        let heard = cx.subscribe_in(&tree, window, |page, _, event: &FileTreeEvent, window, cx| {
+            page.heard(event, window, cx);
+        });
+        let tree_mode = cx.observe(&tree, |page, _, cx| page.follow(cx));
+        let summary = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(text("review.summary.placeholder"))
+                .rows(3)
+        });
+        let mut page = Self {
+            engine,
+            model,
+            item,
+            focus: cx.focus_handle(),
+            tree,
+            changes: None,
+            shown: None,
+            ordered: None,
+            folded: HashSet::new(),
+            split: true,
+            visibility: ThreadVisibility::All,
+            toggled: HashMap::new(),
+            pointed: pointed::Pointed::default(),
+            summary,
+            verdict: gargouille_ui::Verdict::Comment,
+            finishing: false,
+            sent: false,
+            submitting: None,
+            writes: HashMap::new(),
+            next_write: 0,
+            said: None,
+            sending: Sending::default(),
+            _model: observe,
+            _item: observe_item,
+            _tree: heard,
+            _tree_mode: tree_mode,
+            observing_changes: None,
+        };
+        page.follow(cx);
+        page
+    }
+
+    /// The pull or merge request.
+    #[must_use]
+    pub fn key(&self, cx: &App) -> ItemKey {
+        self.model.read(cx).key().clone()
+    }
+
+    /// The verdicts its source offers, as the item's actions say; a comment until they are known.
+    fn verdicts(&self, cx: &App) -> Vec<gargouille_ui::Verdict> {
         let mut verdicts: Vec<gargouille_ui::Verdict> = Vec::new();
-        for action in actions {
+        for action in self.item.read(cx).view().iter().flat_map(|view| &view.actions) {
             if let Action::Review { verdict, .. } = action {
                 let verdict = match verdict {
                     gargouille_model::Verdict::Comment => gargouille_ui::Verdict::Comment,
@@ -158,56 +225,7 @@ impl ReviewPage {
         if verdicts.is_empty() {
             verdicts.push(gargouille_ui::Verdict::Comment);
         }
-        let engine = Arc::clone(bridge.read(cx).engine());
-        let model = bridge.update(cx, |bridge, cx| bridge.open_review(key, cx));
-        let observe = cx.observe(&model, |page, _, cx| {
-            page.follow(cx);
-            cx.notify();
-        });
-        let tree = cx.new(|cx| FileTreeState::new([], cx));
-        let heard = cx.subscribe_in(&tree, window, |page, _, event: &FileTreeEvent, window, cx| {
-            page.heard(event, window, cx);
-        });
-        let tree_mode = cx.observe(&tree, |page, _, cx| page.follow(cx));
-        let summary = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder(text("review.summary.placeholder"))
-                .rows(3)
-        });
-        let mut page = Self {
-            engine,
-            model,
-            tree,
-            changes: None,
-            shown: None,
-            ordered: None,
-            folded: HashSet::new(),
-            split: true,
-            visibility: ThreadVisibility::All,
-            toggled: HashMap::new(),
-            summary,
-            verdict: gargouille_ui::Verdict::Comment,
-            verdicts,
-            finishing: false,
-            sent: false,
-            submitting: None,
-            writes: HashMap::new(),
-            next_write: 0,
-            said: None,
-            sending: Sending::default(),
-            _model: observe,
-            _tree: heard,
-            _tree_mode: tree_mode,
-            observing_changes: None,
-        };
-        page.follow(cx);
-        page
-    }
-
-    /// The pull or merge request.
-    #[must_use]
-    pub fn key(&self, cx: &App) -> ItemKey {
-        self.model.read(cx).key().clone()
+        verdicts
     }
 
     /// The state of the files at the left: their order, the one selected.
@@ -273,10 +291,14 @@ impl ReviewPage {
         if viewed != self.folded
             && let Some(changes) = &self.changes
         {
-            let folded = &self.folded;
+            let (folded, unfolded) = (&self.folded, self.pointed.unfolded.as_ref());
             changes.update(cx, |changes, cx| {
                 for path in viewed.symmetric_difference(folded) {
-                    changes.set_folded(path, viewed.contains(path), cx);
+                    let fold = viewed.contains(path);
+                    // Known to be viewed only after it was opened: it stays open.
+                    if !(fold && unfolded == Some(path)) {
+                        changes.set_folded(path, fold, cx);
+                    }
                 }
             });
             self.folded = viewed;
@@ -288,15 +310,24 @@ impl ReviewPage {
     fn heard(&mut self, event: &FileTreeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             FileTreeEvent::Open(path) => {
-                if let Some(changes) = &self.changes {
-                    changes.update(cx, |changes, cx| {
-                        changes.set_folded(path, false, cx);
-                        changes.scroll_to_file(path, window, cx);
-                    });
-                }
+                self.open_file(path, window, cx);
             }
             FileTreeEvent::Viewed { path, viewed } => self.set_viewed(path, *viewed, cx),
         }
+    }
+
+    /// Opens the file at `path` in the change: unfolded if viewed, still marked so, its header
+    /// brought to the top, the change given the focus. Whether the change has it.
+    fn open_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(changes) = &self.changes else { return false };
+        let opened = changes.update(cx, |changes, cx| {
+            changes.set_folded(path, false, cx);
+            changes.scroll_to_file(path, window, cx)
+        });
+        if opened {
+            self.pointed.unfolded = Some(path.to_owned());
+        }
+        opened
     }
 
     /// Runs `write` (an engine call) as the page's one write; a failure is said.
@@ -495,6 +526,8 @@ impl ReviewPage {
         let Some(index) = files.changes.files.iter().position(|file| file.path == path) else {
             return;
         };
+        // The user's choice: it is no longer held open.
+        self.pointed.unfolded.take_if(|unfolded| unfolded == path);
         let version = viewed.then(|| files.versions.get(index).cloned().unwrap_or_default());
         let set = self.engine.set_file_viewed(self.key(cx), path.to_owned(), version);
         self.write(set, |_, (), _| {}, cx);
@@ -641,13 +674,22 @@ impl ReviewPage {
         cx.emit(SendToAgent { item, comments, files });
     }
 
-    /// Whether the thread `id` (resolved or not) is folded: as folded by hand, else as the "⋯"
-    /// menu says.
+    /// Whether the thread `id` (resolved or not) is folded: open when a link opened it, else as
+    /// folded by hand, else as the "⋯" menu says.
     fn folds(&self, id: &SharedString, resolved: bool) -> bool {
-        self.toggled
-            .get(id)
-            .copied()
-            .unwrap_or_else(|| self.visibility.folds(resolved))
+        !self.pointed.opened.contains(id)
+            && self
+                .toggled
+                .get(id)
+                .copied()
+                .unwrap_or_else(|| self.visibility.folds(resolved))
+    }
+
+    /// The user folded the thread `id` by hand, or opened it: a link no longer holds it open.
+    fn toggle(&mut self, id: SharedString, folded: bool, cx: &mut Context<Self>) {
+        self.pointed.opened.remove(&id);
+        self.toggled.insert(id, folded);
+        cx.notify();
     }
 
     /// What the head shows at its end: the commits covered, one column or side by side, Finish
@@ -706,7 +748,7 @@ impl ReviewPage {
         );
         trailing.push(
             FinishReview::new("review-finish", &this.summary, finish_labels())
-                .verdicts(this.verdicts.iter().copied())
+                .verdicts(this.verdicts(cx))
                 .pending(pending)
                 .verdict(this.verdict)
                 .submitting(this.submitting.is_some())
@@ -737,8 +779,9 @@ impl ReviewPage {
                 .on_threads(move |visibility, _, cx| {
                     let _ = threads.update(cx, |page, cx| {
                         page.visibility = *visibility;
-                        // The menu's choice wins over what was folded by hand.
+                        // The menu's choice wins over what was folded by hand, or opened by a link.
                         page.toggled.clear();
+                        page.pointed.opened.clear();
                         cx.notify();
                     });
                 })
@@ -762,11 +805,11 @@ impl ReviewPage {
         let now = Timestamp::now();
         // Once for every thread: each builder clones it.
         let labels = review_thread_labels();
-        for thread in &files.changes.threads {
+        for (thread, line) in files.changes.threads.iter().zip(&files.thread_lines) {
             let built = self.thread(thread, now, &labels, cx);
-            diff = match thread.line {
+            diff = match *line {
                 Some(line) => diff.thread(ReviewLine::new(thread.path.clone(), thread.side, line), built),
-                // Its line is gone: on the whole file.
+                // Its line is gone, or not shown: on the whole file.
                 None => diff.file_thread(thread.path.clone(), built),
             };
         }
@@ -786,7 +829,7 @@ impl ReviewPage {
         labels: &ReviewThreadLabels,
         cx: &mut Context<Self>,
     ) -> impl Fn(&mut Window, &mut App) -> gargouille_ui::ReviewThread + 'static {
-        let id: SharedString = format!("review-thread-{}", thread.id).into();
+        let id = thread_element(&thread.id);
         let labels = labels.clone();
         let collapsed = self.folds(&id, thread.resolved);
         let thread = thread.clone();
@@ -796,6 +839,7 @@ impl ReviewPage {
             .iter()
             .map(|comment| model.avatar(comment.avatar.as_deref()))
             .collect();
+        let pointed = self.comment_pointed_at();
         let page = cx.entity().downgrade();
         move |_, _| {
             let at = lines_said(thread.side, thread.start_line, thread.line);
@@ -821,6 +865,10 @@ impl ReviewPage {
                     Some(avatar) => shown.avatar(avatar),
                     None => shown,
                 };
+                let shown = match &pointed {
+                    Some((id, highlight, said)) if *id == comment.id => shown.highlighted(highlight, said.clone()),
+                    _ => shown,
+                };
                 view = view.comment(if comment.author_is_bot {
                     shown.role(text("comment.bot"))
                 } else {
@@ -832,10 +880,7 @@ impl ReviewPage {
             }
             let (toggle, reply, thread_id, toggled) = (page.clone(), page.clone(), thread.id.clone(), id.clone());
             view.on_toggle(move |folded, _, cx| {
-                let _ = toggle.update(cx, |page, cx| {
-                    page.toggled.insert(toggled.clone(), *folded);
-                    cx.notify();
-                });
+                let _ = toggle.update(cx, |page, cx| page.toggle(toggled.clone(), *folded, cx));
             })
             .on_reply(move |window, cx| {
                 let _ = reply.update(cx, |_, cx| Self::reply(thread_id.clone(), window, cx));
@@ -870,10 +915,7 @@ impl ReviewPage {
                 .excerpt(draft.body.clone())
                 .collapsed(collapsed)
                 .on_toggle(move |folded, _, cx| {
-                    let _ = toggle.update(cx, |page, cx| {
-                        page.toggled.insert(toggled.clone(), *folded);
-                        cx.notify();
-                    });
+                    let _ = toggle.update(cx, |page, cx| page.toggle(toggled.clone(), *folded, cx));
                 })
                 .on_edit(move |window, cx| {
                     let _ = edit.update(cx, |_, cx| Self::edit(&shown, window, cx));
@@ -884,6 +926,11 @@ impl ReviewPage {
                 })
         }
     }
+}
+
+/// The id of the element drawing the thread `id`, its source's.
+fn thread_element(id: &str) -> SharedString {
+    format!("review-thread-{id}").into()
 }
 
 /// How "Send to agent" names a comment: where it is (its path: two files may share a name), who
@@ -1033,9 +1080,7 @@ fn commit_picker(page: &Entity<ReviewPage>, commits: &[ChangeCommit], range: &Ch
     .size(ControlSize::Sm)
     .on_change(move |selection, _, cx| {
         let range = range_of(selection, &shas);
-        let _ = page.update(cx, |page, cx| {
-            page.model.update(cx, |model, cx| model.set_range(range, cx));
-        });
+        let _ = page.update(cx, |page, cx| page.choose_range(range, cx));
     })
 }
 
@@ -1249,9 +1294,13 @@ impl Render for ReviewPage {
                     )
                     .into_any_element()
             }
-            (ChangesRead::Read(files), _) if files.changes.files.is_empty() => {
-                Empty::new("review-none", IconName::FileDiff, text("review.none")).into_any_element()
-            }
+            (ChangesRead::Read(files), _) if files.changes.files.is_empty() => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .children(self.render_missing(cx))
+                .child(Empty::new("review-none", IconName::FileDiff, text("review.none")))
+                .into_any_element(),
             (ChangesRead::Read(files), Some(state)) => self.read(&files, &state, cx),
             _ => Label::secondary(text("review.reading"))
                 .id("review-reading")
@@ -1262,12 +1311,29 @@ impl Render for ReviewPage {
             .test_support()
             .role(Role::Region)
             .aria_label(text("review.label"))
+            .track_focus(&self.focus)
             .size_full()
             .child(body)
     }
 }
 
+impl Focusable for ReviewPage {
+    /// What takes the keys: the change once it is shown, the page until then.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match (self.model.read(cx).changes(), &self.changes) {
+            (ChangesRead::Read(files), Some(changes)) if !files.changes.files.is_empty() => changes.focus_handle(cx),
+            _ => self.focus.clone(),
+        }
+    }
+}
+
 impl ReviewPage {
+    /// What says that a link points at something the review does not have, over the changes.
+    fn render_missing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let missing = self.missing(cx)?;
+        Some(div().px(Space::Md).pt(Space::Md).child(missing).into_any_element())
+    }
+
     /// The review read: its files at the left, what is said, the change.
     fn read(&self, files: &ReviewFiles, state: &Entity<ReviewDiffState>, cx: &mut Context<Self>) -> AnyElement {
         let alert = |id: &'static str, variant, said: String| {
@@ -1296,6 +1362,7 @@ impl ReviewPage {
             .said
             .clone()
             .map(|said| alert("review-said", AlertVariant::Destructive, said.to_string()));
+        let missing = self.render_missing(cx);
         let diff = self.changes(state, files, cx);
         div()
             .size_full()
@@ -1318,6 +1385,7 @@ impl ReviewPage {
                     .h_full()
                     .flex()
                     .flex_col()
+                    .children(missing)
                     .children(said)
                     .children(left_out)
                     .child(div().flex_1().min_h_0().child(diff)),

@@ -136,6 +136,20 @@ fn a_link_is_read_by_its_source_with_what_it_points_at() {
 }
 
 #[test]
+fn an_items_source_alone_says_what_its_links_name() {
+    let dir = TempDir::new();
+    let engine = start_idle(&dir, &Arc::new(Script::default()));
+    let unknown = ItemKey::change("another", "example.com", "acme/widget", 9);
+
+    assert_eq!(engine.file_anchor(&key(9), "a.rs").as_deref(), Some("anchor of a.rs"));
+    assert_eq!(engine.file_anchor(&unknown, "a.rs"), None);
+    let link = engine.link("https://example.com/acme/widget/pull/9#comment-5").unwrap();
+    assert!(engine.may_be_on_code(&link));
+    let link = engine.link("https://example.com/acme/widget/pull/8#comment-5").unwrap();
+    assert!(!engine.may_be_on_code(&link));
+}
+
+#[test]
 fn a_pasted_link_opens_its_item_stored_or_not() {
     let dir = TempDir::new();
     let script = Arc::new(Script::default());

@@ -2680,6 +2680,12 @@ review.reading:
   en: Reading the changes…
 review.none:
   en: No file changed
+review.pointed.file_missing:
+  en: "The file you followed a link to isn't among those shown here. It may no longer be in the change, or be left out of the review."
+review.pointed.commit_missing:
+  en: "The commit you followed a link to isn't among those of this change. It may be older, or replaced by a later push."
+review.pointed.comment_missing:
+  en: "The comment you followed a link to isn't among those shown here. It may be deleted, or on a file left out of the review."
 review.files:
   en: Files
 review.left_out:

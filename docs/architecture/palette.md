@@ -7,7 +7,7 @@ Read this to work on the palette's search (the store's full-text index) or a sea
     a `PaletteItem { item, found }`:
     - a link pasted, as a source kind reads it (`SourceKind::parse_link`), gives its item alone
       when it is stored (`PaletteMatch::Link`), and itself either way (`PaletteResults::link`, with
-      what it points at: the item opens there); when it is not stored, nothing is read: `read_item`
+      what it points at: the item opens there, or its review when that is on the code); when it is not stored, nothing is read: `read_item`
       reads it when the user opens it (as `fetch_item` does, but asked whatever failed or was
       missed lately, and joining a read of the same key in flight rather than refused by it: the
       user asked);

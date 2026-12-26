@@ -23,7 +23,7 @@ mod window_chrome;
 use std::sync::Arc;
 
 use gargouille_model::agent::{FirstMessage, FirstReview, SessionAbout, SessionKey, StartOptions};
-use gargouille_model::{ItemKey, ItemLink, ItemState, ItemType, SourceIdentity, Timestamp};
+use gargouille_model::{ItemKey, ItemLink, ItemRef, ItemState, ItemType, LinkTarget, SourceIdentity, Timestamp};
 use std::rc::Rc;
 
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
@@ -47,7 +47,7 @@ use self::waiting::Waiting;
 pub use self::window_chrome::WindowChrome;
 use crate::common::actions::{ShowAgents, ShowInbox, ShowViews, ToggleSidePanel};
 use crate::inbox::{AddConnection, InboxView};
-use crate::item::{ItemPanel, OpenItem, Placement};
+use crate::item::{ItemPanel, OnTheCode, OpenItem, Placement};
 use crate::item_list::StartWith;
 use crate::item_menu::ActiveConversation;
 use crate::open_tabs::{OpenTabs, Opened};
@@ -732,8 +732,8 @@ impl Shell {
         }
     }
 
-    /// Opens `to` in a tab (or brings its tab forward) and gives the focus of its composer,
-    /// where its conversation starts or its conversation's, for the opener to hand it the keys
+    /// Opens `to` in a tab (or brings its tab forward) and gives the focus of its composer, where
+    /// its conversation starts or its conversation's, or its review's, for the opener to hand it the keys
     /// (the palette, as it closes: [`SearchListState::dismiss_to`](gargouille_ui::SearchListState::dismiss_to)).
     pub(crate) fn open_item_for_keys(
         &mut self,
@@ -749,9 +749,9 @@ impl Shell {
                 None => tab.start.composer.clone(),
             },
             OpenTab::Session(tab) => tab.conversation.panel.read(cx).composer().clone(),
-            OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Waiting(_) => {
-                return None;
-            }
+            // Its link points at the code.
+            OpenTab::Review(tab) => return Some(tab.page.focus_handle(cx)),
+            OpenTab::Draft(_) | OpenTab::View(_) | OpenTab::Waiting(_) => return None,
         };
         Some(composer.read(cx).input().read(cx).focus_handle(cx))
     }
@@ -906,7 +906,7 @@ impl Shell {
             cx.entity().downgrade(),
             cx.entity().downgrade(),
         );
-        cx.new(|cx| {
+        let panel = cx.new(|cx| {
             ItemPanel::new(bridge, model, source, window, cx)
                 .placed(placement)
                 .on_brief_settings(move |window, cx| {
@@ -920,33 +920,73 @@ impl Shell {
                 .on_review(move |key, window, cx| {
                     let _ = review.update(cx, |shell, cx| shell.open_review(key.clone(), window, cx));
                 })
+        });
+        cx.subscribe_in(&panel, window, |shell, _, OnTheCode(link), window, cx| {
+            shell.open_review(link.clone(), window, cx);
         })
+        .detach();
+        panel
     }
 
-    /// Opens the review of `key` (a pull or merge request) in a tab, or brings its tab forward.
-    pub fn open_review(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the review of `to` (a pull or merge request) in a tab, or brings its tab forward, at
+    /// what its link points at there.
+    pub fn open_review(&mut self, to: impl Into<Destination>, window: &mut Window, cx: &mut Context<Self>) {
+        let Destination { item, link } = to.into();
         if let Some(index) = self
             .tabs
-            .find(|tab| matches!(tab, OpenTab::Review(tab) if tab.key == key))
+            .find(|tab| matches!(tab, OpenTab::Review(tab) if tab.key == item))
         {
             self.activate(index, window, cx);
-            return;
+        } else {
+            self.load_review(item.clone(), window, cx);
         }
-        self.load_review(key, window, cx);
+        // The page keeps what is pointed at in it, and forgets it when it alone is asked for.
+        if let Some(page) = self.review(&item).cloned() {
+            page.update(cx, |page, cx| page.point_at(link.as_ref(), window, cx));
+        }
+    }
+
+    /// Opens the review of `to` when its link points at the code of a change; whether it does.
+    fn open_on_the_code(&mut self, to: &Destination, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let on_the_code = self.is_on_the_code(to, cx);
+        if on_the_code {
+            self.opened_lately(&to.item, cx);
+            self.open_review(to.clone(), window, cx);
+        }
+        on_the_code
+    }
+
+    /// Whether what the link of `to` points at is its review's to show: the files, a commit, a
+    /// comment on the code. One that may be on the code or not is the conversation's to find first
+    /// (its panel gives it to the review otherwise, [`OnTheCode`]), but when both are read already
+    /// and only the review has it. What is no change has no review.
+    fn is_on_the_code(&self, to: &Destination, cx: &App) -> bool {
+        let Some(target) = to.link.as_ref().and_then(|link| link.target.as_ref()) else {
+            return false;
+        };
+        if !matches!(to.item.item(), ItemRef::Change(_)) {
+            return false;
+        }
+        match target {
+            LinkTarget::CodeComment(_)
+            | LinkTarget::Files
+            | LinkTarget::File(_)
+            | LinkTarget::Commit(_)
+            | LinkTarget::Commits => true,
+            LinkTarget::Comment(id) => {
+                let model = self.bridge.read(cx).item_model(&to.item);
+                let said = model.and_then(|model| crate::item::has_comment(model.read(cx).view()?, id));
+                said == Some(false) && self.review(&to.item).is_some_and(|page| page.read(cx).has_comment(id))
+            }
+            LinkTarget::Review(_) => false,
+        }
     }
 
     /// Makes the review of `key`, in its tab.
     fn load_review(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
         let bridge = self.bridge.clone();
         let shown = key.clone();
-        // The verdicts its source offers, as the item's actions say.
-        let actions = self
-            .bridge
-            .read(cx)
-            .item_model(&key)
-            .and_then(|model| model.read(cx).view().map(|view| view.actions.clone()))
-            .unwrap_or_default();
-        let page = cx.new(|cx| ReviewPage::new(&bridge, shown, &actions, window, cx));
+        let page = cx.new(|cx| ReviewPage::new(&bridge, shown, window, cx));
         let observe = cx.observe(&page, |_, _, cx| cx.notify());
         let sends = cx.subscribe_in(&page, window, |shell, _, review: &SendToAgent, window, cx| {
             shell.send_to_agent(review.clone(), window, cx);
@@ -999,9 +1039,12 @@ impl Shell {
     /// with it among others, linked to it) leads to that session, the latest, where it shows,
     /// the item chosen in its margin (#947); otherwise its tab ([`Shell::open_item_tab`]). Its
     /// tab showing a conversation already, that tab. Wherever that is, its panel shows what its
-    /// link points at.
+    /// link points at; what is on the code, its review does.
     pub fn open_item(&mut self, to: impl Into<Destination>, window: &mut Window, cx: &mut Context<Self>) {
         let to = to.into();
+        if self.open_on_the_code(&to, window, cx) {
+            return;
+        }
         let talking = self.item_tab(&to.item).is_some_and(|tab| tab.conversation.is_some());
         let covering = if talking { None } else { self.covering(&to.item, cx) };
         let Some(session) = covering else {
@@ -1024,9 +1067,12 @@ impl Shell {
     /// Opens `to` in its own tab, or brings its tab forward when it is open: what asks for its
     /// tab (its menu's "Open", its row's tab in a margin). Its conversation shows in the
     /// reading column: the latest session about it, or where one starts. It is kept as opened
-    /// lately.
+    /// lately. A link to the code opens its review instead.
     pub fn open_item_tab(&mut self, to: impl Into<Destination>, window: &mut Window, cx: &mut Context<Self>) {
         let to = to.into();
+        if self.open_on_the_code(&to, window, cx) {
+            return;
+        }
         self.opened_lately(&to.item, cx);
         if let Some(index) = self.tabs.find(|tab| tab.item() == Some(&to.item)) {
             self.activate(index, window, cx);
@@ -1718,9 +1764,12 @@ impl Shell {
 
     /// Shows `to` where it was clicked (a chip in a conversation, a reference): in the active
     /// tab's margin when its list holds it, as drawn ([`listed_in`]), chosen there; otherwise in
-    /// its own tab. Its menu's "Open" always opens its tab.
+    /// its own tab. Its menu's "Open" always opens its tab. A link to the code opens its review.
     pub fn show_item(&mut self, to: impl Into<Destination>, window: &mut Window, cx: &mut Context<Self>) {
         let to = to.into();
+        if self.open_on_the_code(&to, window, cx) {
+            return;
+        }
         if self.margin_lists(&to.item, cx) {
             self.choose(to, window, cx);
         } else {

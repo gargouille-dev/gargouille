@@ -4,7 +4,7 @@
 
 use std::sync::LazyLock;
 
-use gargouille_model::{ItemKey, ItemLink, LinkTarget, is_commit_id};
+use gargouille_model::{ItemKey, ItemLink, ItemRef, LinkTarget, is_commit_id};
 use gargouille_source::{LinkTail, hex, number_id};
 use regex::Regex;
 use sha1::{Digest as _, Sha1};
@@ -49,10 +49,15 @@ pub(crate) fn file_anchor(path: &str) -> String {
 }
 
 /// The note `tail` points at. Notes on the code are numbered with the others and linked to the
-/// same way, so a link never tells which it is: a comment, whatever its page.
+/// same way, so a link never tells which it is: a comment, whatever its page ([`may_be_on_code`]).
 fn note(tail: &LinkTail) -> Option<LinkTarget> {
     let id = tail.fragment().strip_prefix("note_")?;
     number_id(id).map(LinkTarget::Comment)
+}
+
+/// Whether `link` is to a note of a merge request: one on the code or not. An issue has no code.
+pub(crate) fn may_be_on_code(link: &ItemLink) -> bool {
+    matches!(link.target, Some(LinkTarget::Comment(_))) && matches!(link.key.item(), ItemRef::Change(_))
 }
 
 /// The page of a merge request `tail` is, or the file it points at there.
@@ -108,6 +113,18 @@ mod tests {
         }
         assert_eq!(target(&format!("{ISSUE}#note_2331")), note);
         assert_eq!(target(&format!("{ISSUE}/?a=1#note_2331")), note);
+    }
+
+    #[test]
+    fn only_a_merge_requests_notes_may_be_on_the_code() {
+        let may = |url: &str| may_be_on_code(&parse(url).unwrap());
+        for tail in ["#note_2331", "/diffs#note_2331"] {
+            assert!(may(&format!("{REQUEST}{tail}")), "{tail}");
+        }
+        assert!(!may(&format!("{ISSUE}#note_2331")), "an issue has no code");
+        for tail in ["", "/diffs", "/commits", "/diffs?commit_id=809ed39"] {
+            assert!(!may(&format!("{REQUEST}{tail}")), "{tail}: no comment");
+        }
     }
 
     #[test]

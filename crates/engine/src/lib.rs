@@ -914,6 +914,27 @@ impl Engine {
         gargouille_source::parse_link(&self.shared.kinds, url)
     }
 
+    /// Whether `link`, to a comment, may be to one on the code, as its source says
+    /// ([`SourceKind::may_be_on_code`]).
+    #[must_use]
+    pub fn may_be_on_code(&self, link: &ItemLink) -> bool {
+        self.source_kind(&link.key)
+            .is_some_and(|kind| kind.may_be_on_code(link))
+    }
+
+    /// The anchor the links to `item`, a change, give its file at `path`
+    /// ([`SourceKind::file_anchor`]): what [`LinkTarget::File`](gargouille_model::LinkTarget::File)
+    /// holds. `None` when its source's links name no file.
+    #[must_use]
+    pub fn file_anchor(&self, item: &ItemKey, path: &str) -> Option<String> {
+        self.source_kind(item)?.file_anchor(path)
+    }
+
+    /// The kind `item` is of.
+    fn source_kind(&self, item: &ItemKey) -> Option<&Arc<dyn SourceKind>> {
+        self.shared.kinds.iter().find(|kind| kind.id() == item.kind())
+    }
+
     /// How `key` is written where it is shown and in a text an agent reads (`acme/widget#12`,
     /// `group/app!34`, `KEY-7`): as its source writes it ([`gargouille_source::reference`]), so
     /// [`find_references`](Self::find_references) reads it back.

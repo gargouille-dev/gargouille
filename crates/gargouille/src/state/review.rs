@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gargouille_engine::Engine;
-use gargouille_model::{ChangeCommit, ChangeRange, Changes, ItemKey, ReviewDraft};
+use gargouille_model::{ChangeCommit, ChangeRange, ChangedFile, Changes, ItemKey, ReviewDraft, line_in_patch};
 use gpui_kit::{AppContext as _, Context, SharedString, Task};
 
 /// A change's changes, with what each file shows.
@@ -20,6 +20,9 @@ pub struct ReviewFiles {
     /// What identifies each file's change: viewed in this version, it stays viewed until it
     /// changes.
     pub versions: Vec<String>,
+    /// The line each thread is drawn under: its own, when its file's patch shows it; `None` for
+    /// one drawn on its file (its line gone, or not among those shown).
+    pub thread_lines: Vec<Option<u32>>,
 }
 
 impl ReviewFiles {
@@ -50,10 +53,23 @@ impl ReviewFiles {
                 format!("{:016x}", fnv1a(&parts))
             })
             .collect();
+        let by_path: HashMap<&str, &ChangedFile> =
+            changes.files.iter().map(|file| (file.path.as_str(), file)).collect();
+        let thread_lines = changes
+            .threads
+            .iter()
+            .map(|thread| {
+                let patch = by_path.get(thread.path.as_str())?.patch.as_deref()?;
+                thread
+                    .line
+                    .filter(|&line| line_in_patch(patch, thread.side, line).is_some())
+            })
+            .collect();
         Self {
             changes,
             patches,
             versions,
+            thread_lines,
         }
     }
 }
@@ -189,6 +205,25 @@ impl ReviewModel {
         }
     }
 
+    /// Covers `range`, as [`set_range`](Self::set_range) does; over the same range, reads its
+    /// changes again when they could not be read.
+    pub fn cover(&mut self, range: ChangeRange, cx: &mut Context<Self>) {
+        if self.range == range && matches!(self.changes, ChangesRead::Failed(_)) {
+            self.read_changes(cx);
+        } else {
+            self.set_range(range, cx);
+        }
+    }
+
+    /// Reads the changes over all the commits again, or lets the read doing so end.
+    pub fn read_all(&mut self, cx: &mut Context<Self>) {
+        if self.range != ChangeRange::All {
+            self.set_range(ChangeRange::All, cx);
+        } else if !matches!(self.changes, ChangesRead::Reading) {
+            self.read_changes(cx);
+        }
+    }
+
     /// Reads the changes again, over the same range.
     pub fn read_changes(&mut self, cx: &mut Context<Self>) {
         self.changes = ChangesRead::Reading;
@@ -299,7 +334,7 @@ impl ReviewModel {
 
 #[cfg(test)]
 mod tests {
-    use gargouille_model::{ChangedFile, FileStatus};
+    use gargouille_model::{FileStatus, ReviewThread, Side};
 
     use super::*;
 
@@ -312,6 +347,36 @@ mod tests {
             removed: 0,
             patch: patch.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn a_thread_is_under_its_line_only_when_the_patch_shows_it() {
+        let thread = |path: &str, side, line| ReviewThread {
+            id: "t".into(),
+            path: path.into(),
+            side,
+            line,
+            start_line: None,
+            outdated: false,
+            resolved: false,
+            comments: Vec::new(),
+        };
+        let mut binary = file(None);
+        binary.path = "logo.png".into();
+        let read = ReviewFiles::new(Changes {
+            files: vec![file(Some("@@ -10 +10,2 @@\n a\n+b\n")), binary],
+            threads: vec![
+                thread("src/lib.rs", Side::New, Some(11)),
+                thread("src/lib.rs", Side::Old, Some(10)),
+                thread("src/lib.rs", Side::Old, Some(11)),
+                thread("src/lib.rs", Side::New, Some(400)),
+                thread("src/lib.rs", Side::New, None),
+                thread("logo.png", Side::New, Some(1)),
+                thread("left/out.rs", Side::New, Some(1)),
+            ],
+            ..Changes::default()
+        });
+        assert_eq!(read.thread_lines, [Some(11), Some(10), None, None, None, None, None]);
     }
 
     #[test]

@@ -212,6 +212,10 @@ impl SourceKind for GitLab {
         links::parse(text)
     }
 
+    fn may_be_on_code(&self, link: &ItemLink) -> bool {
+        links::may_be_on_code(link)
+    }
+
     fn file_anchor(&self, path: &str) -> Option<String> {
         Some(links::file_anchor(path))
     }

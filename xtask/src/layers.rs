@@ -54,7 +54,7 @@ const LAYERS: &[Layer] = &[
     // What the pages are made of.
     Layer {
         name: "parts",
-        modules: &["item", "item_list", "item_menu", "images", "tell"],
+        modules: &["item", "item_list", "item_menu", "images", "tell", "pointed"],
         apart: false,
     },
     // The bridge to the engine and the models the pages draw.
