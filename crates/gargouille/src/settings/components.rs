@@ -30,6 +30,12 @@ pub(super) fn problem_line(id: ElementId, line: SharedString, cx: &App) -> Label
         .text_color(cx.colors().danger)
 }
 
+/// The host of a connection's address: `https://github.com/` → `github.com`.
+pub(super) fn host(url: &str) -> String {
+    let rest = url.trim().strip_prefix("https://").unwrap_or(url.trim());
+    rest.trim_end_matches('/').to_owned()
+}
+
 /// An API form's name: "OpenAI API".
 pub(super) fn form_name(form: ApiForm) -> SharedString {
     text(match form {
@@ -150,4 +156,15 @@ pub(super) fn file_refused<S: crate::toml_file::VersionedFile>(
         Refused::Invalid(why) => rust_i18n::t!("settings.file_refused.invalid", path = path, why = why),
     };
     Some(warning(id, said.into_owned().into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host;
+
+    #[test]
+    fn a_host_is_the_address_without_its_scheme() {
+        assert_eq!(host("https://github.com"), "github.com");
+        assert_eq!(host("https://gitlab.example.com/"), "gitlab.example.com");
+    }
 }
