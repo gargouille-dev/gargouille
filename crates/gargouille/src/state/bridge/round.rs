@@ -11,11 +11,11 @@ use gargouille_engine::{
     Change, Changed, Engine, InboxList, InboxQuery, RecvError, Round, RoundQuery, SessionWindow, TryRecvError, ViewId,
     ViewInfo, ViewRow,
 };
+use gargouille_model::Revision;
 use gargouille_model::agent::SessionKey;
-use gargouille_model::{Revision, Timestamp};
 use gpui_kit::{App, Context, SharedString, Task, WeakEntity};
 
-use super::super::{LiveQuery, Row};
+use super::super::LiveQuery;
 use super::Bridge;
 use super::changes::{
     OpenSession, SessionRead, fetched_reads, items_outside, open_item_reads, session_reads, subagent_reads,
@@ -273,23 +273,9 @@ impl Bridge {
         cx: &mut Context<Self>,
     ) {
         let mut references = false;
-        if let Some(list) = rows
-            && self.inbox.update(cx, |inbox, _| inbox.read_at.take(at))
-        {
-            self.inbox
-                .update(cx, |inbox, cx| inbox.set_agent_sorted(list.briefs_on, cx));
-            let now = Timestamp::now();
-            let rows: Vec<Row> = list
-                .rows
-                .iter()
-                .map(|row| Row::from_inbox(&self.engine, row, now))
-                .collect();
-            // The items in text change in the frame their rows do.
-            let agent = self.inbox.read(cx).agent_sorted();
-            references |= self.live.set_rows(&rows, agent, cx);
-            self.inbox.update(cx, |inbox, cx| {
-                inbox.set_sorting(list.sorting, cx);
-                inbox.set(rows, cx);
+        if let Some(list) = rows {
+            references |= self.inbox.update(cx, |inbox, cx| {
+                inbox.apply_inbox(&self.engine, at, &list, &self.live, cx)
             });
         }
         // Items read by their key, after the rows: an item the inbox holds shows its row.
