@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_engine::Engine;
-use gargouille_model::ItemKey;
+use gargouille_model::{ItemKey, ItemLink};
 use gargouille_ui::Menu;
 use gargouille_ui::live::{Directory, ItemDirectory, ItemSnapshot, References};
 use gpui_kit::{AnyWindowHandle, App, Entity, WeakEntity, Window};
@@ -57,7 +57,7 @@ impl ItemDirectory for AppDirectory {
 
     /// A click on the item where it is named: shown in the active tab's margin when it lists it,
     /// otherwise in its tab ([`Shell::show_item`]).
-    fn open(&self, key: &ItemKey, window: &mut Window, cx: &mut App) {
+    fn open(&self, key: &ItemKey, _link: Option<&ItemLink>, window: &mut Window, cx: &mut App) {
         let _ = self
             .shell
             .update(cx, |shell, cx| shell.show_item(key.clone(), window, cx));
@@ -65,7 +65,7 @@ impl ItemDirectory for AppDirectory {
 
     /// Its menu wherever it is named: "Open" (its tab) always, the inbox's moves when the inbox
     /// holds it (one only linked, or a view's, is in none), as a margin's row has it.
-    fn menu(&self, key: &ItemKey, window: &mut Window, cx: &mut App) -> Menu {
+    fn menu(&self, key: &ItemKey, _link: Option<&ItemLink>, window: &mut Window, cx: &mut App) -> Menu {
         let (shell, open) = (self.shell.clone(), key.clone());
         ItemMenu::new(&self.engine, key.clone(), move |window, cx| {
             open_in(&shell, &open, window, cx);

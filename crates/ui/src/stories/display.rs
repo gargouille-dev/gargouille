@@ -49,6 +49,18 @@ pub(super) fn stories() -> Vec<Story> {
             render: markdown,
         },
         Story {
+            component: "Markdown",
+            name: "markdown-links",
+            size: size(rems(48.), rems(25.)),
+            render: markdown_links,
+        },
+        Story {
+            component: "Markdown",
+            name: "markdown-links-margin",
+            size: size(rems(30.), rems(29.)),
+            render: markdown_links_margin,
+        },
+        Story {
             component: "Icon",
             name: "icons",
             size: size(rems(30.), rems(12.)),
@@ -511,6 +523,42 @@ fn markdown(_: &mut Window, cx: &mut App) -> AnyElement {
     super::live::install(cx);
     Markdown::new("markdown", DESCRIPTION)
         .home(super::live::key("acme/widget#42"))
+        .into_any_element()
+}
+
+/// Links to items, and to places in them, wherever a text has them.
+const LINKED: &str = "\
+### After https://github.com/acme/widget/pull/40#pullrequestreview-3920174455
+
+The cache is agreed in https://github.com/acme/widget/pull/42#issuecomment-8011390040, not in \
+<https://github.com/acme/widget/pull/42#issuecomment-8011402217>. **Before \
+https://gitlab.com/acme/infra/-/merge_requests/88#note_2741093356**, read #7 again.
+
+- The reader: https://github.com/acme/widget/pull/42/changes#diff-ee9a522875130ee9
+- Its tests: https://github.com/acme/widget/pull/42/changes/809ed391ac23c075a585.
+- A link with words keeps them: [the thread](https://github.com/acme/widget/pull/42#discussion_r4855242152)
+
+| Asked by | Where |
+|---|---|
+| Ada | https://github.com/acme/widget/pull/42#discussion_r4855242152 |
+| Grace | https://issues.example.com/browse/KEY-1288?focusedCommentId=16543210 |
+
+> Nobody knows https://example.com/acme/other/pull/3#issuecomment-1 here.
+";
+
+fn markdown_links(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    Markdown::new("markdown-links", LINKED)
+        .home(super::live::key("acme/widget#42"))
+        .into_any_element()
+}
+
+/// The same in a page's margin.
+fn markdown_links_margin(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .w(Width::Margin)
+        .child(Markdown::new("markdown-links-margin", LINKED).home(super::live::key("acme/widget#42")))
         .into_any_element()
 }
 

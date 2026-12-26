@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gargouille_model::{Container, ItemKey, ItemRef as Which, ItemState, ItemType, SourceIdentity};
+use gargouille_model::{
+    Container, ItemKey, ItemLink, ItemRef as Which, ItemState, ItemType, LinkTarget, SourceIdentity,
+};
 use gpui_kit::{App, AppContext as _, Entity, Window};
 
-use crate::live::{Directory, ItemDirectory, ItemSnapshot, ReferenceResolver, References};
+use crate::live::{Directory, ItemDirectory, ItemSnapshot, ReferenceResolver, References, ShownLink};
 use crate::samples;
 use crate::{Menu, MenuItem};
 
@@ -24,7 +26,7 @@ struct Sample {
     source: SourceIdentity,
 }
 
-const SAMPLES: [Sample; 6] = [
+static SAMPLES: [Sample; 6] = [
     Sample {
         key: || ItemKey::change("github", "github.com", "acme/widget", 42),
         item_type: ItemType::PullRequest,
@@ -118,7 +120,7 @@ impl ItemDirectory for SampleDirectory {
         Some(entity)
     }
 
-    fn open(&self, _key: &ItemKey, _window: &mut Window, _cx: &mut App) {}
+    fn open(&self, _key: &ItemKey, _link: Option<&ItemLink>, _window: &mut Window, _cx: &mut App) {}
 
     fn suggest(&self, query: &str, _cx: &mut App) -> Vec<ItemKey> {
         let query = query.to_lowercase();
@@ -131,7 +133,7 @@ impl ItemDirectory for SampleDirectory {
             .collect()
     }
 
-    fn menu(&self, _key: &ItemKey, _window: &mut Window, _cx: &mut App) -> Menu {
+    fn menu(&self, _key: &ItemKey, _link: Option<&ItemLink>, _window: &mut Window, _cx: &mut App) -> Menu {
         Menu::new()
             .item(MenuItem::new("Open"))
             .item(MenuItem::new("Open in browser"))
@@ -150,7 +152,15 @@ impl ReferenceResolver for SampleResolver {
         let mut found: Vec<(Range<usize>, ItemKey)> = Vec::new();
         for sample in &SAMPLES {
             let key = (sample.key)();
-            let mut written = vec![sample.url.to_owned(), sample.reference.to_owned()];
+            let mut written = vec![sample.reference.to_owned()];
+            // A link to it, whatever it points at there.
+            written.extend(text.match_indices(sample.url).map(|(start, _)| {
+                let rest = &text[start..];
+                let end = rest
+                    .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>'))
+                    .unwrap_or(rest.len());
+                rest[..end].trim_end_matches(['.', ',', ')']).to_owned()
+            }));
             if home.is_some_and(|home| *home == Container::from(&key)) {
                 match key.item() {
                     Which::Change(number) if key.kind() == "gitlab" => written.push(format!("!{number}")),
@@ -177,6 +187,53 @@ impl ReferenceResolver for SampleResolver {
         found.sort_by_key(|(range, _)| range.start);
         found
     }
+
+    fn link(&self, url: &str) -> Option<ShownLink> {
+        SAMPLES.iter().find_map(|sample| {
+            let tail = url.strip_prefix(sample.url)?;
+            // `…/pull/420` is another item's.
+            if tail.starts_with(char::is_alphanumeric) {
+                return None;
+            }
+            let target = target(tail);
+            Some(ShownLink {
+                words: target.as_ref().map(|target| words(target).into()),
+                link: ItemLink {
+                    key: (sample.key)(),
+                    target,
+                    url: url.to_owned(),
+                },
+            })
+        })
+    }
+}
+
+/// What `tail`, after an item's address, points at in it, as the sources read theirs.
+fn target(tail: &str) -> Option<LinkTarget> {
+    let id = |prefix: &str| tail.strip_prefix(prefix).map(str::to_owned);
+    id("#issuecomment-")
+        .or_else(|| id("#note_"))
+        .or_else(|| id("?focusedCommentId="))
+        .map(LinkTarget::Comment)
+        .or_else(|| id("#discussion_r").map(LinkTarget::CodeComment))
+        .or_else(|| id("#pullrequestreview-").map(LinkTarget::Review))
+        .or_else(|| id("/changes#diff-").map(LinkTarget::File))
+        .or_else(|| id("/changes/").map(LinkTarget::Commit))
+        .or_else(|| (tail == "/changes").then_some(LinkTarget::Files))
+        .or_else(|| (tail == "/commits").then_some(LinkTarget::Commits))
+}
+
+/// `target` in English, as the app words it.
+fn words(target: &LinkTarget) -> String {
+    match target {
+        LinkTarget::Comment(_) => "(comment)".to_owned(),
+        LinkTarget::CodeComment(_) => "(code comment)".to_owned(),
+        LinkTarget::Review(_) => "(review)".to_owned(),
+        LinkTarget::Files => "(files)".to_owned(),
+        LinkTarget::File(_) => "(file)".to_owned(),
+        LinkTarget::Commit(id) => format!("(commit {})", id.get(..7).unwrap_or(id)),
+        LinkTarget::Commits => "(commits)".to_owned(),
+    }
 }
 
 /// Sets the sample directory and resolver, once.
@@ -187,11 +244,19 @@ pub(super) fn install(cx: &mut App) {
     }
 }
 
+/// The address of a sample item, by its reference.
+pub(super) fn url(reference: &str) -> &'static str {
+    sample(reference).url
+}
+
 /// The key of a sample item, by its reference.
 pub(super) fn key(reference: &str) -> ItemKey {
-    let sample = SAMPLES
+    (sample(reference).key)()
+}
+
+fn sample(reference: &str) -> &'static Sample {
+    SAMPLES
         .iter()
         .find(|sample| sample.reference == reference)
-        .expect("a sample reference");
-    (sample.key)()
+        .expect("a sample reference")
 }

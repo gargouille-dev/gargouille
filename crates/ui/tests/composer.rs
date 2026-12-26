@@ -1852,3 +1852,140 @@ fn undo_takes_out_a_paste_whose_references_became_items(cx: &mut TestAppContext)
     assert_eq!(field(&session, cx).0, "close #7 and #8 as replaced");
     assert_eq!(mentioned(&session, cx), ["#7", "#8"]);
 }
+
+/// Change 7 of acme/widget on the web.
+const CHANGE_7: &str = "https://github.com/acme/widget/pull/7";
+
+/// Finds the links to change 7, and reads the comment they point at.
+struct ReadsLinks;
+
+impl gargouille_ui::live::ReferenceResolver for ReadsLinks {
+    fn find(
+        &self,
+        text: &str,
+        _: Option<&gargouille_model::Container>,
+    ) -> Vec<(std::ops::Range<usize>, gargouille_model::ItemKey)> {
+        text.match_indices(CHANGE_7)
+            .map(|(start, _)| {
+                let end = text[start..].find(' ').map_or(text.len(), |end| start + end);
+                (start..end, "github:github.com/acme/widget!7".parse().expect("a key"))
+            })
+            .collect()
+    }
+
+    fn link(&self, url: &str) -> Option<gargouille_ui::live::ShownLink> {
+        let id = url.strip_prefix(CHANGE_7)?.strip_prefix("#issuecomment-")?;
+        Some(gargouille_ui::live::ShownLink {
+            link: gargouille_model::ItemLink {
+                key: "github:github.com/acme/widget!7".parse().expect("a key"),
+                target: Some(gargouille_model::LinkTarget::Comment(id.to_owned())),
+                url: url.to_owned(),
+            },
+            words: Some(format!("(comment {id})").into()),
+        })
+    }
+}
+
+/// Knows change 7.
+struct KnowsChange7(Entity<gargouille_ui::live::ItemSnapshot>);
+
+impl gargouille_ui::live::ItemDirectory for KnowsChange7 {
+    fn item(
+        &self,
+        _: &gargouille_model::ItemKey,
+        _: &mut gpui_kit::App,
+    ) -> Option<Entity<gargouille_ui::live::ItemSnapshot>> {
+        Some(self.0.clone())
+    }
+
+    fn open(
+        &self,
+        _: &gargouille_model::ItemKey,
+        _: Option<&gargouille_model::ItemLink>,
+        _: &mut Window,
+        _: &mut gpui_kit::App,
+    ) {
+    }
+
+    fn menu(
+        &self,
+        _: &gargouille_model::ItemKey,
+        _: Option<&gargouille_model::ItemLink>,
+        _: &mut Window,
+        _: &mut gpui_kit::App,
+    ) -> gargouille_ui::Menu {
+        gargouille_ui::Menu::new()
+    }
+}
+
+/// The names of the items drawn in the field.
+fn drawn_mentions(cx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(gpui_kit::Role::Label)
+            .into_iter()
+            .filter_map(|node| node.label().map(str::to_owned))
+            .filter(|name| name.starts_with("acme/widget#7"))
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_pasted_link_says_what_it_points_at_and_is_sent_as_it_was_pasted(cx: &mut TestAppContext) {
+    let (session, cx) = open(cx);
+    cx.update(|_, cx| {
+        let item = cx.new(|_| gargouille_ui::live::ItemSnapshot {
+            key: "github:github.com/acme/widget!7".parse().expect("a key"),
+            item_type: gargouille_model::ItemType::PullRequest,
+            state: gargouille_model::ItemState::Open,
+            title: "Add a cache".into(),
+            reference: "acme/widget#7".into(),
+            state_label: "Open".into(),
+            source: gargouille_ui::samples::GITHUB,
+        });
+        cx.set_global(gargouille_ui::live::Directory(Rc::new(KnowsChange7(item))));
+        cx.set_global(gargouille_ui::live::References(Rc::new(ReadsLinks)));
+    });
+    let text = format!("{CHANGE_7}#issuecomment-1 as {CHANGE_7}#issuecomment-2 says, for {CHANGE_7} too");
+    let names = [
+        "acme/widget#7 (comment 1), Open, Add a cache",
+        "acme/widget#7 (comment 2), Open, Add a cache",
+        "acme/widget#7, Open, Add a cache",
+    ];
+    paste_text(&text, cx);
+    assert_eq!(drawn_mentions(cx), names, "each says its own comment");
+
+    cx.dispatch_action(gpui_kit::component::input::Undo);
+    cx.run_until_parked();
+    assert_eq!(field(&session, cx), (String::new(), Vec::new()), "undone");
+    cx.dispatch_action(gpui_kit::component::input::Redo);
+    cx.run_until_parked();
+    assert_eq!(drawn_mentions(cx), names, "redone");
+
+    // Refused, then written again: the same message.
+    session.update(cx, |session, _| session.accepts = false);
+    key(cx, "enter");
+    let prompt = cx.read(|cx| {
+        let Some(ComposerEvent::Send(prompt)) = session.read(cx).events.last() else {
+            panic!("a message");
+        };
+        prompt.clone()
+    });
+    assert_eq!(prompt.text, text, "sent as pasted");
+    let change: gargouille_model::ItemKey = "github:github.com/acme/widget!7".parse().expect("a key");
+    assert_eq!(prompt.items, vec![change; 3], "its mentions are the item");
+    cx.update(|window, cx| {
+        let composer = session.read(cx).composer.clone();
+        composer.update(cx, |composer, cx| {
+            composer
+                .input()
+                .clone()
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            composer.restore(&prompt, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(drawn_mentions(cx), names, "given back");
+    assert_eq!(field(&session, cx).0, text);
+}
