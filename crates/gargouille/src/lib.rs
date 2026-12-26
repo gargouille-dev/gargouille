@@ -64,7 +64,7 @@ use crate::settings::{SettingsDialog, SettingsPage, Stores};
 use crate::shared_notifications::SharedNotifications;
 use crate::shared_settings::SharedSettings;
 use crate::shell::{Place, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome};
-use crate::state::{AgentsStore, Bridge, ConnectionsStore, EngineFilesChanged, ProvidersStore};
+use crate::state::{AgentsStore, Bridge, ConnectionsStore, EngineFilesChanged, EngineRunner, ProvidersStore};
 use crate::ui_state::{BriefsOffDismissed, UiState, UiStateFile};
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -183,15 +183,19 @@ fn main_window_options(appearance: &app_settings::Appearance) -> WindowOptions {
 }
 
 /// Opens a main window on what runs: [`Background::show_window`] opens it once.
+///
+/// `should_close` says whether it may close as the user closes it.
 fn open_workspace_window(
     setup: Arc<Setup>,
+    runner: Entity<EngineRunner>,
+    should_close: fn(&mut Window, &mut App) -> bool,
     cx: &mut App,
 ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
     // Every window looks as `settings.toml` says from its first frame, and is no smaller than its
     // text size needs.
     let shared = SharedSettings::install(setup.settings.clone(), cx);
     let options = main_window_options(&shared.read(cx).settings().appearance);
-    gpui_kit::open_window(options, cx, |window, cx| {
+    gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
             let ui_state = UiStateFile::load(setup.ui_state.clone());
             // The default without a stored width, whatever another window left.
@@ -259,18 +263,16 @@ fn open_workspace_window(
                 window: window.window_handle(),
                 focus,
                 // Closing it may keep Gargouille running, or ask first.
-                chrome: cx.new(|cx| WindowChrome::new(Background::should_close, window, cx)),
+                chrome: cx.new(|cx| WindowChrome::new(should_close, window, cx)),
                 count: Vec::new(),
                 counted: None,
                 ui_state,
                 open,
-                overlaps: Background::global(cx)
-                    .map_or(0, |background| background.read(cx).started_over_a_running_engine()),
-                _engine: Background::global(cx).map(|background| {
-                    cx.observe_in(&background, window, |workspace, background, window, cx| {
-                        workspace.engine_changed(&background, window, cx);
-                    })
+                overlaps: runner.read(cx).started_over_a_running_engine(),
+                _engine: cx.observe_in(&runner, window, |workspace, _, window, cx| {
+                    workspace.engine_changed(window, cx);
                 }),
+                runner,
                 pending: None,
                 saving: None,
                 _engine_files: engine_files,
@@ -305,6 +307,8 @@ fn side_panel_width(rems: f32) -> Rems {
 /// The content of the main window.
 pub struct Workspace {
     setup: Arc<Setup>,
+    /// The engine, which goes on when the window closes.
+    runner: Entity<EngineRunner>,
     content: Content,
     engine: Option<Arc<Engine>>,
     /// The connections, kept as the agents are.
@@ -315,7 +319,7 @@ pub struct Workspace {
     providers: Entity<ProvidersStore>,
     /// The settings' dialog, whatever the frame under it.
     settings_dialog: Entity<SettingsDialog>,
-    /// The main window, which `restart` starts again in.
+    /// The main window.
     window: AnyWindowHandle,
     /// Its title bar, and what closing it asks first.
     chrome: Entity<WindowChrome>,
@@ -332,8 +336,8 @@ pub struct Workspace {
     /// How many engines had started over a running one when its frame last started: one more
     /// since is told.
     overlaps: usize,
-    /// The engine restarted: the frame starts again once it runs.
-    _engine: Option<Subscription>,
+    /// Following the engine: the frame is of the one that runs.
+    _engine: Subscription,
     /// What `ui.toml` is to say once the resizing stops, or the side panel was collapsed or
     /// shown; saved when the workspace goes, if it has not been yet.
     pending: Option<UiState>,
@@ -368,15 +372,13 @@ enum Content {
 }
 
 impl Workspace {
-    /// Starts the engine on the setup's files and shows the frame, or why it could not start.
+    /// Shows the frame of the engine that runs, or why it could not start.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop(cx);
-        let running = Background::global(cx).map_or_else(
-            || Err(text("engine.failed")),
-            |background| background.read(cx).running(),
-        );
-        let overlaps =
-            Background::global(cx).map_or(0, |background| background.read(cx).started_over_a_running_engine());
+        let (running, overlaps) = {
+            let runner = self.runner.read(cx);
+            (runner.running(), runner.started_over_a_running_engine())
+        };
         if overlaps > self.overlaps {
             push_notification(
                 window,
@@ -456,24 +458,27 @@ impl Workspace {
             .update(cx, |connections, cx| connections.set_engine(bridge.cloned(), cx));
     }
 
-    /// Starts the engine again on what the files say now, after the settings changed them: once
-    /// the current update is over. The frame lets go of the engine at once and starts again once
-    /// the next engine runs ([`Background::restart_engine`], which waits for the old one to be
-    /// dropped first).
+    /// Starts the engine again on what the files say now, after the settings changed them
+    /// ([`EngineRunner::restart`]). The frame follows it, as it does however the engine restarts.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
-        let (handle, workspace) = (self.window, cx.entity().downgrade());
-        // Out of this update: letting go of the frame updates the workspace again.
-        cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, _, cx| workspace.update(cx, Workspace::stop));
-            if let Some(background) = Background::global(cx) {
-                background.update(cx, Background::restart_engine);
-            }
-        });
+        self.runner.update(cx, EngineRunner::restart);
     }
 
-    /// The engine restarted, or is restarting: a stopped frame starts again once it runs.
-    fn engine_changed(&mut self, background: &Entity<Background>, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.content, Content::Starting) && !background.read(cx).restarting() {
+    /// The engine was let go of, or the next one started or could not: the frame lets go of the
+    /// one it shows, which a restart waits for, and starts again once there is something to show.
+    fn engine_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let runner = self.runner.read(cx);
+        let shown = match (&self.engine, runner.engine()) {
+            (Some(shown), Some(running)) => Arc::ptr_eq(shown, running),
+            _ => false,
+        };
+        if shown {
+            return;
+        }
+        // Let go of for good, Gargouille quits: nothing failed, so nothing is said.
+        if runner.restarting() || runner.closed() {
+            self.stop(cx);
+        } else {
             self.start(window, cx);
         }
     }
