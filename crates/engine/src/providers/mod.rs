@@ -3,7 +3,8 @@
 //! keychain are changed together under one lock.
 //!
 //! They stand on their own: they know neither the agents nor the briefs. The engine gives them
-//! what says who uses a provider ([`UsedBy`]), and follows what they tell when `[models]` changed.
+//! what says who uses a provider ([`UsedBy`]), and what to do once `[models]` changed
+//! ([`ModelsChanged`]).
 
 mod sign_in;
 
@@ -11,12 +12,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use futures::future::BoxFuture;
 use gargouille_llm::{
     ApiForm, ApiKey, ModelChoice, Models, NewProvider, ProviderConfig, ProviderTest, ProvidersConfig, ProvidersFile,
     Role, account, authorization, probe,
 };
 use gargouille_source::http::Transport;
-use tokio::sync::{mpsc, oneshot};
 
 pub use self::sign_in::SignInStarted;
 use crate::{Connect, Error, Handle, Result, TokenStore};
@@ -53,8 +54,9 @@ impl From<gargouille_llm::Error> for Error {
 /// removed under them.
 pub(crate) type UsedBy = Box<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 
-/// `[models]` changed: dropped once what follows it is told, which the change waits for.
-pub(crate) type ModelsChanged = oneshot::Sender<()>;
+/// What to do once `[models]` changed: the change answers once it is done. Called with nothing of the
+/// providers held, so it may ask them anything.
+pub(crate) type ModelsChanged = Box<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// The LLM providers of an engine ([`crate::Engine::providers`]), for its frontends; cheap to clone.
 /// It does not hold the engine: once that one stopped, every call fails with [`Error::Stopped`].
@@ -165,8 +167,7 @@ pub(crate) struct Registry {
     llm: Arc<dyn Connect>,
     /// Who would lose a provider removed.
     used_by: UsedBy,
-    /// Told each time `[models]` changed.
-    models_changed: mpsc::UnboundedSender<ModelsChanged>,
+    models_changed: ModelsChanged,
     /// Held while the file and the keychain change together.
     changing: tokio::sync::Mutex<()>,
     /// Each provider's revision ([`Registry::revision`]).
@@ -187,16 +188,15 @@ fn known(config: &ProvidersConfig, id: &str) -> Result<()> {
 }
 
 impl Registry {
-    /// The providers of the file at `path`, their keys in `tokens`, reached through `llm`; and what
-    /// tells each time `[models]` changed.
+    /// The providers of the file at `path`, their keys in `tokens`, reached through `llm`.
     pub(crate) fn new(
         path: PathBuf,
         tokens: Arc<dyn TokenStore>,
         llm: Arc<dyn Connect>,
         used_by: UsedBy,
-    ) -> (Self, mpsc::UnboundedReceiver<ModelsChanged>) {
-        let (models_changed, changes) = mpsc::unbounded_channel();
-        let registry = Self {
+        models_changed: ModelsChanged,
+    ) -> Self {
+        Self {
             path,
             tokens,
             llm,
@@ -204,8 +204,7 @@ impl Registry {
             models_changed,
             changing: tokio::sync::Mutex::new(()),
             revisions: Mutex::default(),
-        };
-        (registry, changes)
+        }
     }
 
     /// Runs a call on `providers.toml` on the blocking pool.
@@ -426,7 +425,7 @@ impl Registry {
         if !agents.is_empty() {
             return Err(Error::ProviderInUse { provider: id, agents });
         }
-        let _changing = self.changing.lock().await;
+        let changing = self.changing.lock().await;
         let removed = id.clone();
         let (changed, models_named) = self
             .changed_saying(move |file, before| {
@@ -436,16 +435,18 @@ impl Registry {
             .await?;
         self.bump(&id);
         self.save(changed).await?;
-        if models_named {
-            // Its models went with it: the briefs follow.
-            self.tell_models_changed().await;
-        }
         // Nothing is left in the keychain for a provider that is gone.
-        self.tokens.remove(&account(&id)).await
+        let forgotten = self.tokens.remove(&account(&id)).await;
+        drop(changing);
+        if models_named {
+            // Its models went with it, whatever became of its key.
+            (self.models_changed)().await;
+        }
+        forgotten
     }
 
     async fn set_model(&self, role: Option<Role>, choice: Option<ModelChoice>) -> Result<()> {
-        let _changing = self.changing.lock().await;
+        let changing = self.changing.lock().await;
         let changed = self
             .changed(move |file, before| {
                 if let Some(choice) = &choice {
@@ -455,7 +456,8 @@ impl Registry {
             })
             .await?;
         self.save(changed).await?;
-        self.tell_models_changed().await;
+        drop(changing);
+        (self.models_changed)().await;
         Ok(())
     }
 
@@ -505,13 +507,5 @@ impl Registry {
     #[cfg(test)]
     pub(crate) async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.changing.lock().await
-    }
-
-    /// `[models]` changed: once this resolves, whoever follows it was told (nobody does once the
-    /// engine stopped).
-    async fn tell_models_changed(&self) {
-        let (told, followed) = oneshot::channel();
-        let _ = self.models_changed.send(told);
-        let _ = followed.await;
     }
 }

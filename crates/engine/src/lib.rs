@@ -61,7 +61,7 @@ mod writes;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use gargouille_platform::Programs;
@@ -769,20 +769,27 @@ impl Engine {
         let mut sources = options.sources;
         let default_views = sources.add_default_views(&options.kinds);
         let agents = Arc::new(RwLock::new(Arc::new(options.agents)));
-        let (providers, models_changed) = providers::Registry::new(
-            options.providers,
-            Arc::clone(&options.tokens),
-            options.llm,
-            agents::through_provider(Arc::clone(&agents)),
-        );
-        let shared = Arc::new(Shared {
+        let shared = Arc::new_cyclic(|shared: &Weak<Shared>| Shared {
             store,
             sources,
             default_views,
-            agents,
+            agents: Arc::clone(&agents),
             programs: options.programs,
             secret_revisions: std::sync::Mutex::default(),
-            providers: Arc::new(providers),
+            providers: Arc::new(providers::Registry::new(
+                options.providers,
+                Arc::clone(&options.tokens),
+                options.llm,
+                agents::through_provider(agents),
+                // Not held by what it holds.
+                Box::new({
+                    let shared = Weak::clone(shared);
+                    move || match shared.upgrade() {
+                        Some(shared) => Box::pin(briefs::models_changed(shared)),
+                        None => Box::pin(async {}),
+                    }
+                }),
+            )),
             tokens: Arc::clone(&options.tokens),
             connectors: RwLock::new(HashMap::new()),
             logins: details::Logins::default(),
@@ -822,7 +829,6 @@ impl Engine {
         runtime.spawn(agents::delete_left_starting(Arc::clone(&shared)));
         runtime.spawn(sync::start(Arc::clone(&shared), options.kinds, options.tokens));
         runtime.spawn(avatars::run_lists(Arc::clone(&shared)));
-        runtime.spawn(briefs::follow_models(Arc::clone(&shared), models_changed));
         // The images of a connection removed go with it.
         let tidied = Arc::clone(&shared);
         runtime.spawn(async move {

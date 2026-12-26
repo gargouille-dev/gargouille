@@ -38,7 +38,6 @@ use gargouille_llm::Role;
 use gargouille_model::{Care, ItemKey, ItemState, Timestamp};
 use gargouille_store::{BriefRow, NewBrief, WrittenRow};
 
-use crate::providers::ModelsChanged;
 use crate::{Result, Shared, agents, details, inbox, models, sync};
 
 /// How many brief calls a round has running at once.
@@ -218,20 +217,14 @@ pub(crate) async fn in_background(shared: std::sync::Arc<Shared>) {
     }
 }
 
-/// Follows `[models]` of `providers.toml`: each time it `changed`, the briefs are written again
-/// with the model now chosen (or by the rules alone), and the frontends told
-/// ([`crate::Changed::Models`]; nothing is recorded: it is a file).
-pub(crate) async fn follow_models(
-    shared: Arc<Shared>,
-    mut changed: tokio::sync::mpsc::UnboundedReceiver<ModelsChanged>,
-) {
-    while let Some(told) = changed.recv().await {
-        // A round of its own, whether the feeds are read in the background or not.
-        let briefing = Arc::clone(&shared);
-        tokio::spawn(async move { round(&briefing).await });
-        shared.publish_unrecorded(crate::Changed::Models, String::new()).await;
-        drop(told);
-    }
+/// `[models]` of `providers.toml` changed: the briefs are written again with the model now chosen (or
+/// by the rules alone), and the frontends told ([`crate::Changed::Models`]; nothing is recorded: it
+/// is a file).
+pub(crate) async fn models_changed(shared: Arc<Shared>) {
+    // A round of its own, whether the feeds are read in the background or not.
+    let briefing = Arc::clone(&shared);
+    tokio::spawn(async move { round(&briefing).await });
+    shared.publish_unrecorded(crate::Changed::Models, String::new()).await;
 }
 
 /// Briefs the open items that need the user whose brief is due, then says which failed.

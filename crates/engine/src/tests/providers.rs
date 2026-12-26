@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures::executor::block_on;
@@ -150,22 +150,27 @@ fn alone_with(path: &Path, provider: &Arc<Provider>, keys: &Arc<Keys>, agents: &
         .enable_all()
         .build()
         .unwrap();
-    let (registry, mut changes) = Registry::new(
-        path.to_owned(),
-        Arc::clone(keys) as Arc<dyn TokenStore>,
-        Arc::new(Reach(Arc::clone(provider))),
-        Box::new(|_| agents.iter().map(ToString::to_string).collect()),
-    );
     let models_changed = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&models_changed);
-    runtime.spawn(async move {
-        while let Some(told) = changes.recv().await {
-            counted.fetch_add(1, Ordering::SeqCst);
-            drop(told);
-        }
+    let registry = Arc::new_cyclic(|registry: &Weak<Registry>| {
+        let registry = Weak::clone(registry);
+        Registry::new(
+            path.to_owned(),
+            Arc::clone(keys) as Arc<dyn TokenStore>,
+            Arc::new(Reach(Arc::clone(provider))),
+            Box::new(|_| agents.iter().map(ToString::to_string).collect()),
+            Box::new(move || {
+                let (counted, registry) = (Arc::clone(&counted), registry.upgrade().unwrap());
+                Box::pin(async move {
+                    // It may ask the providers anything: it would wait for ever if they were held.
+                    registry.configured("company").await.unwrap();
+                    counted.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
+        )
     });
     Alone {
-        providers: Providers::new(Arc::new(registry), runtime.handle().clone()),
+        providers: Providers::new(registry, runtime.handle().clone()),
         models_changed,
         _runtime: runtime,
     }
