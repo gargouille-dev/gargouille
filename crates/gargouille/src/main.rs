@@ -48,7 +48,7 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Some(Command::Update { yes, info }) = cli.command {
-        return match gargouille::update::run(yes, info) {
+        return match gargouille::app::update::run(yes, info) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("error: {error:#}");
@@ -59,8 +59,8 @@ fn main() -> ExitCode {
     // To stderr and to a size-capped file in the state folder, at the level `RUST_LOG` says.
     let logs = gargouille_platform::Paths::detect(&gargouille_platform::AppIdentity::GARGOUILLE)
         .ok()
-        .map(|paths| gargouille::diagnostics::logs_dir(&paths));
-    if let Some(file) = gargouille::diagnostics::init(logs.as_deref()) {
+        .map(|paths| gargouille::app::diagnostics::logs_dir(&paths));
+    if let Some(file) = gargouille::app::diagnostics::init(logs.as_deref()) {
         tracing::info!("logging to {}", file.display());
     }
 

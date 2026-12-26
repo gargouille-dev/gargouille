@@ -15,6 +15,7 @@
 
 mod commands;
 mod palette;
+mod status;
 mod stopped;
 mod tabs;
 mod waiting;
@@ -41,30 +42,30 @@ use gpui_kit::{
 };
 
 use self::palette::Palette;
+use self::status::StatusBarView;
 pub use self::stopped::Stopped;
 use self::tabs::{CenterFocus, TabId, Tabs};
 use self::waiting::Waiting;
 pub(crate) use self::window_chrome::MayClose;
 pub use self::window_chrome::WindowChrome;
 use crate::common::actions::{ShowAgents, ShowInbox, ShowViews, ToggleSidePanel};
-use crate::inbox::{AddConnection, InboxView};
-use crate::item::{ItemPanel, OnTheCode, OpenItem, Placement};
-use crate::item_list::StartWith;
-use crate::item_menu::ActiveConversation;
-use crate::open_tabs::{OpenTabs, Opened};
-use crate::review::{ReviewPage, SendToAgent};
-use crate::sessions::{
+use crate::config::open_tabs::{OpenTabs, Opened};
+use crate::config::shared_settings::SharedSettings;
+use crate::config::ui_state::BriefsOffDismissed;
+use crate::pages::inbox::{AddConnection, InboxView};
+use crate::pages::review::{ReviewPage, SendToAgent};
+use crate::pages::sessions::{
     DraftEvent, DraftPanel, ItemAbout, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails, SessionFolders,
     SessionPanel, SessionStart, SessionsView, StartEvent, StartSession, StartedSession, conversation_start, item_about,
     listed_in, start_problem,
 };
-use crate::settings::{OpenPage, Section, SettingsDialog, SettingsPage, add_connection};
-use crate::shared_settings::SharedSettings;
+use crate::pages::settings::{OpenPage, Section, SettingsDialog, SettingsPage, add_connection};
+use crate::pages::views::{FormDone, FormOpening, ItemHandler, OpenView, ViewPage, ViewsPanel, open_view_form};
+use crate::parts::item::{ItemPanel, OnTheCode, OpenItem, Placement};
+use crate::parts::item_list::StartWith;
+use crate::parts::item_menu::ActiveConversation;
+use crate::parts::tell::told;
 use crate::state::{Bridge, ConnectionsStore, ItemModel, SessionModel, briefs_off_shown, session_title};
-use crate::status::StatusBarView;
-use crate::tell::told;
-use crate::ui_state::BriefsOffDismissed;
-use crate::views::{FormDone, FormOpening, ItemHandler, OpenView, ViewPage, ViewsPanel, open_view_form};
 use crate::{Setup, text};
 
 #[cfg(doc)]
@@ -646,7 +647,7 @@ impl Shell {
     /// A new view filled in as view `info` is, under another name: a view of the user's as it
     /// is; a built-in one's query; a board's feed, as a board.
     fn duplicate_view(&mut self, info: &ViewInfo, window: &mut Window, cx: &mut Context<Self>) {
-        let name = rust_i18n::t!("views.copy_name", name = crate::views::name(info)).into_owned();
+        let name = rust_i18n::t!("views.copy_name", name = crate::pages::views::name(info)).into_owned();
         let places = self.views.read(cx).places(cx);
         let place = places
             .first()
@@ -979,7 +980,7 @@ impl Shell {
             LinkTarget::Comment(id) => {
                 let model = self.bridge.read(cx).item_model(&to.item);
                 model
-                    .and_then(|model| crate::item::is_on_code(model.read(cx).view()?, id))
+                    .and_then(|model| crate::parts::item::is_on_code(model.read(cx).view()?, id))
                     .unwrap_or_else(|| self.review(&to.item).is_some_and(|page| page.read(cx).has_comment(id)))
             }
             LinkTarget::Review(_) => false,
@@ -1342,7 +1343,7 @@ impl Shell {
     /// The items the agent reads about the item of `tab`: the item, the items it links; those
     /// the user left out are not.
     fn reads(tab: &ItemTab, cx: &App) -> Vec<ItemKey> {
-        let linked = tab.model.read(cx).view().map_or_default(crate::item::links);
+        let linked = tab.model.read(cx).view().map_or_default(crate::parts::item::links);
         reads_of(&tab.key, linked, &tab.start.left_out)
     }
 
@@ -1357,7 +1358,7 @@ impl Shell {
             return Self::reads(tab, cx);
         }
         let model = self.bridge.read(cx).item_model(key);
-        let linked = model.map_or_default(|model| model.read(cx).view().map_or_default(crate::item::links));
+        let linked = model.map_or_default(|model| model.read(cx).view().map_or_default(crate::parts::item::links));
         reads_of(key, linked, &[])
     }
 
@@ -1788,10 +1789,14 @@ impl Shell {
             relation: None,
         }];
         if let Some(view) = model.read(cx).view() {
-            first.extend(crate::item::links(view).into_iter().map(|(key, relation)| Listed {
-                key,
-                relation: Some(relation),
-            }));
+            first.extend(
+                crate::parts::item::links(view)
+                    .into_iter()
+                    .map(|(key, relation)| Listed {
+                        key,
+                        relation: Some(relation),
+                    }),
+            );
         }
         first
     }
@@ -2244,7 +2249,7 @@ impl Shell {
             .views()
             .read(cx)
             .get(id)
-            .map_or_else(SharedString::default, crate::views::name)
+            .map_or_else(SharedString::default, crate::pages::views::name)
     }
 
     /// The icon of view `id`, as listed.
@@ -2254,7 +2259,7 @@ impl Shell {
             .views()
             .read(cx)
             .get(id)
-            .map_or(IconName::ListFilter, crate::views::icon)
+            .map_or(IconName::ListFilter, crate::pages::views::icon)
     }
 
     /// A view's head: what it reads and how it shows it, where an item's tab says where the item
@@ -2274,7 +2279,7 @@ impl Shell {
                 let label = kind
                     .and_then(|kind| kind.feed_kinds().iter().find(|known| known.id == feed.kind))
                     .map_or(feed.kind.as_str(), |known| known.label);
-                let about = crate::settings::feed_about(&feed, label);
+                let about = crate::pages::settings::feed_about(&feed, label);
                 let mut parts = Vec::new();
                 if let Some(kind) = kind {
                     parts.push((
@@ -2282,13 +2287,13 @@ impl Shell {
                         SharedString::from(feed.connection.clone()),
                     ));
                 }
-                parts.push((crate::views::icon(&info).into_any_element(), about));
+                parts.push((crate::pages::views::icon(&info).into_any_element(), about));
                 parts
             }
             (_, Some(saved)) => self.saved_view_parts(&info, saved, cx),
             (id, None) => vec![
                 (
-                    crate::views::icon(&info).into_any_element(),
+                    crate::pages::views::icon(&info).into_any_element(),
                     text(&format!("views.query.{}", view_slug(id))),
                 ),
                 (IconName::ListChecks.into_any_element(), text("views.query.by_state")),
@@ -2346,7 +2351,7 @@ impl Shell {
                     },
                 ));
                 if let ViewId::Saved(id) = info.id {
-                    let (shell, name) = (shell.clone(), crate::views::name(&info));
+                    let (shell, name) = (shell.clone(), crate::pages::views::name(&info));
                     menu = menu.separator().item(
                         MenuItem::new(text("views.delete"))
                             .icon(IconName::Trash)
@@ -2371,7 +2376,7 @@ impl Shell {
         let connections = self.connections.read(cx);
         let query = &saved.query;
         // Its feeds all removed: it keeps nothing, and says so first.
-        let gone = crate::views::feeds_gone(info);
+        let gone = crate::pages::views::feeds_gone(info);
         let feeds: Vec<_> = query.feeds.iter().filter_map(|id| connections.feed(id)).collect();
         let kinds: Vec<&str> = if feeds.is_empty() {
             query.sources.iter().map(String::as_str).collect()
@@ -2413,7 +2418,7 @@ impl Shell {
         } else {
             vec![(mark, reads)]
         };
-        let filters = crate::views::filter_summary(query, &self.setup);
+        let filters = crate::pages::views::filter_summary(query, &self.setup);
         if !filters.is_empty() {
             let filters: Vec<String> = filters.into_iter().map(|(_, said)| said).collect();
             parts.push((
@@ -2470,7 +2475,7 @@ impl Shell {
             .map(|(n, event)| event.marker(n, now).into_any_element())
             .chain(ItemPanel::brief(&tab.panel, cx))
             .collect();
-        let column = crate::sessions::start_column("item-timeline", leads, self.render_start(tab, cx));
+        let column = crate::pages::sessions::start_column("item-timeline", leads, self.render_start(tab, cx));
         div()
             .size_full()
             .flex()
@@ -2533,7 +2538,11 @@ impl Shell {
             ("start-agent", "start-place", "start-worktree"),
             cx,
         );
-        let suggestions = tab.model.read(cx).view().map_or_default(crate::item::suggestions);
+        let suggestions = tab
+            .model
+            .read(cx)
+            .view()
+            .map_or_default(crate::parts::item::suggestions);
         for (index, said) in suggestions.into_iter().enumerate() {
             let item = tab.key.clone();
             start = start.suggestion(
@@ -2708,7 +2717,7 @@ impl Render for Shell {
         };
         let status = self.status.read(cx).bar("status", text("status.label"), cx);
         let status = if wanted {
-            status.start(crate::status::list_hidden(cx))
+            status.start(status::list_hidden(cx))
         } else {
             status
         };
@@ -2720,7 +2729,7 @@ impl Render for Shell {
 /// What a tab says of the agent of `conversation`, if any. The tab follows the session's model, so
 /// it stays current.
 fn status_of(conversation: Option<&Conversation>, cx: &App) -> Option<(AgentState, SharedString)> {
-    crate::sessions::tab_status(conversation?.model.read(cx))
+    crate::pages::sessions::tab_status(conversation?.model.read(cx))
 }
 
 /// `tab`, its tooltip saying what it is `about` (an item's reference), then what its agent does

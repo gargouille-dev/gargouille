@@ -3188,7 +3188,7 @@ fn without_a_model_the_inbox_hints_it_is_sorted_by_the_rules_until_dismissed(cx:
     // The next window reads it: forgotten in memory, only the file says it was dismissed.
     cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
-    cx.update(|cx| gargouille::ui_state::BriefsOffDismissed::set(false, cx));
+    cx.update(|cx| gargouille::config::ui_state::BriefsOffDismissed::set(false, cx));
     let next = open(cx, setup);
     wait_until(cx, next, |window, _| window.try_find(row_id(1)).is_some());
     cx.run_until_parked();
@@ -3972,7 +3972,7 @@ fn the_rules_info_tip_follows_the_count_and_the_keyboard_reads_it(cx: &mut TestA
 fn the_rules_info_tip_and_show_more_both_show(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
-    let ruled_out = u64::try_from(gargouille::inbox::PAGE).unwrap() + 3;
+    let ruled_out = u64::try_from(gargouille::pages::inbox::PAGE).unwrap() + 3;
     let mut entries = vec![entry(1, Reason::ReviewRequested)];
     entries.extend((100..100 + ruled_out).map(|number| entry(number, Reason::Subscribed)));
     *fake.entries.lock().unwrap() = entries;
@@ -5649,7 +5649,7 @@ fn quitting_asks_again_over_the_settings_once_the_first_prompt_was_dismissed(cx:
     click(cx, window, "open-settings");
 
     for _ in 0..2 {
-        cx.update(gargouille::background::Background::quit);
+        cx.update(gargouille::app::background::Background::quit);
         wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
         press(cx, window, "escape");
         wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_none());
@@ -5669,12 +5669,12 @@ fn close_window(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
 }
 
 /// What runs, window or not.
-fn background(cx: &mut TestAppContext) -> gpui_kit::Entity<gargouille::background::Background> {
-    cx.update(|cx| gargouille::background::Background::global(cx).expect("Gargouille runs"))
+fn background(cx: &mut TestAppContext) -> gpui_kit::Entity<gargouille::app::background::Background> {
+    cx.update(|cx| gargouille::app::background::Background::global(cx).expect("Gargouille runs"))
 }
 
 /// What its notifications' settings page shows: `notifications.toml`, a pause, the desktop's grant.
-fn notices(cx: &mut TestAppContext) -> gpui_kit::Entity<gargouille::shared_notifications::SharedNotifications> {
+fn notices(cx: &mut TestAppContext) -> gpui_kit::Entity<gargouille::config::shared_notifications::SharedNotifications> {
     let background = background(cx);
     cx.update(|cx| background.read(cx).notices().clone())
 }
@@ -5778,7 +5778,7 @@ fn the_first_close_unticked_asks_again(cx: &mut TestAppContext) {
     assert_eq!(notifications_file(&dir), "", "nothing remembered");
 
     let background = background(cx);
-    let opening = cx.update(|cx| gargouille::background::Background::show_window(&background, cx));
+    let opening = cx.update(|cx| gargouille::app::background::Background::show_window(&background, cx));
     cx.run_until_parked();
     let (window, _) = futures::FutureExt::now_or_never(opening).unwrap().unwrap();
     assert!(!close_window(cx, window), "asks again");
@@ -5966,7 +5966,7 @@ fn quitting_while_an_agent_works_asks_first(cx: &mut TestAppContext) {
     assert!(engine_runs(cx), "still running");
 
     // From the tray, with no window: it opens to ask.
-    cx.update(gargouille::background::Background::quit);
+    cx.update(gargouille::app::background::Background::quit);
     let mut asking = None;
     for _ in 0..500 {
         cx.run_until_parked();
@@ -6460,8 +6460,8 @@ fn turning_background_mode_off_asks_nothing_and_forgets_the_grant(cx: &mut TestA
     let notices = notices(cx);
     cx.update(|cx| {
         notices.update(cx, |notices, cx| {
-            let settings = gargouille::notifications::NotificationSettings {
-                on_close: gargouille::notifications::OnClose::Quit,
+            let settings = gargouille::config::notifications::NotificationSettings {
+                on_close: gargouille::config::notifications::OnClose::Quit,
                 ..notices.settings()
             };
             notices.save(settings, cx);
@@ -6488,7 +6488,7 @@ fn an_older_answer_of_the_desktop_never_wins_over_a_newer_one(cx: &mut TestAppCo
     let notices = notices(cx);
     cx.update(|cx| {
         notices.update(cx, |notices, cx| {
-            let settings = gargouille::notifications::NotificationSettings {
+            let settings = gargouille::config::notifications::NotificationSettings {
                 open_at_login: true,
                 ..notices.settings()
             };
@@ -6564,7 +6564,7 @@ fn the_desktop_is_asked_again_when_starting_at_login_changes_and_a_refusal_is_ke
     let notices = notices(cx);
     cx.update(|cx| {
         notices.update(cx, |notices, cx| {
-            let settings = gargouille::notifications::NotificationSettings {
+            let settings = gargouille::config::notifications::NotificationSettings {
                 open_at_login: true,
                 ..notices.settings()
             };
@@ -6687,7 +6687,9 @@ fn warned(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<
 /// Changes what `notifications.toml` says, as the page's switches do.
 fn change_notifications(
     cx: &mut TestAppContext,
-    change: impl FnOnce(gargouille::notifications::NotificationSettings) -> gargouille::notifications::NotificationSettings,
+    change: impl FnOnce(
+        gargouille::config::notifications::NotificationSettings,
+    ) -> gargouille::config::notifications::NotificationSettings,
 ) {
     let notices = notices(cx);
     cx.update(|cx| {
@@ -6716,18 +6718,18 @@ fn a_desktop_that_could_not_be_asked_is_said_while_it_matters(cx: &mut TestAppCo
     );
 
     // Nothing runs in the background any more: nothing to say.
-    change_notifications(cx, |settings| gargouille::notifications::NotificationSettings {
-        on_close: gargouille::notifications::OnClose::Quit,
+    change_notifications(cx, |settings| gargouille::config::notifications::NotificationSettings {
+        on_close: gargouille::config::notifications::OnClose::Quit,
         ..settings
     });
     assert_eq!(warned(cx, window, "background-refused"), None);
 
     // Starting at login, then not: removing the login item failed, which is said.
-    change_notifications(cx, |settings| gargouille::notifications::NotificationSettings {
+    change_notifications(cx, |settings| gargouille::config::notifications::NotificationSettings {
         open_at_login: true,
         ..settings
     });
-    change_notifications(cx, |settings| gargouille::notifications::NotificationSettings {
+    change_notifications(cx, |settings| gargouille::config::notifications::NotificationSettings {
         open_at_login: false,
         ..settings
     });
@@ -6779,7 +6781,7 @@ fn sharing_the_notifications_twice_keeps_the_first(cx: &mut TestAppContext) {
     .unwrap();
     let install = |file: &str, cx: &mut TestAppContext| {
         let (path, desktop) = (dir.0.join(file), Arc::clone(&desktop));
-        cx.update(|cx| gargouille::shared_notifications::SharedNotifications::install(path, desktop, cx))
+        cx.update(|cx| gargouille::config::shared_notifications::SharedNotifications::install(path, desktop, cx))
     };
     let first = install("notifications.toml", cx);
     let asks = asked.lock().unwrap().len();
@@ -13581,7 +13583,7 @@ fn session_panel(
     cx: &mut TestAppContext,
     workspace: &gpui_kit::Entity<Workspace>,
     key: SessionKey,
-) -> gpui_kit::Entity<gargouille::sessions::SessionPanel> {
+) -> gpui_kit::Entity<gargouille::pages::sessions::SessionPanel> {
     cx.update(|cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         shell.session_panel(key).expect("its tab is open").clone()
@@ -14903,7 +14905,7 @@ fn review_comments_while_an_items_session_starts_are_refused_and_the_refusal_goe
         let shell = workspace.read(cx).shell().unwrap().clone();
         shell.update(cx, |shell, cx| {
             shell.send_to_agent(
-                gargouille::review::SendToAgent {
+                gargouille::pages::review::SendToAgent {
                     item: self::key(1),
                     comments: Vec::new(),
                     files: Vec::new(),
@@ -16467,7 +16469,7 @@ fn review_comments_for_an_item_not_read_yet_wait_for_its_repository_then_start_t
         let shell = workspace.read(cx).shell().unwrap().clone();
         shell.update(cx, |shell, cx| {
             shell.send_to_agent(
-                gargouille::review::SendToAgent {
+                gargouille::pages::review::SendToAgent {
                     item: self::key(1),
                     comments: Vec::new(),
                     files: Vec::new(),
@@ -22802,7 +22804,7 @@ fn a_table_of_large_screenshots_draws_them_all(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     click(cx, window, row_id(1));
     wait_until(cx, window, |_, cx| {
-        let images = &cx.global::<gargouille::images::Images>().0;
+        let images = &cx.global::<gargouille::parts::images::Images>().0;
         images.decoded().0 == 8
     });
     cx.update_window(window, |_, window, cx| {
@@ -22813,7 +22815,7 @@ fn a_table_of_large_screenshots_draws_them_all(cx: &mut TestAppContext) {
             "{painted}"
         );
         // Each a line tall in its cell: all eight weigh less than one at its own size (3.6 MB).
-        let weight = cx.global::<gargouille::images::Images>().0.decoded().1;
+        let weight = cx.global::<gargouille::parts::images::Images>().0.decoded().1;
         assert!(weight < 1024 * 1024, "{weight}");
     })
     .unwrap();
@@ -25058,7 +25060,10 @@ fn new_sessions_folders_go_under_the_root_settings_toml_names_and_settings_chang
     .unwrap();
     click(cx, window, gpui_kit::ElementId::from(("dialog-action", 1usize)));
     let written = std::fs::read_to_string(dir.0.join("settings.toml")).unwrap();
-    let parsed = <gargouille::app_settings::AppSettings as gargouille::toml_file::VersionedFile>::parse(&written)
+    let parsed =
+        <gargouille::config::app_settings::AppSettings as gargouille::config::toml_file::VersionedFile>::parse(
+            &written,
+        )
         .unwrap()
         .0;
     assert_eq!(
@@ -25256,9 +25261,9 @@ fn paints_background(window: &Window, cx: &App) -> bool {
 }
 
 /// What `settings.toml` says, as this build reads it.
-fn settings_file(dir: &TempDir) -> gargouille::app_settings::AppSettings {
+fn settings_file(dir: &TempDir) -> gargouille::config::app_settings::AppSettings {
     let written = std::fs::read_to_string(dir.0.join("settings.toml")).unwrap_or_default();
-    <gargouille::app_settings::AppSettings as gargouille::toml_file::VersionedFile>::parse(&written)
+    <gargouille::config::app_settings::AppSettings as gargouille::config::toml_file::VersionedFile>::parse(&written)
         .unwrap_or_else(|_| panic!("settings.toml is read back: {written}"))
         .0
 }
@@ -25629,9 +25634,9 @@ fn choosing_dark_or_light_applies_to_every_open_window_and_is_kept(cx: &mut Test
         assert_eq!(
             file.appearance.theme,
             if is_dark {
-                gargouille::app_settings::Theme::Dark
+                gargouille::config::app_settings::Theme::Dark
             } else {
-                gargouille::app_settings::Theme::Light
+                gargouille::config::app_settings::Theme::Light
             }
         );
         assert_eq!(file.sessions_root.as_deref(), Some(root.as_path()), "the rest stays");
@@ -25642,7 +25647,8 @@ fn choosing_dark_or_light_applies_to_every_open_window_and_is_kept(cx: &mut Test
 /// platform has no public way to change a window's appearance.
 fn desktop_turns(cx: &mut TestAppContext, appearance: gpui_kit::WindowAppearance) {
     cx.update(|cx| {
-        let shared = gargouille::shared_settings::SharedSettings::global(cx).expect("installed with the window");
+        let shared =
+            gargouille::config::shared_settings::SharedSettings::global(cx).expect("installed with the window");
         shared.update(cx, |shared, cx| shared.desktop_changed(appearance, cx));
     });
     cx.run_until_parked();
@@ -25652,7 +25658,7 @@ fn desktop_turns(cx: &mut TestAppContext, appearance: gpui_kit::WindowAppearance
 /// the system's.
 fn forced(cx: &mut TestAppContext) -> Option<gpui_kit::WindowAppearance> {
     cx.update(|cx| {
-        gargouille::shared_settings::SharedSettings::global(cx)
+        gargouille::config::shared_settings::SharedSettings::global(cx)
             .expect("installed with the window")
             .read(cx)
             .forced_appearance()
@@ -25757,7 +25763,11 @@ fn changing_the_sessions_root_keeps_the_appearance(cx: &mut TestAppContext) {
     click(cx, window, gpui_kit::ElementId::from(("dialog-action", 1usize)));
     let file = settings_file(&dir);
     assert_eq!(file.sessions_root.as_deref(), Some(root.as_path()));
-    assert_eq!(file.appearance.theme, gargouille::app_settings::Theme::Dark, "kept");
+    assert_eq!(
+        file.appearance.theme,
+        gargouille::config::app_settings::Theme::Dark,
+        "kept"
+    );
 }
 
 #[gpui_kit::test]
@@ -25778,13 +25788,13 @@ fn the_density_changes_the_rows_height_and_is_kept(cx: &mut TestAppContext) {
     assert!(comfortable > compact, "{comfortable:?} > {compact:?}");
     assert_eq!(
         settings_file(&dir).appearance.density,
-        gargouille::app_settings::Density::Comfortable
+        gargouille::config::app_settings::Density::Comfortable
     );
     click(cx, window, gpui_kit::ElementId::from(("appearance-density", 1usize)));
     assert_eq!(row_height(cx), compact);
     assert_eq!(
         settings_file(&dir).appearance.density,
-        gargouille::app_settings::Density::Compact
+        gargouille::config::app_settings::Density::Compact
     );
 }
 

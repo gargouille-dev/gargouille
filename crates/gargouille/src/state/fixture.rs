@@ -9,7 +9,7 @@ use futures::future::BoxFuture;
 use gargouille_engine::{Engine, TokenStore};
 use gargouille_platform::{ProgramPath, Programs};
 
-use crate::setup::{Setup, Vault};
+use crate::config::setup::{Setup, Vault};
 
 /// The keychain, in memory; a deletion fails while `locked`, and waits for `held` when set.
 #[derive(Default)]

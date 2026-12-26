@@ -10,48 +10,24 @@ use gargouille_platform::{AppIdentity, Paths};
 use gargouille_ui::theme;
 use gpui_kit::{AnyWindowHandle, App, Entity, Task};
 
-pub mod app_settings;
-pub mod background;
+pub mod app;
 mod common;
-pub mod diagnostics;
-pub mod images;
-pub mod inbox;
-pub mod item;
-pub mod item_list;
-pub mod item_menu;
-mod keymap;
-pub mod live;
-pub mod notifications;
-pub mod open_tabs;
-mod pointed;
-pub mod review;
-pub mod sessions;
-pub mod settings;
-mod setup;
-pub mod shared_notifications;
-pub mod shared_settings;
+pub mod config;
+pub mod pages;
+pub mod parts;
 pub mod shell;
-mod source_kinds;
 pub mod state;
-pub mod status;
-mod tell;
-pub mod toml_file;
-pub mod tray;
-pub mod ui_state;
-pub mod update;
-pub mod views;
-mod workspace;
 
+pub use app::source_kinds::source_kinds;
+pub use app::workspace::Workspace;
 pub use common::actions::{
     CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ShowAgents, ShowInbox, ShowViews,
     ToggleSidePanel,
 };
 pub(crate) use common::words::text;
-pub use setup::{Setup, Vault};
-pub use source_kinds::source_kinds;
-pub use workspace::Workspace;
+pub use config::setup::{Setup, Vault};
 
-use crate::background::Background;
+use crate::app::background::Background;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -75,7 +51,7 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
     // to it. gpui keeps one handler: this one replaces gpui-kit's, whose notifications reach the
     // system only from a window (the app posts none of those).
     cx.on_system_notification_response(|response, cx| Background::respond(&response, cx));
-    keymap::init(cx);
+    app::keymap::init(cx);
     Ok(())
 }
 
