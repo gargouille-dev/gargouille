@@ -22,6 +22,7 @@ Each folder of `crates/gargouille/src` is a layer, and imports only from those b
 - **A page knows no other:** the shell puts them together, and what two of them need is in `parts`.
 - **`parts` or `gargouille-ui`?** A component that knows nothing of the app is `gargouille-ui`'s; a part reads the app's state and opens things.
 - **One way** means no two modules depend on each other, even through others. When two need the same thing, it goes to a layer both reach.
+- **Import a module, not its layer**: `use crate::parts::item_menu::…`, never `use crate::parts::*` nor `use super::*` to reach a neighbour, except where the layer is one module.
 
 ## Modules
 
@@ -33,6 +34,8 @@ Each folder of `crates/gargouille/src` is a layer, and imports only from those b
 - `tray` (the tray icon's menu: what needs the user, each item's own submenu, the agents working, pausing notifications, sync, open, quit).
 - `keymap` (the keys of the app's actions and of the pages', the menu of the platforms that have one; the actions themselves are in `common::actions`, for every layer to dispatch).
 - `source_kinds` (the forges this build knows, the one place that names them; the app gives them to `setup`).
+- `diagnostics` (what Gargouille logs and where: stderr and a size-capped file, at the level `RUST_LOG` says; nothing secret).
+- `update` (`gargouille update`, the updater from the command line: [updates](../updates.md)).
 
 ### `shell/`
 
@@ -67,7 +70,10 @@ Each folder of `crates/gargouille/src` is a layer, and imports only from those b
 - `shared_notifications` (that file shared by the background, the tray and its settings page, with a pause and what the desktop allows: running with no window, starting at login).
 - `ui_state` (`ui.toml`: how the window was left: the side panels' width, the list collapsed, the notices dismissed, the open tabs).
 - `open_tabs` (what each open tab shows, as `ui.toml` keeps it).
+- `app_settings` (`settings.toml`: where new sessions work, where the user's clones are looked for, how the windows look, the order a discussion reads in).
+- `shared_settings` (that file shared by every window, one writer; its look applied to all of them, and the desktop's light or dark and reduced motion followed).
+- `toml_file` (the rules `notifications.toml` and `settings.toml` follow, once: the version checked first, a refused file never written over, the user's comments and unknown keys kept).
 
 ### `common/`
 
-- `common` (what knows nothing of the app's state nor of its pages: `words`, the UI's strings, times and sizes in words; `links`, what a click may open; `threads`, what the UI thread does not wait on; `files`, writing a file whole).
+- `common` (what knows nothing of the app's state nor of its pages: `words`, the UI's strings, times and sizes in words; `links`, what a click may open; `threads`, what the UI thread does not wait on; `files`, writing a file whole; `actions`, what the user can ask the app for from anywhere).

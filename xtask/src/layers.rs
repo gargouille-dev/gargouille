@@ -207,6 +207,12 @@ impl Module {
             name,
         })
     }
+
+    /// Whether it is a layer of several modules, itself (its `mod.rs`), not one of them.
+    fn is_a_layer_of_several(&self) -> bool {
+        self.layer
+            .is_some_and(|layer| LAYERS[layer].1 != Within::Whole && LAYERS[layer].0 == self.name)
+    }
 }
 
 /// What breaks the order: `sources` is each source's path in the crate's sources, and its text.
@@ -215,9 +221,12 @@ fn problems(sources: &[(String, String)]) -> Vec<String> {
         .iter()
         .find(|(path, _)| path == "lib.rs")
         .map_or_else(BTreeMap::new, |(_, text)| re_exports(text));
+    // What a layer is imported by. The layer itself is none of them, unless it is one module: its
+    // `mod.rs` only names the others, and all of them at once would hide which.
     let modules: BTreeSet<Module> = sources
         .iter()
         .filter_map(|(path, _)| Module::at(&module_of(path)))
+        .filter(|module| !module.is_a_layer_of_several())
         .collect();
     let mut problems = Vec::new();
     // Who imports whom in a layer that goes one way, and where first.
@@ -234,12 +243,17 @@ fn problems(sources: &[(String, String)]) -> Vec<String> {
                     .first()
                     .is_some_and(|name| LAYERS.iter().any(|(layer, _)| layer == name))
             };
-            // What is neither a layer nor re-exported from one is the root's own.
+            // What is neither in a layer nor re-exported from one is the root's own, another
+            // crate's re-exported there too.
             let root = Vec::new();
             let target = if folder(&names) {
                 &names
             } else {
-                names.first().and_then(|name| re_exported.get(name)).unwrap_or(&root)
+                names
+                    .first()
+                    .and_then(|name| re_exported.get(name))
+                    .filter(|path| folder(path))
+                    .unwrap_or(&root)
             };
             let to = Module::at(target).expect("the root, or a path into a layer");
             if to == from {
@@ -249,7 +263,9 @@ fn problems(sources: &[(String, String)]) -> Vec<String> {
             if to.layer < from.layer {
                 problems.push(format!("{said} from `{}`, which is above it", to.name));
             } else if to.layer.is_some() && !modules.contains(&to) {
-                problems.push(format!("{said}, no module of its layer: import it from its own"));
+                problems.push(format!(
+                    "{said}, no module of its layer: import what it holds from its own"
+                ));
             } else if let Some(layer) = to.layer
                 && to.layer == from.layer
             {
@@ -488,6 +504,54 @@ mod tests {
         );
     }
 
+    /// Another crate's name re-exported by the root is the root's: no layer imports it from there.
+    #[test]
+    fn what_the_root_re_exports_of_another_crate_is_its_own() {
+        assert_eq!(
+            said(&[
+                (
+                    "lib.rs",
+                    "pub use gargouille_ui::Tab;\npub use other::state::Row as Line;"
+                ),
+                ("state/mod.rs", "use crate::{Line, Tab};")
+            ]),
+            [
+                "state/mod.rs:1: `state` imports `Line` from `lib`, which is above it",
+                "state/mod.rs:1: `state` imports `Tab` from `lib`, which is above it"
+            ]
+        );
+    }
+
+    /// All of a layer at once says none of its modules: what is used of them would go unseen.
+    #[test]
+    fn a_layer_of_several_modules_is_not_imported_whole() {
+        let parts = [("parts/mod.rs", "pub mod item_menu;"), ("parts/item_menu.rs", "")];
+        for (path, text, name) in [
+            ("parts/tell.rs", "use super::*;", "parts/tell"),
+            ("parts/tell.rs", "use crate::parts;", "parts/tell"),
+            ("parts/tell.rs", "use super::{self as all};", "parts/tell"),
+            ("shell/mod.rs", "use crate::parts::*;", "shell"),
+        ] {
+            assert_eq!(
+                said(&[parts[0], parts[1], (path, text)]),
+                [format!(
+                    "{path}:1: `{name}` imports `parts`, no module of its layer: import what it holds from its own"
+                )],
+                "{text}"
+            );
+        }
+        // One that is a single module is imported so, and a module's own tests see all of it.
+        let tests = "mod tests {\n    use super::*;\n}\n";
+        assert_eq!(
+            said(&[
+                ("state/mod.rs", ""),
+                ("parts/mod.rs", tests),
+                ("parts/tell.rs", &format!("use crate::state::*;\n{tests}")),
+            ]),
+            Vec::<String>::new()
+        );
+    }
+
     #[test]
     fn a_re_export_is_the_name_at_its_end() {
         let of = |lib: &str| re_exports(lib).into_keys().collect::<Vec<_>>();
@@ -511,7 +575,9 @@ mod tests {
                 ("pages/inbox.rs", ""),
                 ("shell/mod.rs", "use crate::pages::Inbox;")
             ]),
-            ["shell/mod.rs:1: `shell` imports `pages::Inbox`, no module of its layer: import it from its own"]
+            [
+                "shell/mod.rs:1: `shell` imports `pages::Inbox`, no module of its layer: import what it holds from its own"
+            ]
         );
     }
 }
