@@ -82,6 +82,7 @@ pub use review::{
     ChangedFile, Commit, CommitPicker, CommitPickerLabels, CommitSelection, FileTree, FileTreeEvent, FileTreeLabels,
     FileTreeMode, FileTreeState, FinishReview, FinishReviewLabels, FoldedLabel, PendingComment, PointPicker, Reaction,
     ReactionCount, Reactions, ReactionsLabels, ReviewDiff, ReviewDiffLabels, ReviewDiffState, ReviewFile, ReviewLine,
-    ReviewLines, ReviewOptions, ReviewOptionsLabels, ReviewThread, ReviewThreadLabels, ThreadVisibility, Verdict,
+    ReviewLines, ReviewOptions, ReviewOptionsLabels, ReviewPlace, ReviewThread, ReviewThreadLabels, ThreadVisibility,
+    Verdict,
 };
 pub use tokens::Tone;

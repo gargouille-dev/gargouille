@@ -591,6 +591,12 @@ impl Comment {
         self
     }
 
+    /// Its highlight and what says it, when it is the one pointed at: for what draws a line in its
+    /// place, folded away.
+    pub(crate) fn highlight(&self) -> Option<&(crate::Highlight, SharedString)> {
+        self.highlight.as_ref()
+    }
+
     /// Who wrote it.
     #[must_use]
     pub fn author(&self) -> &SharedString {

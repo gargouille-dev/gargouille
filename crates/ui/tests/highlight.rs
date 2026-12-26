@@ -2,14 +2,17 @@
 //! comment so that nothing in it moves; the comment is said to be the one pointed at. Without
 //! motion, the same tint for as long, gone in one step.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gargouille_ui::tokens::{ControlSize, Space};
-use gargouille_ui::{Comment, Highlight, Label};
+use gargouille_ui::{Comment, Highlight, Label, ReviewThread, ReviewThreadLabels};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Bounds, Context, ElementId, Entity, Pixels, Role, TestAppContext, VisualTestContext, Window, div};
+use gpui_kit::{
+    Bounds, Context, ElementId, Entity, Pixels, Role, SharedString, TestAppContext, VisualTestContext, Window, div,
+};
 
 const SAID: &str = "The comment the link leads to";
 
@@ -256,5 +259,119 @@ fn it_moves_nothing_and_goes_around_the_comment(cx: &mut TestAppContext) {
             assert_eq!(out, [out[0]; 4], "as far on every side");
             assert!(tint.top() >= other.bottom(), "not over its neighbour");
         }
+    }
+}
+
+/// A review's thread of three comments, the second one maybe pointed at.
+struct Thread {
+    highlight: Option<Highlight>,
+    collapsed: bool,
+    resolved: bool,
+}
+
+impl Render for Thread {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let comments = ["first", "pointed", "last"].map(|id| {
+            let comment = Comment::new(id, "Ada Lovelace").body(Label::new("Could this be shorter?"));
+            match &self.highlight {
+                Some(highlight) if id == "pointed" => comment.highlighted(highlight, SAID),
+                _ => comment,
+            }
+        });
+        let thread = ReviewThread::new("thread", "Thread on lib.rs line 12", thread_labels())
+            .excerpt("Could this be shorter?")
+            .collapsed(self.collapsed)
+            .resolved(self.resolved)
+            .on_toggle(|_, _, _| {})
+            .on_reply(|_, _| {});
+        div()
+            .p(Space::Xl)
+            .child(comments.into_iter().fold(thread, ReviewThread::comment))
+    }
+}
+
+fn thread_labels() -> ReviewThreadLabels {
+    let count: Rc<dyn Fn(usize) -> SharedString> = Rc::new(|count| format!("{count}").into());
+    ReviewThreadLabels {
+        pending: "Pending".into(),
+        resolved: "Resolved".into(),
+        reply: "Reply".into(),
+        resolve: "Resolve".into(),
+        unresolve: "Unresolve".into(),
+        edit: "Edit".into(),
+        delete: "Delete".into(),
+        comments: count.clone(),
+        replies: count.clone(),
+        more_replies: count,
+        folded: Rc::new(|label, _| format!("{label}, folded").into()),
+    }
+}
+
+#[gpui_kit::test]
+fn a_reviews_thread_highlights_its_comment_or_its_line_when_folded(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (thread, cx) = cx.add_window_view(|_, _| Thread {
+        highlight: None,
+        collapsed: false,
+        resolved: false,
+    });
+    let head = ElementId::NamedChild(std::sync::Arc::new("thread".into()), "head".into());
+    for (collapsed, resolved) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("folded: {collapsed}, resolved: {resolved}");
+        let draw = |cx: &mut VisualTestContext, highlight: Option<Highlight>| {
+            cx.update(|window, cx| {
+                thread.update(cx, |thread, cx| {
+                    *thread = Thread {
+                        highlight,
+                        collapsed,
+                        resolved,
+                    };
+                    cx.notify();
+                });
+                window.render_frame(cx);
+            });
+        };
+        let places = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                ["thread", "first", "pointed", "last"]
+                    .map(ElementId::from)
+                    .into_iter()
+                    .chain([head.clone()])
+                    .map(|id| window.try_find(id).map(|part| part.bounds()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Folded, the comment isn't drawn: its thread's line stands for it.
+        let shown = if collapsed { head.clone() } else { "pointed".into() };
+        let other = if collapsed {
+            ElementId::from("pointed")
+        } else {
+            head.clone()
+        };
+        draw(cx, None);
+        let before = places(cx);
+        cx.update(|window, _| {
+            assert_eq!(window.find(shown.clone()).description(), None, "{what}");
+        });
+        draw(cx, Some(Highlight::new()));
+        assert_eq!(places(cx), before, "{what}: nothing moves");
+        cx.update(|window, _| {
+            assert_eq!(window.find(shown.clone()).description(), Some(SAID), "{what}");
+            let frame = window.find("thread").bounds();
+            let around = window.find(shown.clone()).bounds();
+            let tint = window.find((shown.clone(), "tint")).bounds();
+            assert!(tint.contains(&around.origin) && tint.right() > around.right(), "{what}");
+            assert!(
+                tint.left() >= frame.left()
+                    && tint.right() <= frame.right()
+                    && tint.top() >= frame.top()
+                    && tint.bottom() <= frame.bottom(),
+                "{what}: {tint:?} in its thread's frame {frame:?}"
+            );
+            assert!(window.try_find((other, "tint")).is_none(), "{what}: once");
+        });
     }
 }
