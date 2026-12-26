@@ -19,8 +19,6 @@ mod navigation;
 mod notifications_page;
 mod page;
 mod pages;
-mod providers;
-mod providers_page;
 mod search;
 mod setting;
 
@@ -305,13 +303,14 @@ impl Settings {
     }
 
     /// `page` is shown: what it shows is asked to the running engine, once per engine
-    /// (who each connection signs in as; the AI providers and what each speaks). The pages that
+    /// (who each connection signs in as). The pages that
     /// are views of their own ask for it themselves.
     fn shown(&mut self, page: &SettingsPage, cx: &mut Context<Self>) {
         match page {
             SettingsPage::Section(Section::Connections) | SettingsPage::Connection(_) => self.check_all_once(cx),
-            SettingsPage::Section(Section::Providers) => self.providers.update(cx, ProvidersStore::list_once),
-            SettingsPage::Section(Section::Agents | Section::Appearance | Section::Notifications)
+            SettingsPage::Section(
+                Section::Providers | Section::Agents | Section::Appearance | Section::Notifications,
+            )
             | SettingsPage::Agent(_) => {}
         }
     }

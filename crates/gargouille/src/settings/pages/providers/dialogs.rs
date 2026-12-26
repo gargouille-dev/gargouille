@@ -1,168 +1,27 @@
-//! The AI providers in the settings, over what is known of them (`state::ProvidersStore`): what
-//! their tests found in words, the models the briefs' select offers, adding and editing one in a
-//! dialog, testing it before, and removing one.
-
-use std::collections::HashSet;
+//! Adding and editing an AI provider in a dialog, testing it before; removing one, once confirmed.
 
 use gargouille_engine::{
-    ApiForm, ApiKey, FormTest, KeyChange, KnownProvider, ModelChoice, NewProvider, ProviderTest, normalize_url,
+    ApiForm, ApiKey, FormTest, KeyChange, KnownProvider, NewProvider, ProviderTest, normalize_url,
 };
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
     AlertDialog, Button, Checkbox, Dialog, DialogHandle, Field, IconName, Input, InputEvent, InputState, Label,
-    SearchableListItem, open_alert_dialog, open_dialog,
+    open_alert_dialog, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable as _, SharedString, Subscription, Task, WeakEntity, Window, div,
 };
 
-use super::components::column;
-use crate::state::{ProviderCheck, ProvidersStore};
+use super::words::{SHOWN_FORMS, form_said};
+use crate::settings::components::{column, form_name};
+use crate::state::ProvidersStore;
 use crate::tell::{once, told, told_later};
 use crate::text;
 
-/// The API forms in the order they are shown, as the mockups show them: Anthropic's first.
-pub(super) const SHOWN_FORMS: [ApiForm; 2] = [ApiForm::Anthropic, ApiForm::OpenAi];
-
-/// An API form's name: "OpenAI API".
-pub(super) fn form_name(form: ApiForm) -> SharedString {
-    text(match form {
-        ApiForm::OpenAi => "settings.provider.form.openai",
-        ApiForm::Anthropic => "settings.provider.form.anthropic",
-    })
-}
-
-/// "1 model", "13 models".
-pub(super) fn models(count: usize) -> String {
-    if count == 1 {
-        rust_i18n::t!("settings.provider.models.one", count = count).into_owned()
-    } else {
-        rust_i18n::t!("settings.provider.models.other", count = count).into_owned()
-    }
-}
-
-/// What a test found for a form, in a few words: "13 models", "the key was refused".
-pub(super) fn form_said(test: &FormTest) -> String {
-    match test {
-        FormTest::Speaks { models: found } => models(found.len()),
-        FormTest::KeyRefused { .. } => text("settings.provider.test.key_refused").to_string(),
-        FormTest::NotFound => text("settings.provider.test.not_found").to_string(),
-        FormTest::RateLimited => text("settings.provider.test.rate_limited").to_string(),
-        FormTest::Unreachable { message } => {
-            rust_i18n::t!("settings.provider.test.unreachable", error = message).into_owned()
-        }
-        FormTest::Unexpected { message } => {
-            rust_i18n::t!("settings.provider.test.unexpected", error = message).into_owned()
-        }
-        FormTest::NotTried { message } => {
-            rust_i18n::t!("settings.provider.test.not_tried", error = message).into_owned()
-        }
-    }
-}
-
-/// Why a provider speaks no form, from what the test found: the most telling form's reason (a
-/// refused key before a listing not found).
-pub(super) fn why_not(test: &ProviderTest) -> String {
-    let rank = |found: &FormTest| match found {
-        FormTest::KeyRefused { .. } => 0,
-        FormTest::NotTried { .. } => 1,
-        FormTest::Unreachable { .. } => 2,
-        FormTest::RateLimited => 3,
-        FormTest::Unexpected { .. } => 4,
-        FormTest::NotFound | FormTest::Speaks { .. } => 5,
-    };
-    SHOWN_FORMS
-        .into_iter()
-        .map(|form| test.form(form))
-        .min_by_key(|found| rank(found))
-        .map_or_else(String::new, form_said)
-}
-
-/// Where a provider is, without its scheme: `https://llm.example.com` → `llm.example.com`.
-pub(super) fn endpoint(url: &str) -> String {
-    let url = url.trim();
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or(url);
-    rest.trim_end_matches('/').to_owned()
-}
-
-/// A model the briefs' select offers: "Acme gateway · claude-b"; or none, "None".
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ModelOption {
-    title: SharedString,
-    choice: Option<ModelChoice>,
-}
-
-impl SearchableListItem for ModelOption {
-    type Value = Option<ModelChoice>;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &Self::Value {
-        &self.choice
-    }
-}
-
-/// What the briefs' select offers: none first, then each provider's models, in the providers'
-/// order, as its last test listed them form by form (a model listed in two forms once, in the
-/// first); the one chosen among them even when no test lists it. Also the option to show as chosen.
-pub(super) fn model_options(store: &ProvidersStore) -> (Vec<ModelOption>, Option<ModelChoice>) {
-    let providers = match store.all() {
-        Some(Ok(providers)) if !providers.is_empty() => providers,
-        // Nothing to choose from: the select says so.
-        _ => return (Vec::new(), None),
-    };
-    let chosen = store.own_model();
-    let mut options = vec![ModelOption {
-        title: text("settings.providers.model.none"),
-        choice: None,
-    }];
-    let mut shown = None;
-    for configured in providers {
-        let provider = &configured.provider;
-        let mut listed: Vec<ModelChoice> = Vec::new();
-        if let Some(ProviderCheck::Tested(test)) = store.check_of(&provider.id) {
-            let mut seen = HashSet::new();
-            for form in SHOWN_FORMS {
-                let FormTest::Speaks { models: found } = test.form(form) else {
-                    continue;
-                };
-                for model in found {
-                    if seen.insert(model.as_str()) {
-                        listed.push(ModelChoice {
-                            provider: provider.id.clone(),
-                            model: model.clone(),
-                            form: Some(form),
-                            max_tokens: None,
-                        });
-                    }
-                }
-            }
-        }
-        if let Some(chosen) = chosen.filter(|chosen| chosen.provider == provider.id) {
-            match listed.iter().position(|listed| listed.model == chosen.model) {
-                // As written: choosing it again writes nothing.
-                Some(at) => listed[at] = chosen.clone(),
-                None => listed.push(chosen.clone()),
-            }
-            shown = Some(chosen.clone());
-        }
-        options.extend(listed.into_iter().map(|choice| ModelOption {
-            title: format!("{} · {}", provider.name, choice.model).into(),
-            choice: Some(choice),
-        }));
-    }
-    (options, shown)
-}
-
 /// Asks before removing provider `id` from `providers`, then removes it and its key.
-pub fn confirm_remove_provider(providers: &Entity<ProvidersStore>, id: &str, window: &mut Window, cx: &mut App) {
+pub(super) fn confirm_remove_provider(providers: &Entity<ProvidersStore>, id: &str, window: &mut Window, cx: &mut App) {
     let name = providers
         .read(cx)
         .get(id)
@@ -204,18 +63,6 @@ pub fn confirm_remove_provider(providers: &Entity<ProvidersStore>, id: &str, win
             }
         })
     });
-}
-
-/// How `known` looks, for what draws a mark.
-pub(super) fn brand(known: &KnownProvider) -> gargouille_model::SourceIdentity {
-    gargouille_model::SourceIdentity {
-        id: known.id,
-        name: known.name,
-        mark: known.mark,
-        color_light: known.color_light,
-        color_dark: known.color_dark,
-        reactions: &[],
-    }
 }
 
 // Adding and editing a provider.
@@ -452,7 +299,7 @@ fn submit(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
 
 /// Which field has the focus when the dialog opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
+pub(super) enum Focus {
     /// The name, the first field.
     Name,
     /// The key: "Replace key…".
@@ -461,12 +308,18 @@ pub enum Focus {
 
 /// Opens the "add a provider" dialog; once added, the provider is in `providers.toml` and its key
 /// in the keychain.
-pub fn add_provider(providers: &Entity<ProvidersStore>, window: &mut Window, cx: &mut App) {
+pub(super) fn add_provider(providers: &Entity<ProvidersStore>, window: &mut Window, cx: &mut App) {
     open_form(providers, Mode::Add, Focus::Name, window, cx);
 }
 
 /// Opens the dialog editing provider `id`, `focus` in it; its key stays unless another is typed.
-pub fn edit_provider(providers: &Entity<ProvidersStore>, id: &str, focus: Focus, window: &mut Window, cx: &mut App) {
+pub(super) fn edit_provider(
+    providers: &Entity<ProvidersStore>,
+    id: &str,
+    focus: Focus,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(provider) = providers.read(cx).get(id).cloned() else {
         return;
     };
@@ -717,41 +570,4 @@ fn render_form(form: &Entity<ProviderForm>, cx: &App) -> AnyElement {
                 .text_color(cx.colors().danger)
         }))
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_endpoint_is_its_address_without_the_scheme() {
-        assert_eq!(endpoint("https://llm.example.com"), "llm.example.com");
-        assert_eq!(endpoint("http://localhost:11434/"), "localhost:11434");
-        assert_eq!(endpoint("https://openrouter.ai/api"), "openrouter.ai/api");
-    }
-
-    #[test]
-    fn a_provider_speaking_no_form_says_the_most_telling_reason() {
-        let test = ProviderTest {
-            openai: FormTest::NotFound,
-            anthropic: FormTest::KeyRefused { message: "no".into() },
-        };
-        assert_eq!(why_not(&test), "the key was refused");
-        assert_eq!(models(1), "1 model");
-        assert_eq!(models(31), "31 models");
-    }
-
-    #[test]
-    fn a_known_providers_mark_never_takes_a_sources() {
-        // Marks are kept by id, the sources' and the providers' together.
-        let sources = [
-            gargouille_github::IDENTITY.id,
-            gargouille_gitlab::IDENTITY.id,
-            gargouille_jira::IDENTITY.id,
-        ];
-        for known in gargouille_engine::KNOWN {
-            assert!(!sources.contains(&known.id), "{}", known.id);
-            assert_eq!(brand(known).id, known.id);
-        }
-    }
 }

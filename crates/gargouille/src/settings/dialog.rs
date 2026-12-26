@@ -20,7 +20,7 @@ use gpui_kit::{
 use super::matching::Query;
 use super::navigation::Place;
 use super::page::SettingsPageView;
-use super::pages::{AgentPage, AgentsPage};
+use super::pages::{AgentPage, AgentsPage, ProvidersPage};
 use super::search::Results;
 use super::{Section, Settings, SettingsPage};
 use crate::text;
@@ -257,6 +257,9 @@ impl SettingsDialog {
             SettingsPage::Section(Section::Agents) => {
                 cx.new(|cx| AgentsPage::new(agents, app, data, open, found, cx)).into()
             }
+            SettingsPage::Section(Section::Providers) => cx
+                .new(|cx| ProvidersPage::new(providers, agents, found, window, cx))
+                .into(),
             SettingsPage::Agent(id) => cx
                 .new(|cx| AgentPage::new(agents, &providers, id.clone(), found, cx))
                 .into(),

@@ -3,5 +3,7 @@
 //! ([#1050](https://github.com/gargouille-dev/gargouille/issues/1050)).
 
 mod agents;
+mod providers;
 
 pub(super) use self::agents::{AGENTS_SETTINGS, AgentPage, AgentsPage, agent_settings};
+pub(super) use self::providers::{ProvidersPage, providers_settings};

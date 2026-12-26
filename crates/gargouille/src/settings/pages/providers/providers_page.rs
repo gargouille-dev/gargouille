@@ -6,21 +6,17 @@
 use gargouille_engine::{ConfiguredProvider, KNOWN, KnownProvider};
 use gargouille_ui::tokens::{ControlSize, Space, Width};
 use gargouille_ui::{
-    Button, ButtonVariant, DropdownMenu, Empty, Field, IconName, IndexPath, Item, ItemGroup, ItemSize, Label, Menu,
-    MenuItem, SearchableListItem as _, SearchableVec, Select, SelectEvent, SelectState, SourceMark,
+    Button, ButtonVariant, DropdownMenu, Empty, Field, FoundState, IconName, Item, ItemGroup, ItemSize, Label, Menu,
+    MenuItem, SourceMark,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, div};
 
-use super::Settings;
-use super::components::{column, form_section, page, surface};
-use super::components::{eid, note, problem_line};
-use super::page::SettingsPageView;
-use super::providers::{
-    Focus, ModelOption, SHOWN_FORMS, add_provider, brand, confirm_remove_provider, edit_provider, endpoint, form_name,
-    model_options, models, why_not,
-};
-use super::setting::Setting;
+use super::dialogs::{Focus, add_provider, confirm_remove_provider, edit_provider};
+use super::model_select::ModelSelect;
+use super::words::{SHOWN_FORMS, brand, endpoint, models, why_not};
+use crate::settings::components::{column, eid, form_name, form_section, frame, note, page, problem_line, surface};
+use crate::settings::setting::Setting;
 use crate::state::{AgentsStore, ProviderCheck, ProvidersStore, SignInState, SigningIn};
 use crate::tell::told_later;
 use crate::text;
@@ -109,89 +105,6 @@ fn sign_in_line(providers: &ProvidersStore, offered: bool, cx: &App) -> Option<L
     }
 }
 
-/// The select of the briefs' model, and the options it was last given.
-pub(crate) struct ModelSelect {
-    state: Entity<SelectState<SearchableVec<ModelOption>>>,
-    options: Vec<ModelOption>,
-    _confirm: Subscription,
-    _follow: Subscription,
-}
-
-/// What the briefs' select offers as `providers` stand, and the row to show as chosen.
-fn options_of(providers: &ProvidersStore) -> (Vec<ModelOption>, Option<IndexPath>) {
-    let (options, chosen) = model_options(providers);
-    let index = options
-        .iter()
-        .position(|option| *option.value() == chosen)
-        .map(|row| IndexPath::default().row(row));
-    (options, index)
-}
-
-impl ModelSelect {
-    /// The select of the AI providers' page, made with its page: it follows `providers`
-    /// (the models they list, the one chosen) as they change, and writes a choice through them.
-    pub(super) fn new(
-        providers: &Entity<ProvidersStore>,
-        window: &mut Window,
-        cx: &mut Context<SettingsPageView>,
-    ) -> Self {
-        let (options, index) = options_of(providers.read(cx));
-        let state = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(options.clone()), index, window, cx)
-                // A gateway lists hundreds of models.
-                .searchable(true)
-        });
-        let store = providers.clone();
-        let confirm = cx.subscribe_in(
-            &state,
-            window,
-            move |_: &mut SettingsPageView, _, event: &SelectEvent<SearchableVec<ModelOption>>, window, cx| {
-                let SelectEvent::Confirm(Some(choice)) = event else {
-                    return;
-                };
-                let chosen = store.update(cx, |providers, cx| providers.choose_model(choice.clone(), cx));
-                told_later(chosen, window, cx);
-            },
-        );
-        let follow = cx.observe_in(
-            providers,
-            window,
-            |view: &mut SettingsPageView, providers, window, cx| {
-                if let Some(select) = &mut view.model_select {
-                    select.follow(&providers, window, cx);
-                }
-            },
-        );
-        Self {
-            state,
-            options,
-            _confirm: confirm,
-            _follow: follow,
-        }
-    }
-
-    /// Takes the options and the choice `providers` say now, when they changed.
-    fn follow(&mut self, providers: &Entity<ProvidersStore>, window: &mut Window, cx: &mut App) {
-        let (options, index) = options_of(providers.read(cx));
-        let changed = self.options != options;
-        // The choice confirmed, not the row the keyboard is on.
-        let chosen = index.map(|index| options[index.row].value());
-        let moved = self.state.read(cx).selected_value() != chosen;
-        if !changed && !moved {
-            return;
-        }
-        if changed {
-            self.options.clone_from(&options);
-        }
-        self.state.update(cx, |state, cx| {
-            if changed {
-                state.set_items(SearchableVec::new(options), window, cx);
-            }
-            state.set_selected_index(index, window, cx);
-        });
-    }
-}
-
 const MODEL: Setting = Setting::new(
     "brief-model-setting",
     "settings.providers.model",
@@ -200,7 +113,7 @@ const MODEL: Setting = Setting::new(
 
 /// The page's settings: none without an engine to read the providers, or when it cannot. Those it
 /// was not asked for yet are, once the page is shown.
-pub(super) fn settings_of(providers: &ProvidersStore) -> Vec<Setting> {
+pub(in crate::settings) fn settings_of(providers: &ProvidersStore) -> Vec<Setting> {
     let known = providers.has_engine() && !matches!(providers.all(), Some(Err(_)));
     known.then_some(MODEL).into_iter().collect()
 }
@@ -237,96 +150,140 @@ fn users(providers: &ProvidersStore, agents: &AgentsStore, id: &str) -> Vec<Stri
         .collect()
 }
 
-impl SettingsPageView {
-    /// Gargouille's own calls: the model writing the briefs, the suggested actions and the next
-    /// prompts; none to choose without a provider.
-    fn own_calls(&self, cx: &App) -> Option<AnyElement> {
-        let select = self.model_select.as_ref()?;
-        let label = MODEL.title();
-        let description = text("settings.providers.model.description");
-        let description: SharedString = match brief_override(self.settings.read(cx).providers.read(cx)) {
-            Some(why) => format!("{description} {why}").into(),
-            None => description,
-        };
-        let field = Field::new("brief-model-field", label.clone())
-            .description(description)
-            .control(
-                Select::new("brief-model-select", &select.state, label)
-                    .placeholder(text("settings.providers.model.no_provider"))
-                    .disabled(select.options.is_empty()),
-            );
-        Some(form_section(
-            "own-section",
-            text("settings.providers.own"),
-            column().w(Width::ListPane).child(MODEL.part(&self.found, field)),
-        ))
-    }
+/// The page of the AI providers, and of the model of Gargouille's own calls.
+pub(in crate::settings) struct ProvidersPage {
+    providers: Entity<ProvidersStore>,
+    /// Those reaching their models through one: what uses it.
+    agents: Entity<AgentsStore>,
+    model: Entity<ModelSelect>,
+    /// The setting a search found, marked in the page.
+    found: Entity<FoundState>,
+    _changes: [Subscription; 3],
+}
 
-    /// The AI providers, each with what its last test found; adding one.
-    pub(super) fn providers(&self, settings: &Settings, cx: &App) -> AnyElement {
-        let store = settings.providers.read(cx);
+impl ProvidersPage {
+    /// The page of `providers`, which `agents` reach their models through. They are listed and
+    /// tested, once per engine. The setting `found` says is marked.
+    pub(in crate::settings) fn new(
+        providers: Entity<ProvidersStore>,
+        agents: Entity<AgentsStore>,
+        found: Entity<FoundState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        providers.update(cx, ProvidersStore::list_once);
+        let model = cx.new(|cx| ModelSelect::new(&providers, window, cx));
+        Self {
+            _changes: [
+                cx.observe(&providers, |_, providers, cx| {
+                    // Another engine has not listed them yet.
+                    providers.update(cx, ProvidersStore::list_once);
+                    cx.notify();
+                }),
+                cx.observe(&agents, |_, _, cx| cx.notify()),
+                cx.observe(&model, |_, _, cx| cx.notify()),
+            ],
+            providers,
+            agents,
+            model,
+            found,
+        }
+    }
+}
+
+impl Render for ProvidersPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let store = self.providers.read(cx);
         if !store.has_engine() {
-            return Empty::new(
+            return frame(Empty::new(
                 "providers-no-engine",
                 IconName::CircleAlert,
                 text("settings.providers.no_engine"),
-            )
-            .into_any_element();
+            ));
         }
-        let list = match store.all() {
-            None => Label::secondary(text("settings.providers.reading"))
-                .id("providers-reading")
-                .into_any_element(),
-            Some(Err(error)) => {
-                return Empty::new(
+        if let Some(Err(error)) = store.all() {
+            return frame(
+                Empty::new(
                     "providers-unreadable",
                     IconName::CircleAlert,
                     text("settings.providers.unreadable"),
                 )
-                .description(error.clone())
-                .into_any_element();
-            }
-            Some(Ok(providers)) if providers.is_empty() => Label::secondary(text("settings.providers.none"))
-                .id("providers-none")
-                .into_any_element(),
-            Some(Ok(providers)) => {
-                let rows = providers.iter().fold(
-                    ItemGroup::new("providers", text("settings.section.providers")),
-                    |group, provider| group.item(provider_row(settings, provider, cx)),
-                );
-                surface("providers", text("settings.section.providers"), rows, cx)
-            }
-        };
-        let entity = settings.providers.clone();
-        let sign_in = sign_in_buttons(&settings.providers, store);
-        // A sign-in again from a row's menu shows where it stands here too.
-        let offered = KNOWN
-            .iter()
-            .any(|known| known.sign_in.is_some() && store.signed_in(known).is_none());
-        let providers = column()
-            .gap(Space::Md)
-            .child(list)
-            .child(
-                div()
-                    .flex()
-                    .gap(Space::Sm)
-                    .child(
-                        Button::new("add-provider", text("settings.provider.add.open"))
-                            .leading_icon(IconName::Plus)
-                            .on_click(move |_, window, cx| add_provider(&entity, window, cx)),
-                    )
-                    .children(sign_in),
-            )
-            .children(sign_in_line(store, offered, cx))
-            .into_any_element();
-        page(
+                .description(error.clone()),
+            );
+        }
+        frame(page(
             "providers-page",
             text("settings.section.providers"),
             &self.found,
-            std::iter::once(providers).chain(self.own_calls(cx)),
-        )
-        .into_any_element()
+            [
+                providers_section(&self.providers, self.agents.read(cx), cx),
+                own_calls_section(self.model.read(cx), brief_override(store), &self.found),
+            ],
+        ))
     }
+}
+
+/// The AI providers, each with what its last test found and what uses it; adding one, or signing
+/// in to one.
+fn providers_section(providers: &Entity<ProvidersStore>, agents: &AgentsStore, cx: &App) -> AnyElement {
+    let store = providers.read(cx);
+    let list = match store.all() {
+        Some(Ok(listed)) if listed.is_empty() => Label::secondary(text("settings.providers.none"))
+            .id("providers-none")
+            .into_any_element(),
+        Some(Ok(listed)) => {
+            let rows = listed.iter().fold(
+                ItemGroup::new("providers", text("settings.section.providers")),
+                |group, provider| group.item(provider_row(providers, agents, provider, cx)),
+            );
+            surface("providers", text("settings.section.providers"), rows, cx)
+        }
+        // One that cannot be read has a page of its own.
+        None | Some(Err(_)) => Label::secondary(text("settings.providers.reading"))
+            .id("providers-reading")
+            .into_any_element(),
+    };
+    // A sign-in again from a row's menu shows where it stands here too.
+    let offered = KNOWN
+        .iter()
+        .any(|known| known.sign_in.is_some() && store.signed_in(known).is_none());
+    let add = providers.clone();
+    column()
+        .gap(Space::Md)
+        .child(list)
+        .child(
+            div()
+                .flex()
+                .gap(Space::Sm)
+                .child(
+                    Button::new("add-provider", text("settings.provider.add.open"))
+                        .leading_icon(IconName::Plus)
+                        .on_click(move |_, window, cx| add_provider(&add, window, cx)),
+                )
+                .children(sign_in_buttons(providers, store)),
+        )
+        .children(sign_in_line(store, offered, cx))
+        .into_any_element()
+}
+
+/// Gargouille's own calls: the model writing the briefs, the suggested actions and the next
+/// prompts, chosen in `model`; none to choose without a provider. `overridden`: why the briefs do
+/// not take it.
+fn own_calls_section(model: &ModelSelect, overridden: Option<SharedString>, found: &Entity<FoundState>) -> AnyElement {
+    let label = MODEL.title();
+    let description = text("settings.providers.model.description");
+    let description: SharedString = match overridden {
+        Some(why) => format!("{description} {why}").into(),
+        None => description,
+    };
+    let field = Field::new("brief-model-field", label.clone())
+        .description(description)
+        .control(model.select(label));
+    form_section(
+        "own-section",
+        text("settings.providers.own"),
+        column().w(Width::ListPane).child(MODEL.part(found, field)),
+    )
 }
 
 /// A "Sign in with …" for each known provider that has a sign-in and no key from one yet,
@@ -373,10 +330,16 @@ fn sign_in_buttons(providers: &Entity<ProvidersStore>, store: &ProvidersStore) -
 
 /// One provider's row: its name; where it is, the forms it speaks with their models, whether
 /// it takes a key, or why the last test found nothing; what uses it. A click edits it.
-fn provider_row(settings: &Settings, configured: &ConfiguredProvider, cx: &App) -> Item {
+fn provider_row(
+    providers: &Entity<ProvidersStore>,
+    agents: &AgentsStore,
+    configured: &ConfiguredProvider,
+    cx: &App,
+) -> Item {
+    let store = providers.read(cx);
     let provider = &configured.provider;
     let id = provider.id.as_str();
-    let check = settings.providers.read(cx).check_of(id);
+    let check = store.check_of(id);
     let test = match check {
         Some(ProviderCheck::Tested(test)) => Some(test),
         _ => None,
@@ -425,19 +388,19 @@ fn provider_row(settings: &Settings, configured: &ConfiguredProvider, cx: &App) 
         _ => item.description(about.join(" · ")),
     };
     let edit = {
-        let (providers, id) = (settings.providers.clone(), id.to_owned());
+        let (providers, id) = (providers.clone(), id.to_owned());
         move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
             edit_provider(&providers, &id, Focus::Name, window, cx);
         }
     };
-    let users = users(settings.providers.read(cx), settings.agents.read(cx), id);
+    let users = users(store, agents, id);
     let used: SharedString = if users.is_empty() {
         text("settings.provider.not_used")
     } else {
         users.join(", ").into()
     };
     item.on_click(edit)
-        .context_menu(provider_menu(&settings.providers, id, signed_in))
+        .context_menu(provider_menu(providers, id, signed_in))
         .action(note(eid("provider-used", id), used))
         // The menu's button keeps its click: the row's dialog stays closed.
         .action(DropdownMenu::new(
@@ -448,6 +411,6 @@ fn provider_row(settings: &Settings, configured: &ConfiguredProvider, cx: &App) 
             )
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm),
-            provider_menu(&settings.providers, id, signed_in),
+            provider_menu(providers, id, signed_in),
         ))
 }
