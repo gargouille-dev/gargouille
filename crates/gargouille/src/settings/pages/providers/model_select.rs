@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use gargouille_engine::{FormTest, ModelChoice};
+use gargouille_engine::{ConfiguredProvider, FormTest, ModelChoice};
 use gargouille_ui::{IndexPath, SearchableListItem, SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, SharedString, Subscription, Window};
@@ -33,14 +33,16 @@ impl SearchableListItem for ModelOption {
 
 /// What the briefs' select offers: none first, then each provider's models, in the providers'
 /// order, as its last test listed them form by form (a model listed in two forms once, in the
-/// first); the one chosen among them even when no test lists it. Also the option to show as chosen.
-fn model_options(store: &ProvidersStore) -> (Vec<ModelOption>, Option<ModelChoice>) {
-    let providers = match store.all() {
-        Some(Ok(providers)) if !providers.is_empty() => providers,
+/// first); the one `chosen` among them even when no test lists it. Also the option to show as chosen.
+fn model_options<'a>(
+    providers: &[ConfiguredProvider],
+    check_of: impl Fn(&str) -> Option<&'a ProviderCheck>,
+    chosen: Option<&ModelChoice>,
+) -> (Vec<ModelOption>, Option<ModelChoice>) {
+    if providers.is_empty() {
         // Nothing to choose from: the select says so.
-        _ => return (Vec::new(), None),
-    };
-    let chosen = store.own_model();
+        return (Vec::new(), None);
+    }
     let mut options = vec![ModelOption {
         title: text("settings.providers.model.none"),
         choice: None,
@@ -49,7 +51,7 @@ fn model_options(store: &ProvidersStore) -> (Vec<ModelOption>, Option<ModelChoic
     for configured in providers {
         let provider = &configured.provider;
         let mut listed: Vec<ModelChoice> = Vec::new();
-        if let Some(ProviderCheck::Tested(test)) = store.check_of(&provider.id) {
+        if let Some(ProviderCheck::Tested(test)) = check_of(&provider.id) {
             let mut seen = HashSet::new();
             for form in SHOWN_FORMS {
                 let FormTest::Speaks { models: found } = test.form(form) else {
@@ -85,7 +87,11 @@ fn model_options(store: &ProvidersStore) -> (Vec<ModelOption>, Option<ModelChoic
 
 /// What the select offers as `providers` stand, and the row to show as chosen.
 fn options_of(providers: &ProvidersStore) -> (Vec<ModelOption>, Option<IndexPath>) {
-    let (options, chosen) = model_options(providers);
+    let listed = match providers.all() {
+        Some(Ok(listed)) => listed.as_slice(),
+        _ => &[],
+    };
+    let (options, chosen) = model_options(listed, |id| providers.check_of(id), providers.own_model());
     let index = options
         .iter()
         .position(|option| *option.value() == chosen)
@@ -164,5 +170,94 @@ impl ModelSelect {
         Select::new("brief-model-select", &self.state, label)
             .placeholder(text("settings.providers.model.no_provider"))
             .disabled(self.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gargouille_engine::{ProviderConfig, ProviderTest};
+
+    use super::*;
+
+    fn provider(id: &str, name: &str) -> ConfiguredProvider {
+        ConfiguredProvider {
+            provider: ProviderConfig {
+                id: id.into(),
+                name: name.into(),
+                url: "https://llm.example.com".into(),
+                forms: Vec::new(),
+                sign_in: None,
+            },
+            has_key: true,
+        }
+    }
+
+    fn model(provider: &str, model: &str) -> ModelChoice {
+        ModelChoice {
+            provider: provider.into(),
+            model: model.into(),
+            form: None,
+            // As the user wrote it by hand.
+            max_tokens: Some(1000),
+        }
+    }
+
+    /// A test that found the models `both` in the two forms, and `openai` in `OpenAI`'s only.
+    fn tested(both: &str, openai: &str) -> ProviderCheck {
+        ProviderCheck::Tested(ProviderTest {
+            openai: FormTest::Speaks {
+                models: vec![both.into(), openai.into()],
+            },
+            anthropic: FormTest::Speaks {
+                models: vec![both.into()],
+            },
+        })
+    }
+
+    fn titles(options: &[ModelOption]) -> Vec<&str> {
+        options.iter().map(|option| option.title.as_ref()).collect()
+    }
+
+    #[test]
+    fn a_model_listed_in_two_forms_is_offered_once_after_none() {
+        let check = tested("large", "small");
+        let (options, shown) = model_options(&[provider("acme", "Acme")], |_| Some(&check), None);
+        assert_eq!(titles(&options), ["None", "Acme · large", "Acme · small"]);
+        assert_eq!(shown, None);
+    }
+
+    #[test]
+    fn the_model_chosen_is_offered_even_when_no_test_lists_it() {
+        let chosen = model("acme", "retired");
+        let providers = [provider("acme", "Acme"), provider("other", "Other")];
+        // Not tested yet, then tested without it.
+        let (options, shown) = model_options(&providers, |_| None, Some(&chosen));
+        assert_eq!(titles(&options), ["None", "Acme · retired"]);
+        assert_eq!(shown.as_ref(), Some(&chosen));
+        let check = tested("large", "small");
+        let of_acme = |id: &str| (id == "acme").then_some(&check);
+        let (options, shown) = model_options(&providers, of_acme, Some(&chosen));
+        assert_eq!(
+            titles(&options),
+            ["None", "Acme · large", "Acme · small", "Acme · retired"]
+        );
+        assert_eq!(shown.as_ref(), Some(&chosen));
+    }
+
+    #[test]
+    fn the_model_chosen_is_offered_as_it_is_written() {
+        let chosen = model("acme", "large");
+        let check = tested("large", "small");
+        let (options, _) = model_options(&[provider("acme", "Acme")], |_| Some(&check), Some(&chosen));
+        assert_eq!(options.len(), 3, "once");
+        assert_eq!(options[1].value(), &Some(chosen), "choosing it again writes nothing");
+    }
+
+    #[test]
+    fn a_model_of_a_provider_that_is_gone_is_not_shown_and_without_a_provider_nothing_is() {
+        let chosen = model("gone", "large");
+        let (options, shown) = model_options(&[provider("acme", "Acme")], |_| None, Some(&chosen));
+        assert_eq!((titles(&options), shown), (vec!["None"], None));
+        assert_eq!(model_options(&[], |_| None, Some(&chosen)), (Vec::new(), None));
     }
 }

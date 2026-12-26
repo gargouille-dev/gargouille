@@ -118,20 +118,17 @@ pub(in crate::settings) fn settings_of(providers: &ProvidersStore) -> Vec<Settin
     known.then_some(MODEL).into_iter().collect()
 }
 
-/// Why the briefs do not take the model of the select, when they do not: a model of their own in
-/// `providers.toml`, or theirs left out there.
-fn brief_override(providers: &ProvidersStore) -> Option<SharedString> {
-    if providers.briefs_off() {
+/// Why the briefs do not take the model of the select, when they do not: they are `off` in
+/// `providers.toml`, or it gives them a model of their `own` (its provider's name, then its).
+fn brief_override(off: bool, own: Option<(&str, &str)>) -> Option<SharedString> {
+    if off {
         return Some(text("settings.providers.model.brief_off"));
     }
-    let own = providers.briefs_own_model()?;
-    let provider = providers
-        .get(&own.provider)
-        .map_or(own.provider.as_str(), |provider| provider.provider.name.as_str());
+    let (provider, model) = own?;
     Some(
         rust_i18n::t!(
             "settings.providers.model.brief_own",
-            model = format!("{provider} · {}", own.model)
+            model = format!("{provider} · {model}")
         )
         .into_owned()
         .into(),
@@ -211,13 +208,20 @@ impl Render for ProvidersPage {
                 .description(error.clone()),
             );
         }
+        let own = store.briefs_own_model().map(|own| {
+            let provider = store.get(&own.provider);
+            // Its provider's id, when it is not listed.
+            let name = provider.map_or(own.provider.as_str(), |provider| provider.provider.name.as_str());
+            (name, own.model.as_str())
+        });
+        let overridden = brief_override(store.briefs_off(), own);
         frame(page(
             "providers-page",
             text("settings.section.providers"),
             &self.found,
             [
                 providers_section(&self.providers, self.agents.read(cx), cx),
-                own_calls_section(self.model.read(cx), brief_override(store), &self.found),
+                own_calls_section(self.model.read(cx), overridden, &self.found),
             ],
         ))
     }
@@ -413,4 +417,21 @@ fn provider_row(
             .size(ControlSize::Sm),
             provider_menu(providers, id, signed_in),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_briefs_say_why_they_do_not_take_the_model_chosen() {
+        assert_eq!(brief_override(false, None), None);
+        let own = brief_override(false, Some(("Acme", "large")));
+        assert!(own.is_some_and(|why| why.contains("Acme · large")));
+        let off = brief_override(true, Some(("Acme", "large")));
+        assert!(
+            off.is_some_and(|why| !why.contains("Acme")),
+            "off, whatever their model"
+        );
+    }
 }
