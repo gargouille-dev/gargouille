@@ -560,6 +560,7 @@ pub fn entry(number: u64, reason: Reason) -> FeedEntry {
             created_at: None,
             updated_at: Timestamp(1000 + i64::try_from(number).unwrap()),
             labels: Vec::new(),
+            stack: None,
             ext: None,
             author_avatar: None,
         },

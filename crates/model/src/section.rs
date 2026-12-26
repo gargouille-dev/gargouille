@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ItemKey, Timestamp};
+use crate::{ItemKey, ItemState, StackProgress, Timestamp};
 
 /// One part of an item's details, as its panel shows it. A kind fills the sections it has; the
 /// app renders every section the same way, whichever kind filled it.
@@ -28,6 +28,85 @@ pub enum Section {
     /// What happened to it, as its source tells: a review asked, an approval, a push, a label
     /// added. The latest [`LATEST_EVENTS`] at most, oldest first; comments are the discussion's.
     Events(Vec<SourceEvent>),
+    /// The changes of a stack: what a stack's own details say.
+    Stack(Stack),
+    /// The stack a change is in, and its place there.
+    InStack(StackPlace),
+}
+
+/// A stack of changes, each made on the one before: the first goes into `base`, and they are
+/// merged from there up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stack {
+    /// The branch the first change goes into.
+    pub base: String,
+    /// Whether it is still open: something of it is left to merge.
+    pub open: bool,
+    /// Its changes, in the order they are merged.
+    pub changes: Vec<StackedChange>,
+}
+
+impl Stack {
+    /// Its state: open, merged once every change of it is, else closed.
+    #[must_use]
+    pub fn state(&self) -> ItemState {
+        let progress = self.progress();
+        if self.open {
+            ItemState::Open
+        } else if progress.changes > 0 && progress.merged == progress.changes {
+            ItemState::Merged
+        } else {
+            ItemState::Closed
+        }
+    }
+
+    /// How far it is.
+    #[must_use]
+    pub fn progress(&self) -> StackProgress {
+        let count = |changes: usize| u32::try_from(changes).unwrap_or(u32::MAX);
+        let merged = self.changes.iter().filter(|change| change.state == ItemState::Merged);
+        StackProgress {
+            changes: count(self.changes.len()),
+            merged: count(merged.count()),
+        }
+    }
+}
+
+/// One change of a [`Stack`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackedChange {
+    /// The change.
+    pub key: ItemKey,
+    /// Its title, as written by its author (untrusted).
+    pub title: String,
+    /// Its state.
+    pub state: ItemState,
+    /// Where its checks stand, all of them together; `None` when it has none, or when its source
+    /// did not say.
+    pub checks: Option<StackedChecks>,
+}
+
+/// Where the checks of a [`StackedChange`] stand, all of them together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StackedChecks {
+    /// None failed, some still run.
+    Running,
+    /// One at least failed.
+    Failed,
+    /// They all passed.
+    Passed,
+}
+
+/// A change's place in its [`Stack`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackPlace {
+    /// The stack.
+    pub stack: ItemKey,
+    /// Its place among the stack's changes in the order they are merged, from 1.
+    pub position: u32,
+    /// How many changes the stack holds.
+    pub size: u32,
 }
 
 /// Something that happened to an item, as its source tells.

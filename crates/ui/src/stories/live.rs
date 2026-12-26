@@ -164,7 +164,9 @@ impl ReferenceResolver for SampleResolver {
             if home.is_some_and(|home| *home == Container::from(&key)) {
                 match key.item() {
                     Which::Change(number) if key.kind() == "gitlab" => written.push(format!("!{number}")),
-                    Which::Issue(number) | Which::Change(number) => written.push(format!("#{number}")),
+                    Which::Issue(number) | Which::Change(number) | Which::Stack(number) => {
+                        written.push(format!("#{number}"));
+                    }
                     Which::Ticket(_) => {}
                 }
             }

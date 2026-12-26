@@ -15,6 +15,7 @@ use crate::ItemType;
 /// | issue | `github:github.com/acme/widget#12` |
 /// | pull or merge request | `gitlab:gitlab.acme.com/group/app!34` |
 /// | ticket | `jira:issues.redhat.com/OCPBUGS-1` |
+/// | stack of changes | `github:github.com/acme/widget^56` |
 ///
 /// The `!` for changes is the canonical marker for every kind (GitHub shows `#12` for a pull
 /// request too); how a key is *displayed* is the kind's business.
@@ -35,6 +36,8 @@ pub enum ItemRef {
     Change(u64),
     /// A ticket, by its key (`OCPBUGS-1`); its container is the key's own prefix.
     Ticket(String),
+    /// A stack of changes, by its own number.
+    Stack(u64),
 }
 
 /// What items are in: a repository, a project, a Jira project key. A bare reference (`#12`) means
@@ -102,6 +105,12 @@ impl ItemKey {
         Self::new(kind, host, "", ItemRef::Ticket(key.to_owned()))
     }
 
+    /// A stack of changes in `path` on `host`: changes each made on the one before.
+    #[must_use]
+    pub fn stack(kind: &str, host: &str, path: &str, number: u64) -> Self {
+        Self::new(kind, host, path, ItemRef::Stack(number))
+    }
+
     fn new(kind: &str, host: &str, path: &str, item: ItemRef) -> Self {
         Self {
             kind: kind.to_owned(),
@@ -135,7 +144,7 @@ impl ItemKey {
     pub fn container(&self) -> &str {
         match &self.item {
             ItemRef::Ticket(ticket) => ticket.split('-').next().unwrap_or(ticket),
-            ItemRef::Issue(_) | ItemRef::Change(_) => &self.path,
+            ItemRef::Issue(_) | ItemRef::Change(_) | ItemRef::Stack(_) => &self.path,
         }
     }
 
@@ -153,6 +162,7 @@ impl ItemKey {
             ItemRef::Issue(_) => ItemType::Issue,
             ItemRef::Change(_) => ItemType::PullRequest,
             ItemRef::Ticket(_) => ItemType::Ticket,
+            ItemRef::Stack(_) => ItemType::Stack,
         }
     }
 }
@@ -164,6 +174,7 @@ impl fmt::Display for ItemKey {
             ItemRef::Issue(number) => write!(f, "{kind}:{host}/{path}#{number}"),
             ItemRef::Change(number) => write!(f, "{kind}:{host}/{path}!{number}"),
             ItemRef::Ticket(key) => write!(f, "{kind}:{host}/{key}"),
+            ItemRef::Stack(number) => write!(f, "{kind}:{host}/{path}^{number}"),
         }
     }
 }
@@ -196,6 +207,9 @@ impl FromStr for ItemKey {
         } else if let Some(parsed) = numbered('!') {
             let (path, number) = parsed?;
             (ItemRef::Change(number), path)
+        } else if let Some(parsed) = numbered('^') {
+            let (path, number) = parsed?;
+            (ItemRef::Stack(number), path)
         } else if rest.contains('/') {
             return Err(error("a container without an item"));
         } else {
@@ -228,12 +242,17 @@ mod tests {
         assert_eq!(ItemKey::issue("k", "h", "a/b", 1).item_type(), ItemType::Issue);
         assert_eq!(ItemKey::change("k", "h", "a/b", 1).item_type(), ItemType::PullRequest);
         assert_eq!(ItemKey::ticket("k", "h", "AB-1").item_type(), ItemType::Ticket);
+        assert_eq!(ItemKey::stack("k", "h", "a/b", 1).item_type(), ItemType::Stack);
     }
 
     #[test]
     fn a_container_is_the_path_or_a_tickets_project() {
         assert_eq!(
             ItemKey::issue("github", "github.com", "acme/widget", 1).container(),
+            "acme/widget"
+        );
+        assert_eq!(
+            ItemKey::stack("github", "github.com", "acme/widget", 1).container(),
             "acme/widget"
         );
         assert_eq!(
@@ -268,6 +287,10 @@ mod tests {
                 ItemKey::ticket("jira", "issues.redhat.com", "OCPBUGS-1"),
                 "jira:issues.redhat.com/OCPBUGS-1",
             ),
+            (
+                ItemKey::stack("github", "github.com", "acme/widget", 56),
+                "github:github.com/acme/widget^56",
+            ),
         ] {
             assert_eq!(key.to_string(), text);
             assert_eq!(text.parse::<ItemKey>().unwrap(), key);
@@ -291,6 +314,8 @@ mod tests {
             "github:github.com",
             "github:github.com/acme/widget#x",
             "github:github.com/#1",
+            "github:github.com/^1",
+            "github:github.com/acme/widget^x",
             "github:github.com/acme/widget",
         ] {
             assert!(text.parse::<ItemKey>().is_err(), "{text:?} was accepted");

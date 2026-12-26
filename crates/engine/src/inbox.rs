@@ -408,6 +408,7 @@ mod tests {
                     created_at: None,
                     updated_at: Timestamp(100),
                     labels: Vec::new(),
+                    stack: None,
                     ext: None,
                     author_avatar: None,
                 },

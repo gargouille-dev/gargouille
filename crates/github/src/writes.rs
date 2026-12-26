@@ -18,6 +18,10 @@ use crate::GitHubConnector;
 /// user's choice: offered with an empty reviewer), a rerun per failed Actions run and, for who
 /// may push, each ended Actions check run again.
 pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
+    // A stack has no conversation and no inbox: what is done is done to its pull requests.
+    if matches!(item.key.item(), ItemRef::Stack(_)) {
+        return Vec::new();
+    }
     let state = item.state;
     let mut actions = vec![Action::MarkDone, Action::Comment { body: String::new() }];
     let open = state.may_be_open();
@@ -309,7 +313,7 @@ fn same_forge_reference(connector: &GitHubConnector, issue: &ItemKey, change: &I
 fn repository_and_number(key: &ItemKey) -> Result<(&str, u64)> {
     match key.item() {
         ItemRef::Change(number) | ItemRef::Issue(number) => Ok((key.path(), *number)),
-        ItemRef::Ticket(_) => Err(Error::Unsupported),
+        ItemRef::Ticket(_) | ItemRef::Stack(_) => Err(Error::Unsupported),
     }
 }
 

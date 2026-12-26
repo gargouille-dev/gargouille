@@ -1,5 +1,8 @@
 //! The parts of GitHub's REST responses we read.
 
+use std::collections::HashMap;
+
+use gargouille_model::ItemState;
 use serde::{Deserialize, Deserializer};
 
 /// A field GitHub may send as `null` as well as leave out: both mean its default.
@@ -127,6 +130,97 @@ pub(crate) struct Pull {
     pub requested_teams: Vec<Team>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub body: String,
+    /// The stack it is in.
+    pub stack: Option<PullStack>,
+}
+
+/// The stack a pull request is in, as the pull request says it.
+#[derive(Debug, Deserialize)]
+pub(crate) struct PullStack {
+    pub number: u64,
+    /// From 1, the bottom.
+    pub position: u32,
+    pub size: u32,
+}
+
+/// A stack of pull requests.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Stack {
+    pub number: u64,
+    pub base: StackBase,
+    pub open: bool,
+    pub created_at: Option<String>,
+    /// From the bottom up.
+    pub pull_requests: Vec<StackedPull>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct StackBase {
+    #[serde(rename = "ref")]
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct StackedPull {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub draft: bool,
+    pub merged_at: Option<String>,
+}
+
+impl StackedPull {
+    pub fn state(&self) -> ItemState {
+        pull_state(&self.state, self.draft, self.merged_at.is_some())
+    }
+}
+
+/// The state of a pull request, as REST says it in three fields.
+pub(crate) fn pull_state(state: &str, draft: bool, merged: bool) -> ItemState {
+    if merged {
+        ItemState::Merged
+    } else if state == "closed" {
+        ItemState::Closed
+    } else if draft {
+        ItemState::Draft
+    } else {
+        ItemState::Open
+    }
+}
+
+/// The answer to the query of where the checks of a stack's pull requests stand: each under an
+/// alias of its own.
+#[derive(Debug, Deserialize)]
+pub(crate) struct StackChecks {
+    pub data: Option<StackChecksData>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct StackChecksData {
+    pub repository: Option<HashMap<String, Option<StackChecksPull>>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct StackChecksPull {
+    pub number: u64,
+    pub commits: Nodes<StackCommitNode>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct StackCommitNode {
+    pub commit: StackCommit,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StackCommit {
+    pub status_check_rollup: Option<StackRollup>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct StackRollup {
+    pub state: String,
 }
 
 #[derive(Debug, Deserialize)]

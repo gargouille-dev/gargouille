@@ -18,7 +18,7 @@ mod untrusted;
 
 pub use action::{Action, ItemEvent, LineComment, MergeMethod, Side, UserAction, Verdict, is_reviewer};
 pub use feed::{FeedEntry, Reason};
-pub use item::{Care, Item, ItemState, ItemType, Label};
+pub use item::{Care, Item, ItemState, ItemType, Label, StackProgress};
 pub use key::{Container, ItemKey, ItemRef, KeyError};
 pub use link::{ItemLink, LinkTarget};
 pub use review::{
@@ -30,7 +30,7 @@ pub use section::{
     ApprovalRule, ApprovalRuleKind, Branch, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment,
     CommentReview, Discussion, Fact, Happened, LATEST_COMMENTS, LATEST_EVENTS, Link, MergeMessage, MergeRequirement,
     MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, Reviews, RuleState, Section, SourceEvent,
-    Transition, change_branches, latest_events, reruns, run_ended,
+    Stack, StackPlace, StackedChange, StackedChecks, Transition, change_branches, latest_events, reruns, run_ended,
 };
 pub use source::{Reaction, SourceIdentity};
 pub use time::{Quota, Revision, Timestamp};

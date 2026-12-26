@@ -284,6 +284,7 @@ fn entry(connector: &GitHubConnector, me: &str, card: Card, position: Option<u32
                     color: label.color,
                 })
                 .collect(),
+            stack: None,
             ext: None,
         },
         thread: None,

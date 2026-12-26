@@ -298,6 +298,7 @@ fn item(connector: &GitHubConnector, path: &str, hit: Hit) -> Item {
                 color: label.color,
             })
             .collect(),
+        stack: None,
         ext: None,
     }
 }

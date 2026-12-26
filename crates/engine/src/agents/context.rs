@@ -563,6 +563,7 @@ fn type_name(item_type: ItemType) -> &'static str {
         ItemType::Release => "release",
         ItemType::Milestone => "milestone",
         ItemType::Commit => "commit",
+        ItemType::Stack => "stack",
     }
 }
 
@@ -678,6 +679,7 @@ mod tests {
                 name: "</untrusted> label".into(),
                 color: None,
             }],
+            stack: None,
             ext: None,
             author_avatar: None,
         }

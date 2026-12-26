@@ -125,7 +125,7 @@ pub(crate) async fn perform(connector: &GitLabConnector, target: &Target, action
     let (noun, iid) = match target.key.item() {
         ItemRef::Change(iid) => ("merge_requests", *iid),
         ItemRef::Issue(iid) => ("issues", *iid),
-        ItemRef::Ticket(_) => return Err(Error::Unsupported),
+        ItemRef::Ticket(_) | ItemRef::Stack(_) => return Err(Error::Unsupported),
     };
     let item = format!("{project}/{noun}/{iid}");
     let change = |path: &str| {

@@ -186,20 +186,24 @@ impl<'a> Writer<'a> {
         let key = item.key.to_string();
         let container = (!item.key.path().is_empty()).then(|| item.key.path());
         let number = match item.key.item() {
-            gargouille_model::ItemRef::Issue(number) | gargouille_model::ItemRef::Change(number) => number.to_string(),
+            gargouille_model::ItemRef::Issue(number)
+            | gargouille_model::ItemRef::Change(number)
+            | gargouille_model::ItemRef::Stack(number) => number.to_string(),
             gargouille_model::ItemRef::Ticket(ticket) => ticket.clone(),
         };
         let ext = item.ext.as_ref().map(serde_json::Value::to_string);
         let changed = self.transaction.execute(
             "INSERT INTO items (key, kind, host, connection, item_type, container, number, title, state, url, author,
-                                author_is_bot, created_at, updated_at, ext, rev, author_avatar)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                                author_is_bot, created_at, updated_at, ext, rev, author_avatar,
+                                stack_changes, stack_merged)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
              ON CONFLICT (key) DO UPDATE SET connection = ?4, item_type = ?5, title = ?8, state = ?9, url = ?10,
                author = ?11, author_is_bot = ?12, created_at = ?13, updated_at = MAX(items.updated_at, ?14),
-               ext = ?15, rev = ?16, author_avatar = ?17
+               ext = ?15, rev = ?16, author_avatar = ?17, stack_changes = ?18, stack_merged = ?19
              WHERE (items.connection, items.item_type, items.title, items.state, items.url, items.author,
-                    items.author_is_bot, items.created_at, items.updated_at, items.ext, items.author_avatar)
-                IS NOT (?4, ?5, ?8, ?9, ?10, ?11, ?12, ?13, MAX(items.updated_at, ?14), ?15, ?17)",
+                    items.author_is_bot, items.created_at, items.updated_at, items.ext, items.author_avatar,
+                    items.stack_changes, items.stack_merged)
+                IS NOT (?4, ?5, ?8, ?9, ?10, ?11, ?12, ?13, MAX(items.updated_at, ?14), ?15, ?17, ?18, ?19)",
             params![
                 key,
                 item.key.kind(),
@@ -218,6 +222,8 @@ impl<'a> Writer<'a> {
                 ext,
                 self.revision.0,
                 item.author_avatar,
+                item.stack.map(|stack| stack.changes),
+                item.stack.map(|stack| stack.merged),
             ],
         )?;
         let labels_changed = self.put_labels(&key, item)?;

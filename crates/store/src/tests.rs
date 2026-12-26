@@ -52,6 +52,7 @@ fn item(number: u64, updated_at: i64) -> Item {
             name: "bug".into(),
             color: Some("d73a4a".into()),
         }],
+        stack: None,
         ext: Some(serde_json::json!({"draft": false})),
         author_avatar: None,
     }
@@ -2673,4 +2674,26 @@ fn a_connections_repositories_are_cached_and_replaced_whole() {
         store.read(|r| r.repositories("gitlab")).unwrap().unwrap().repositories,
         listed(&["group/app"])
     );
+}
+
+#[test]
+fn a_stack_keeps_how_far_it_is_and_says_when_it_moves() {
+    use gargouille_model::{ItemType, StackProgress};
+
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let stack = |merged| Item {
+        key: ItemKey::stack("github", "github.com", "acme/widget", 56),
+        item_type: ItemType::Stack,
+        stack: Some(StackProgress { changes: 3, merged }),
+        ..item(1, 100)
+    };
+    store.write(|w| w.put_item(&stack(1))).unwrap();
+    let read = store.read(|r| r.item(&stack(1).key)).unwrap();
+    assert_eq!(read, Some(stack(1)));
+
+    let ((), same) = store.write(|w| w.put_item(&stack(1))).unwrap();
+    assert!(same.changes.is_empty(), "the same progress changes nothing");
+    let ((), moved) = store.write(|w| w.put_item(&stack(2))).unwrap();
+    assert!(moved.changes.iter().any(|change| change.entity == Entity::Item));
 }

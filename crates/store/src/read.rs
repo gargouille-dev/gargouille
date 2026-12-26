@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use gargouille_model::agent::ConfigValue;
 use gargouille_model::{
-    Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Reviews, Revision, Section, Timestamp,
+    Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Reviews, Revision, Section, StackProgress,
+    Timestamp,
 };
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
@@ -164,10 +165,11 @@ pub(crate) fn revision(connection: &Connection) -> Result<Revision> {
 
 pub(crate) const ITEM_COLUMNS: &str =
     "items.key, items.connection, items.item_type, items.title, items.state, items.url,
-     items.author, items.author_is_bot, items.created_at, items.updated_at, items.ext, items.author_avatar";
+     items.author, items.author_is_bot, items.created_at, items.updated_at, items.ext, items.author_avatar,
+     items.stack_changes, items.stack_merged";
 
 /// How many columns [`ITEM_COLUMNS`] holds: what a query reads after them starts there.
-pub(crate) const ITEM_WIDTH: usize = 12;
+pub(crate) const ITEM_WIDTH: usize = 14;
 
 /// The labels of the items whose keys `?1` lists (a JSON array).
 pub(crate) const LABELS_OF: &str =
@@ -718,6 +720,10 @@ pub(crate) fn item_from(row: &Row<'_>, at: usize) -> Result<Item> {
         created_at: row.get::<_, Option<i64>>(at + 8)?.map(Timestamp),
         updated_at: Timestamp(row.get(at + 9)?),
         labels: Vec::new(),
+        stack: row
+            .get::<_, Option<u32>>(at + 12)?
+            .zip(row.get::<_, Option<u32>>(at + 13)?)
+            .map(|(changes, merged)| StackProgress { changes, merged }),
         ext: ext
             .map(|ext| serde_json::from_str(&ext))
             .transpose()

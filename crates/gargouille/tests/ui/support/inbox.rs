@@ -116,7 +116,9 @@ pub fn numbers(keys: &[ItemKey]) -> Vec<u64> {
     keys.iter()
         .map(|key| match key.item() {
             gargouille_model::ItemRef::Change(number) | gargouille_model::ItemRef::Issue(number) => *number,
-            other @ gargouille_model::ItemRef::Ticket(_) => panic!("not a number: {other:?}"),
+            other @ (gargouille_model::ItemRef::Ticket(_) | gargouille_model::ItemRef::Stack(_)) => {
+                panic!("not a number: {other:?}")
+            }
         })
         .collect()
 }

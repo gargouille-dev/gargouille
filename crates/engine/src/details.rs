@@ -586,6 +586,7 @@ mod tests {
             created_at: None,
             updated_at: Timestamp(version),
             labels: Vec::new(),
+            stack: None,
             ext: None,
             author_avatar: None,
         }

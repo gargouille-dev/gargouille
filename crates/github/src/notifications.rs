@@ -257,7 +257,7 @@ fn item(
         };
         let number = match key.item() {
             gargouille_model::ItemRef::Change(number) | gargouille_model::ItemRef::Issue(number) => *number,
-            gargouille_model::ItemRef::Ticket(_) => 0,
+            gargouille_model::ItemRef::Ticket(_) | gargouille_model::ItemRef::Stack(_) => 0,
         };
         return Item {
             url: format!("{}/{segment}/{number}", notification.repository.html_url),
@@ -271,6 +271,7 @@ fn item(
             created_at: None,
             updated_at: notified_at,
             labels: Vec::new(),
+            stack: None,
             ext: None,
             author_avatar: None,
         };
@@ -317,6 +318,7 @@ pub(crate) fn subject_item(
                 color: label.color.clone(),
             })
             .collect(),
+        stack: None,
         ext: None,
     }
 }

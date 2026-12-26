@@ -305,6 +305,7 @@ pub(crate) fn item(connector: &GitLabConnector, item_type: ItemType, project: &s
             .into_iter()
             .map(|name| Label { name, color: None })
             .collect(),
+        stack: None,
         ext: None,
     }
 }

@@ -1,6 +1,6 @@
 //! GitHub's references in a text: its links, `owner/repo#12`, and `#12` in the home repository.
-//! A number is an issue or a pull request, which GitHub's text does not tell apart: both are
-//! candidates, the issue first.
+//! A number is an issue, a pull request or a stack of them, which GitHub's text does not tell
+//! apart: all are candidates, the issue first.
 
 use std::sync::LazyLock;
 
@@ -14,11 +14,12 @@ static QUALIFIED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)#([0-9]+)\b").expect("a valid pattern"));
 static BARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#([0-9]+)\b").expect("a valid pattern"));
 
-/// An issue or a pull request numbered `number` in `path` on `host`.
-fn either(host: &str, path: &str, number: u64) -> Vec<ItemKey> {
+/// An issue, a pull request or a stack numbered `number` in `path` on `host`.
+fn numbered(host: &str, path: &str, number: u64) -> Vec<ItemKey> {
     vec![
         ItemKey::issue(KIND, host, path, number),
         ItemKey::change(KIND, host, path, number),
+        ItemKey::stack(KIND, host, path, number),
     ]
 }
 
@@ -34,7 +35,7 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
         let candidates = context
             .hosts_of(KIND, "github.com")
             .iter()
-            .flat_map(|host| either(host, &path, number))
+            .flat_map(|host| numbered(host, &path, number))
             .collect();
         found.push(Found {
             range: whole.range(),
@@ -50,7 +51,7 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
             let Ok(number) = capture[1].parse() else { continue };
             found.push(Found {
                 range: whole.range(),
-                candidates: either(&home.host, &home.path, number),
+                candidates: numbered(&home.host, &home.path, number),
             });
         }
     }
@@ -100,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn a_qualified_reference_is_an_issue_or_a_pull_request() {
+    fn a_qualified_reference_is_an_issue_a_pull_request_or_a_stack() {
         let found = spans("see acme/widget#12", &ReferenceContext::default());
         assert_eq!(
             found,
@@ -108,7 +109,8 @@ mod tests {
                 "acme/widget#12".to_owned(),
                 vec![
                     "github:github.com/acme/widget#12".to_owned(),
-                    "github:github.com/acme/widget!12".to_owned()
+                    "github:github.com/acme/widget!12".to_owned(),
+                    "github:github.com/acme/widget^12".to_owned()
                 ]
             )]
         );
@@ -145,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn an_issue_and_a_pull_request_are_written_with_a_hash_and_read_back() {
+    fn an_issue_a_pull_request_and_a_stack_are_written_with_a_hash_and_read_back() {
         let context = ReferenceContext {
             hosts: vec![SourceHost {
                 kind: KIND.into(),
@@ -161,6 +163,7 @@ mod tests {
         for key in [
             ItemKey::issue(KIND, "acme.ghe.com", "acme/widget", 12),
             ItemKey::change(KIND, "acme.ghe.com", "acme/widget", 12),
+            ItemKey::stack(KIND, "acme.ghe.com", "acme/widget", 12),
         ] {
             let written = GitHub.reference(&key);
             assert_eq!(written, "acme/widget#12", "{key}");

@@ -263,7 +263,7 @@ impl GitLabConnector {
         let (segment, item_type, iid) = match *key.item() {
             ItemRef::Change(iid) => ("merge_requests", gargouille_model::ItemType::MergeRequest, iid),
             ItemRef::Issue(iid) => ("issues", gargouille_model::ItemType::Issue, iid),
-            ItemRef::Ticket(_) => return Ok(None),
+            ItemRef::Ticket(_) | ItemRef::Stack(_) => return Ok(None),
         };
         // The key may come from untrusted text: a project's path (groups nest), no dot segment.
         if key.kind() != KIND || key.host() != self.host || !gargouille_source::is_safe_path(key.path(), 2..=MAX_DEPTH)
@@ -487,7 +487,7 @@ impl Connector for GitLabConnector {
             let base = match key.item() {
                 ItemRef::Change(iid) => details::merge_request_path(key.path(), *iid),
                 ItemRef::Issue(iid) => details::issue_path(key.path(), *iid),
-                ItemRef::Ticket(_) => return Err(Error::Unsupported),
+                ItemRef::Ticket(_) | ItemRef::Stack(_) => return Err(Error::Unsupported),
             };
             let Some(start) = details::start(self.read.as_ref(), &base, cached).await? else {
                 return Ok(Fetched::Unchanged);
@@ -507,7 +507,7 @@ impl Connector for GitLabConnector {
                 ItemRef::Issue(iid) => {
                     details::issue(self.read.as_ref(), &self.host, key.path(), *iid, me.as_deref(), start).await?
                 }
-                ItemRef::Ticket(_) => return Err(Error::Unsupported),
+                ItemRef::Ticket(_) | ItemRef::Stack(_) => return Err(Error::Unsupported),
             };
             // Its uploads, written relative to the project, absolute: shown and read as images.
             let (site, project) = (self.site(), key.path());
