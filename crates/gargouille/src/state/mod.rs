@@ -20,9 +20,12 @@ mod agents;
 mod clones;
 mod errors;
 mod facts;
+#[cfg(test)]
+mod fixture;
 mod git;
 mod groups;
 mod live;
+mod providers;
 mod review;
 mod sessions;
 mod views;
@@ -51,6 +54,7 @@ pub use self::git::{DiffPair, DiffRead, FileChange};
 pub use self::groups::Group;
 pub(crate) use self::groups::{GROUPS, move_to, moves};
 pub use self::live::{ASK_AGAIN, LiveItems, SUGGESTED};
+pub(crate) use self::providers::{ProviderCheck, ProvidersStore, SignInState, SigningIn};
 pub use self::review::{ChangesRead, ReviewFiles, ReviewModel};
 pub use self::sessions::{
     SessionList, SessionModel, SessionRow, TRANSCRIPT_PAGE, agent_for, background_count, subagent_state,

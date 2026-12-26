@@ -15,6 +15,7 @@ use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscr
 
 use super::components::{column, field_row};
 use super::{Check, Settings, host};
+use crate::common::words::id_from;
 use crate::{Setup, text};
 
 /// A choice whose label is not its value: a feed kind's label and id.
@@ -75,35 +76,6 @@ fn option_text(option: &str, part: &str) -> Option<SharedString> {
 
 /// The settings shown side by side: a project's owner and number.
 const SIDE_BY_SIDE: [&str; 2] = ["owner", "number"];
-
-/// An id for a feed called `name`, not among `taken`: `Team bugs` → `team-bugs`, `team-bugs-2`…
-fn feed_id(name: &str, taken: &[String]) -> String {
-    id_from(name, "feed", taken)
-}
-
-/// An id made of `name`, or `fallback` when it has no letter or digit, not among `taken`:
-/// `Team bugs` → `team-bugs`, `team-bugs-2`…
-pub(super) fn id_from(name: &str, fallback: &str, taken: &[String]) -> String {
-    let mut base = String::new();
-    for c in name.trim().chars() {
-        if c.is_ascii_alphanumeric() {
-            base.push(c.to_ascii_lowercase());
-        } else if !base.is_empty() && !base.ends_with('-') {
-            base.push('-');
-        }
-    }
-    let base = match base.trim_end_matches('-') {
-        "" => fallback.to_owned(),
-        base => base.to_owned(),
-    };
-    let mut id = base.clone();
-    let mut n = 2;
-    while taken.contains(&id) {
-        id = format!("{base}-{n}");
-        n += 1;
-    }
-    id
-}
 
 /// The "add a feed" dialog's state, for one connection.
 struct FeedForm {
@@ -206,7 +178,7 @@ impl FeedForm {
         let added = SourcesFile::open(&self.setup.sources).and_then(|mut file| {
             let taken: Vec<String> = file.config()?.feeds.into_iter().map(|feed| feed.id).collect();
             file.add_feed(&NewFeed {
-                id: feed_id(&name, &taken),
+                id: id_from(&name, "feed", &taken),
                 connection: self.connection.id.clone(),
                 kind: kind.to_string(),
                 name: Some(name),
@@ -414,17 +386,4 @@ fn render_form(form: &Entity<FeedForm>, cx: &App) -> AnyElement {
         .children(side)
         .children(rest)
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::feed_id;
-
-    #[test]
-    fn a_feed_id_comes_from_its_name_and_is_not_taken() {
-        assert_eq!(feed_id("Team bugs!", &[]), "team-bugs");
-        assert_eq!(feed_id("  ", &[]), "feed");
-        let taken = vec!["team-bugs".to_owned(), "team-bugs-2".to_owned()];
-        assert_eq!(feed_id("Team bugs", &taken), "team-bugs-3");
-    }
 }

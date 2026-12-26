@@ -214,7 +214,7 @@ impl Settings {
     pub(super) fn settings_of(&self, page: &SettingsPage, cx: &App) -> Vec<Setting> {
         match page {
             SettingsPage::Section(Section::Connections) => Vec::new(),
-            SettingsPage::Section(Section::Providers) => providers_page::settings_of(self),
+            SettingsPage::Section(Section::Providers) => providers_page::settings_of(self.providers.read(cx)),
             SettingsPage::Section(Section::Agents) => pages::AGENTS_SETTINGS.to_vec(),
             SettingsPage::Section(Section::Appearance) => appearance_page::SETTINGS.to_vec(),
             SettingsPage::Section(Section::Notifications) => notifications_page::SETTINGS.to_vec(),

@@ -1,4 +1,4 @@
-//! What the UI says: its strings, and times and sizes in words.
+//! Words: the UI's strings, times and sizes said in words, ids made of names.
 
 use gargouille_model::Timestamp;
 use gpui_kit::SharedString;
@@ -53,9 +53,41 @@ pub(crate) fn bytes_said(bytes: u64) -> String {
     format!("{said} {}", UNITS[unit])
 }
 
+/// An id made of `name`, or `fallback` when it has no letter or digit, not among `taken`:
+/// `Team bugs` → `team-bugs`, `team-bugs-2`…
+pub(crate) fn id_from(name: &str, fallback: &str, taken: &[String]) -> String {
+    let mut base = String::new();
+    for c in name.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            base.push(c.to_ascii_lowercase());
+        } else if !base.is_empty() && !base.ends_with('-') {
+            base.push('-');
+        }
+    }
+    let base = match base.trim_end_matches('-') {
+        "" => fallback.to_owned(),
+        base => base.to_owned(),
+    };
+    let mut id = base.clone();
+    let mut n = 2;
+    while taken.contains(&id) {
+        id = format!("{base}-{n}");
+        n += 1;
+    }
+    id
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_id_comes_from_its_name_and_is_not_taken() {
+        assert_eq!(id_from("Team bugs!", "feed", &[]), "team-bugs");
+        assert_eq!(id_from("  ", "feed", &[]), "feed");
+        let taken = vec!["team-bugs".to_owned(), "team-bugs-2".to_owned()];
+        assert_eq!(id_from("Team bugs", "feed", &taken), "team-bugs-3");
+    }
 
     #[test]
     fn times_are_short() {

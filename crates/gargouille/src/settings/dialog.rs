@@ -243,9 +243,14 @@ impl SettingsDialog {
         self.settings.update(cx, |settings, cx| settings.shown(&page, cx));
         // Its own: another page may have had the same setting marked.
         self.found = cx.new(|_| FoundState::new());
-        let (agents, app, data) = {
+        let (agents, providers, app, data) = {
             let settings = self.settings.read(cx);
-            (settings.agents.clone(), settings.app.clone(), settings.setup.data())
+            (
+                settings.agents.clone(),
+                settings.providers.clone(),
+                settings.app.clone(),
+                settings.setup.data(),
+            )
         };
         let (settings, open, found) = (&self.settings, Self::opener(&cx.entity()), self.found.clone());
         self.view = Some(match &page {
@@ -253,7 +258,7 @@ impl SettingsDialog {
                 cx.new(|cx| AgentsPage::new(agents, app, data, open, found, cx)).into()
             }
             SettingsPage::Agent(id) => cx
-                .new(|cx| AgentPage::new(agents, settings, id.clone(), found, cx))
+                .new(|cx| AgentPage::new(agents, &providers, id.clone(), found, cx))
                 .into(),
             _ => cx
                 .new(|cx| SettingsPageView::new(settings.clone(), page.clone(), open, found, window, cx))

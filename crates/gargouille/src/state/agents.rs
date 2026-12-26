@@ -615,64 +615,13 @@ impl AgentsStore {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::sync::Mutex;
 
-    use futures::future::BoxFuture;
-    use gargouille_engine::{NewAgent, TokenStore};
+    use gargouille_engine::NewAgent;
     use gargouille_platform::ProgramPath;
     use gpui_kit::{AppContext as _, TestAppContext};
 
+    use super::super::fixture::{Memory, engine};
     use super::*;
-    use crate::setup::Setup;
-
-    /// The keychain, in memory; a deletion fails while `locked`, and waits for `held` when set.
-    #[derive(Default)]
-    struct Memory {
-        kept: Mutex<HashMap<String, String>>,
-        locked: Mutex<bool>,
-        held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    }
-
-    impl Memory {
-        fn holds(&self, account: &str) -> Option<String> {
-            self.kept.lock().unwrap().get(account).cloned()
-        }
-    }
-
-    impl TokenStore for Memory {
-        fn get<'a>(&'a self, account: &'a str) -> BoxFuture<'a, gargouille_engine::Result<Option<String>>> {
-            let kept = self.holds(account);
-            Box::pin(async move { Ok(kept) })
-        }
-    }
-
-    impl Vault for Memory {
-        fn set(&self, account: String, secret: String) -> BoxFuture<'static, Result<(), String>> {
-            self.kept.lock().unwrap().insert(account, secret);
-            Box::pin(async { Ok(()) })
-        }
-
-        fn delete(&self, account: String) -> BoxFuture<'static, Result<(), String>> {
-            if let Some(held) = self.held.lock().unwrap().take() {
-                let _ = held.recv();
-            }
-            let locked = *self.locked.lock().unwrap();
-            if !locked {
-                self.kept.lock().unwrap().remove(&account);
-            }
-            Box::pin(async move { if locked { Err("locked".to_owned()) } else { Ok(()) } })
-        }
-
-        fn has(&self, account: String) -> BoxFuture<'static, Result<bool, String>> {
-            let has = self.holds(&account).is_some();
-            Box::pin(async move { Ok(has) })
-        }
-
-        fn read(&self, account: String) -> BoxFuture<'static, Result<Option<String>, String>> {
-            let kept = self.holds(&account);
-            Box::pin(async move { Ok(kept) })
-        }
-    }
 
     /// A store with no engine, its `agents.toml` in a folder of the test's own, removed with it.
     struct Fixture {
@@ -730,23 +679,7 @@ mod tests {
 
         /// Runs an engine on the files of the test's folder, for the store.
         fn run_an_engine(&self, cx: &mut TestAppContext) {
-            let file = |name: &str| self.folder.join(name);
-            // None of the user's own files.
-            let setup = Setup {
-                agents: file("agents.toml"),
-                sources: file("sources.toml"),
-                providers: file("providers.toml"),
-                notifications: file("notifications.toml"),
-                settings: file("settings.toml"),
-                ui_state: file("ui.toml"),
-                database: file("gargouille.db"),
-                avatars: file("avatars"),
-                images: file("images"),
-                vault: Arc::clone(&self.vault) as Arc<dyn Vault>,
-                programs: Programs::fixed(ProgramPath::new(OsString::new(), None)),
-                ..Setup::detect().unwrap()
-            };
-            let bridge = cx.update(|cx| Bridge::new(setup.start_engine().unwrap(), cx));
+            let bridge = cx.update(|cx| Bridge::new(engine(&self.folder, &self.vault), cx));
             self.store.update(cx, |store, cx| store.set_engine(Some(bridge), cx));
         }
 

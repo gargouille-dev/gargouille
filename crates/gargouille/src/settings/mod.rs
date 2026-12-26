@@ -4,7 +4,7 @@
 //!
 //! What the pages show comes from [`Settings`]: `sources.toml`, which tokens the keychain holds,
 //! what the running engine says of each connection and who its token belongs to; and, for the
-//! agents, from `state::AgentsStore`. A change (a connection added in its dialog, a feed removed,
+//! agents and the AI providers, from `state::AgentsStore` and `state::ProvidersStore`. A change (a connection added in its dialog, a feed removed,
 //! a default agent) is written through `SourcesFile`, `AgentsFile` and the vault, then the engine
 //! starts again on it (`agents.toml` is given to the running engine instead: running sessions
 //! keep going); the settings stay open.
@@ -27,10 +27,7 @@ mod setting;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use gargouille_engine::{
-    ConfiguredProvider, ConnectionCheck, ConnectionStatus, Engine, ModelChoice, Models, SourcesConfig, SourcesFile,
-    account,
-};
+use gargouille_engine::{ConnectionCheck, ConnectionStatus, Engine, SourcesConfig, SourcesFile, account};
 use gargouille_model::Timestamp;
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
 use gargouille_ui::{AlertDialog, AlertVariant, Notification, open_alert_dialog, push_notification};
@@ -41,11 +38,9 @@ pub use self::dialog::{OpenPage, SettingsDialog};
 pub use self::feeds::add_feed;
 pub use self::navigation::{Section, SettingsPage};
 pub(crate) use self::page::feed_about;
-use self::providers::ProviderCheck;
-pub use self::providers::{add_provider, confirm_remove_provider};
 use crate::setup::off_the_ui;
 use crate::shared_settings::SharedSettings;
-use crate::state::{AgentsStore, Bridge, SyncStatus};
+use crate::state::{AgentsStore, Bridge, ProvidersStore, SyncStatus};
 use crate::{Setup, text};
 
 /// Whether a connection has a token in the vault.
@@ -69,8 +64,8 @@ enum Check {
 }
 
 /// What the settings show, shared by their pages, whatever the engine: `sources.toml`,
-/// the tokens kept, and what the running engine says of each connection; the AI providers; and the
-/// stores of what has one of its own (the agents).
+/// the tokens kept, and what the running engine says of each connection; and the stores of what has
+/// one of its own (the agents, the AI providers).
 pub struct Settings {
     setup: Arc<Setup>,
     /// What `sources.toml` says, or why it cannot be read.
@@ -94,28 +89,9 @@ pub struct Settings {
     /// The coding agents.
     agents: Entity<AgentsStore>,
     _agents_changes: Subscription,
-    /// The AI providers, as the running engine read them, or why it could not; `None` until it
-    /// answered.
-    providers: Option<Result<Vec<ConfiguredProvider>, SharedString>>,
-    /// Asking the running engine for the providers.
-    listing_providers: Option<Task<()>>,
-    /// What each provider's last test found, with the running engine.
-    provider_checks: HashMap<String, ProviderCheck>,
-    /// The provider tests in flight, by provider; a new one replaces (cancels) the last.
-    provider_testing: HashMap<String, Task<()>>,
-    /// Removing a provider.
-    removing_provider: Option<Task<()>>,
-    /// A sign-in to a known provider in the browser, or why the last one gave no key.
-    signing_in: Option<providers::SigningIn>,
-    /// Asking the engine for the page of a signed-in key, to open it.
-    opening_key_page: Option<Task<()>>,
-    /// The models of Gargouille's own calls (`providers.toml`'s `[models]`), as the running
-    /// engine read them with the providers.
-    models: Models,
-    /// The model of the briefs being written, and its writing.
-    choosing_model: Option<(Option<ModelChoice>, Task<()>)>,
-    /// The model chosen while another was written: written next.
-    queued_model: Option<providers::Queued>,
+    /// The AI providers.
+    providers: Entity<ProvidersStore>,
+    _providers_changes: Subscription,
     /// `settings.toml`: where new sessions' folders are made, how the windows look.
     app: Entity<SharedSettings>,
     /// Following `settings.toml`'s changes.
@@ -138,12 +114,18 @@ impl std::fmt::Debug for Settings {
 }
 
 impl Settings {
-    /// The settings of `setup` and of `agents`; [`EngineFilesChanged`] says when the engine has to
+    /// The settings of `setup`, of `agents` and of `providers`; [`EngineFilesChanged`] says when the engine has to
     /// start again.
-    pub(crate) fn new(setup: Arc<Setup>, agents: Entity<AgentsStore>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        setup: Arc<Setup>,
+        agents: Entity<AgentsStore>,
+        providers: Entity<ProvidersStore>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let app = SharedSettings::install(setup.settings.clone(), cx);
         let app_changes = cx.observe(&app, |_, _, cx| cx.notify());
         let agents_changes = cx.observe(&agents, |_, _, cx| cx.notify());
+        let providers_changes = cx.observe(&providers, |_, _, cx| cx.notify());
         let mut settings = Self {
             setup,
             sources: Err(SharedString::default()),
@@ -157,16 +139,8 @@ impl Settings {
             status_changes: None,
             agents,
             _agents_changes: agents_changes,
-            providers: None,
-            listing_providers: None,
-            provider_checks: HashMap::new(),
-            provider_testing: HashMap::new(),
-            removing_provider: None,
-            signing_in: None,
-            opening_key_page: None,
-            models: Models::default(),
-            choosing_model: None,
-            queued_model: None,
+            providers,
+            _providers_changes: providers_changes,
             app,
             _app_changes: app_changes,
         };
@@ -183,18 +157,6 @@ impl Settings {
             .map(|status| cx.observe(&status, |_, _, cx| cx.notify()));
         self.checks.clear();
         self.checking.clear();
-        self.providers = None;
-        self.listing_providers = None;
-        self.provider_checks.clear();
-        self.provider_testing.clear();
-        // A removal the old engine did not finish says nothing: it stopped with it.
-        self.removing_provider = None;
-        // A sign-in the old engine listened for ended with it.
-        self.signing_in = None;
-        self.opening_key_page = None;
-        self.models = Models::default();
-        self.choosing_model = None;
-        self.queued_model = None;
         cx.notify();
     }
 
@@ -348,7 +310,7 @@ impl Settings {
     fn shown(&mut self, page: &SettingsPage, cx: &mut Context<Self>) {
         match page {
             SettingsPage::Section(Section::Connections) | SettingsPage::Connection(_) => self.check_all_once(cx),
-            SettingsPage::Section(Section::Providers) => self.providers_once(cx),
+            SettingsPage::Section(Section::Providers) => self.providers.update(cx, ProvidersStore::list_once),
             SettingsPage::Section(Section::Agents | Section::Appearance | Section::Notifications)
             | SettingsPage::Agent(_) => {}
         }

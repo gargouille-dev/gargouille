@@ -17,10 +17,19 @@ pub(crate) fn told<T>(outcome: Result<T, SharedString>, window: &mut Window, cx:
 /// Waits for `call`; tells what went wrong in a notification. What it changes shows through the
 /// bridge.
 pub(crate) fn run<T: Send + 'static>(call: Handle<T>, window: &mut Window, cx: &mut App) {
+    told_later(async move { call.await.map_err(|error| explain(&error)) }, window, cx);
+}
+
+/// Waits for `answer`; tells why it failed, if it did.
+pub(crate) fn told_later<T: 'static>(
+    answer: impl Future<Output = Result<T, SharedString>> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
     once(
-        call,
+        answer,
         |answer, window, cx| {
-            told(answer.map_err(|error| explain(&error)), window, cx);
+            told(answer, window, cx);
         },
         window,
         cx,
