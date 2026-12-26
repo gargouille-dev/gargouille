@@ -5452,6 +5452,10 @@ fn quitting_lets_go_of_the_engine_so_it_drains(cx: &mut TestAppContext) {
 
     cx.dispatch_action(window, Quit);
     cx.run_until_parked();
+    assert!(
+        engine.upgrade().is_none(),
+        "the window lets go of the engine without waiting to be closed"
+    );
     // Quitting closes the window, as the platform does.
     cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
@@ -5469,7 +5473,7 @@ fn a_restart_stops_the_old_engine_before_the_new_one_starts(cx: &mut TestAppCont
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     let background = background(cx);
     assert_eq!(
-        cx.update(|cx| background.read(cx).started_over_a_running_engine()),
+        cx.update(|cx| background.read(cx).runner().read(cx).started_over_a_running_engine()),
         0,
         "the old engine was gone when the new one started"
     );
@@ -5498,11 +5502,11 @@ fn a_restart_does_not_wait_for_an_opened_item_s_details_read(cx: &mut TestAppCon
     let background = background(cx);
     cx.update(|cx| workspace.update(cx, Workspace::restart));
     wait_until(cx, window, |_, cx| {
-        let background = background.read(cx);
-        background.engine().is_some() && !background.restarting()
+        let runner = background.read(cx).runner().read(cx);
+        runner.engine().is_some() && !runner.restarting()
     });
     assert_eq!(
-        cx.update(|cx| background.read(cx).started_over_a_running_engine()),
+        cx.update(|cx| background.read(cx).runner().read(cx).started_over_a_running_engine()),
         0,
         "the old engine was let go of, not given up on"
     );
@@ -5529,7 +5533,7 @@ fn a_restart_starts_the_new_engine_once_the_old_one_is_let_go_of(cx: &mut TestAp
     assert!(engine_runs(cx), "the new one runs");
     let background = background(cx);
     assert_eq!(
-        cx.update(|cx| background.read(cx).started_over_a_running_engine()),
+        cx.update(|cx| background.read(cx).runner().read(cx).started_over_a_running_engine()),
         0,
         "the old engine was gone when the new one started"
     );
@@ -5582,7 +5586,10 @@ fn a_restart_that_gives_up_waiting_says_so(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(5));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     let background = background(cx);
-    assert_eq!(cx.update(|cx| background.read(cx).started_over_a_running_engine()), 1);
+    assert_eq!(
+        cx.update(|cx| background.read(cx).runner().read(cx).started_over_a_running_engine()),
+        1
+    );
     // Told in the window's corner, once.
     cx.update_window(window, |_, window, cx| {
         use gpui_kit::component::WindowExt as _;
@@ -5685,7 +5692,7 @@ fn main_window(cx: &mut TestAppContext) -> Option<AnyWindowHandle> {
 /// Whether the engine still runs.
 fn engine_runs(cx: &mut TestAppContext) -> bool {
     let background = background(cx);
-    cx.update(|cx| background.read(cx).engine().is_some())
+    cx.update(|cx| background.read(cx).runner().read(cx).engine().is_some())
 }
 
 /// The dialog on top: its painted text.
@@ -6526,7 +6533,7 @@ fn started_at_login_it_opens_no_window_and_keeps_telling(cx: &mut TestAppContext
 
     fresh_entry(&fake, 4);
     let background = background(cx);
-    cx.update(|cx| background.read(cx).engine().unwrap().sync_now());
+    cx.update(|cx| background.read(cx).runner().read(cx).engine().unwrap().sync_now());
     wait_posted(cx, 1);
     wait_tray(cx, &desktop, |menu| menu.needs_you);
 }
@@ -27123,7 +27130,7 @@ fn nothing_typed_the_palette_lists_the_items_opened_lately_first_and_keeps_them_
     assert!(old.upgrade().is_none(), "the old engine is let go of");
     let background = background(cx);
     assert_eq!(
-        cx.update(|cx| background.read(cx).started_over_a_running_engine()),
+        cx.update(|cx| background.read(cx).runner().read(cx).started_over_a_running_engine()),
         0,
         "let go of before the new one started, not given up on"
     );
