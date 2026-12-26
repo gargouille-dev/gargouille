@@ -24,8 +24,8 @@ const APP: &str = "crates/gargouille/src";
 /// Files of the app still drawn with gpui-kit directly, until they move onto `gargouille-ui`
 /// (#110): exempt from both rules. An entry that no longer breaks a rule is an error: remove it.
 const NOT_YET_MOVED: &[&str] = &[
-    "crates/gargouille/src/workspace.rs",
-    "crates/gargouille/src/status/mod.rs",
+    "crates/gargouille/src/app/workspace.rs",
+    "crates/gargouille/src/shell/status/mod.rs",
 ];
 
 /// Code drawn in the bundled family rather than the user's code font.

@@ -11,7 +11,7 @@ Where a tool can enforce a rule, it does; the column says which.
 | No configuration or test hook from environment variables, but `RUST_LOG`, the log level ([diagnostics](configuration.md#diagnostics)) | clippy `disallowed-methods` (`std::env::var*`), one `#[expect]` where `RUST_LOG` is read |
 | Formatting | `rustfmt` (`max_width = 120`) |
 | The backend crates never depend on gpui ([architecture](architecture.md)) | `cargo xtask check-deps` |
-| The app's modules import only from those below them ([the app crate](architecture/app-crate.md#layers)) | `cargo xtask check-layers`; the imports still to cut are listed in `xtask/src/layers.rs` |
+| The app's folders are layers, each importing only from those below it ([the app crate](architecture/app-crate.md#layers)) | `cargo xtask check-layers` |
 | A maintained crate over our own code | review, [dependencies](dependencies.md), `cargo deny` |
 | Every configuration file has a required `version`: a file without one is refused, a newer one is refused with "written by a newer Gargouille"; additive changes keep the version, breaking ones bump it; unknown keys are warnings, not errors | the parsers' tests (`sources.toml`: `SOURCES_VERSION`; `agents.toml`: `AGENTS_VERSION`; `ui.toml`: `UI_STATE_VERSION`) |
 | One crate per capability once its state and boundary merit it; no catch-all `shared` crate; group by capability, not by `models/`, `views/` | review |
