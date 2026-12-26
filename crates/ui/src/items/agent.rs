@@ -1081,6 +1081,7 @@ pub struct ContextChip {
     style: StyleRefinement,
     id: ElementId,
     label: SharedString,
+    words: Option<SharedString>,
     leading: Option<AnyElement>,
     remove: Option<(SharedString, ClickHandler)>,
     remove_focus: Option<FocusHandle>,
@@ -1094,6 +1095,7 @@ impl ContextChip {
             style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
+            words: None,
             leading: None,
             remove: None,
             remove_focus: None,
@@ -1136,6 +1138,15 @@ impl ContextChip {
         self
     }
 
+    /// What follows its name, muted, brackets included ("(stack of 11)"), as an
+    /// [`ItemChip`](crate::ItemChip) says it: in its accessible name too, and kept whole, the name
+    /// giving way.
+    #[must_use]
+    pub fn words(mut self, words: impl Into<SharedString>) -> Self {
+        self.words = Some(words.into());
+        self
+    }
+
     /// Its mark: a [`SourceMark`](crate::SourceMark), an [`ItemIcon`](crate::ItemIcon).
     #[must_use]
     pub fn leading(mut self, element: impl IntoElement) -> Self {
@@ -1151,6 +1162,10 @@ impl RenderOnce for ContextChip {
         let theme = cx.theme();
         let (background, border, muted) = (theme.background, theme.border, theme.muted_foreground);
         let id = self.id.clone();
+        let name: SharedString = match &self.words {
+            Some(words) => format!("{} {words}", self.label).into(),
+            None => self.label.clone(),
+        };
         // The keys are on it while its × has the focus from the keyboard: it shows its tooltip,
         // and its Escape hides it. The chip itself takes no focus, so a click on it leaves the
         // focus where it is.
@@ -1197,7 +1212,7 @@ impl RenderOnce for ContextChip {
             .child(super::reference::cut_reference(label((id.clone(), "label").into())));
         let text = Tip::new(
             ElementId::Name(format!("{id}-label").into()),
-            self.label.clone(),
+            name.clone(),
             escape.clone(),
         )
         .when_narrower_than(whole)
@@ -1209,7 +1224,7 @@ impl RenderOnce for ContextChip {
             .id(self.id.clone())
             .test_support()
             .role(Role::Label)
-            .aria_label(self.label.clone())
+            .aria_label(name)
             .on_key_down(move |event, window, cx| keys.on_key(event, window, cx))
             .relative()
             .max_w_full()
@@ -1230,6 +1245,13 @@ impl RenderOnce for ContextChip {
             )
             .children(self.leading.map(|leading| div().flex_shrink_0().child(leading)))
             .child(text)
+            .children(self.words.map(|words| {
+                Label::secondary(words)
+                    .id((id.clone(), "words"))
+                    .typography(Typography::Sm)
+                    .whitespace_nowrap()
+                    .flex_shrink_0()
+            }))
             .when(self.remove.is_some(), |chip| chip.pr(Space::Xs))
             .children(self.remove.map(|(label, handler)| {
                 // The × a line of the chip's text tall, in its quiet colour.

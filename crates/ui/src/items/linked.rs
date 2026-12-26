@@ -3,7 +3,7 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Rems, SharedString, Window, div};
 
 use gargouille_model::SourceIdentity;
 
@@ -144,6 +144,7 @@ pub struct LinkedItem {
     relation: Option<SharedString>,
     actions: Vec<AnyElement>,
     hover_actions: Vec<crate::HoverAction>,
+    at_rest: Option<AnyElement>,
     selected: bool,
     show_tip: bool,
     on_click: Option<ClickHandler>,
@@ -154,7 +155,7 @@ type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// What a [`LinkedItem`] shows after its reference.
 #[derive(Debug, Clone)]
-enum Title {
+pub(super) enum Title {
     /// Its title.
     Known(SharedString),
     /// Nothing: only the key is known.
@@ -182,6 +183,7 @@ impl LinkedItem {
             relation: None,
             actions: Vec::new(),
             hover_actions: Vec::new(),
+            at_rest: None,
             selected: false,
             show_tip: false,
             on_click: None,
@@ -239,6 +241,14 @@ impl LinkedItem {
     #[must_use]
     pub fn hover_action(mut self, action: impl Into<crate::HoverAction>) -> Self {
         self.hover_actions.push(action.into());
+        self
+    }
+
+    /// What to know about it now, at its very end (its checks' state): its
+    /// [`hover_action`](Self::hover_action)s take its place while they show. Without one, it stays.
+    #[must_use]
+    pub fn at_rest(mut self, element: impl IntoElement) -> Self {
+        self.at_rest = Some(element.into_any_element());
         self
     }
 
@@ -336,6 +346,21 @@ impl From<LinkedItem> for Item {
         for action in linked.actions {
             item = item.action(action);
         }
+        if let Some(rest) = linked.at_rest {
+            // As wide as the buttons taking its place: one control each, and the gaps between.
+            let buttons = linked.hover_actions.iter().fold(None, |width: Option<Rems>, _| {
+                let button = ControlSize::Sm.height();
+                Some(width.map_or(button, |width| width + Space::Xs.rems() + button))
+            });
+            item = item.at_rest(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .when_some(buttons, Styled::min_w)
+                    .child(rest),
+            );
+        }
         for action in linked.hover_actions {
             item = item.hover_action(action);
         }
@@ -353,7 +378,7 @@ impl From<LinkedItem> for Item {
 /// The title row of the linked item `id`: its reference, relation and title. `cut`, as it is
 /// drawn: the reference cut in its middle and the title at its end when the row is too narrow;
 /// not cut, on one line at its natural width, as its tooltip measures it.
-fn title_row(
+pub(super) fn title_row(
     id: &ElementId,
     reference: &SharedString,
     relation: Option<&SharedString>,

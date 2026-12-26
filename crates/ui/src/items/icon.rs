@@ -47,6 +47,8 @@ impl ItemIcon {
             (true, _, ItemState::Closed) => IconName::GitPullRequestClosed,
             (true, _, ItemState::Draft) => IconName::GitPullRequestDraft,
             (true, ..) => IconName::GitPullRequest,
+            // One picture whatever its state, which its colour says.
+            (false, ItemType::Stack, _) => IconName::Layers,
             (false, ItemType::Ticket, ItemState::Done) => IconName::TicketCheck,
             (false, ItemType::Ticket, ItemState::Closed) => IconName::TicketSlash,
             (false, ItemType::Ticket, _) => IconName::Ticket,
@@ -189,7 +191,7 @@ mod tests {
 
     const CHANGES: [ItemType; 2] = [ItemType::PullRequest, ItemType::MergeRequest];
     /// Everything that isn't a change: closed, it was set aside, not turned down.
-    const ISSUES: [ItemType; 7] = [
+    const ISSUES: [ItemType; 8] = [
         ItemType::Issue,
         ItemType::Ticket,
         ItemType::Discussion,
@@ -197,6 +199,7 @@ mod tests {
         ItemType::Release,
         ItemType::Milestone,
         ItemType::Commit,
+        ItemType::Stack,
     ];
 
     #[test]
@@ -229,6 +232,13 @@ mod tests {
             assert_eq!(state_look(item_type, ItemState::Done), StateLook::Done);
             assert_eq!(state_look(item_type, ItemState::Draft), StateLook::Quiet);
             assert_eq!(state_look(item_type, ItemState::Unknown), StateLook::Quiet);
+        }
+    }
+
+    #[test]
+    fn a_stack_is_the_layers_in_every_state() {
+        for state in [ItemState::Open, ItemState::Merged, ItemState::Closed] {
+            assert_eq!(ItemIcon::new(ItemType::Stack, state).name(), IconName::Layers);
         }
     }
 

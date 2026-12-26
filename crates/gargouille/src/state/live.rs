@@ -345,6 +345,9 @@ impl LiveItems {
             reference: self.engine.reference(key).into(),
             state_label: text(&format!("state.{}", state.as_str())),
             source,
+            words: None,
+            detail: None,
+            progress: None,
         })
     }
 }

@@ -43,6 +43,7 @@ mod review_diff;
 mod search_list;
 mod session_setting;
 mod settings;
+mod stack;
 mod subagents;
 mod tokio_8870;
 mod tree;
@@ -216,6 +217,14 @@ const POINTERS: &[(&str, Pointer)] = &[
         },
     ),
     (
+        "stack-chip-card",
+        Pointer {
+            id: "stack-card",
+            parts: &["chip"],
+            rest: Rest::PastTooltipDelay,
+        },
+    ),
+    (
         "panel-header-collapse-shortcut",
         Pointer {
             id: "collapse-keys",
@@ -341,6 +350,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(items::stories());
     stories.extend(composer_items::stories());
     stories.extend(item_rows::stories());
+    stories.extend(stack::stories());
     stories.extend(panel::stories());
     stories.extend(frame::stories());
     stories.extend(item_panel::stories());

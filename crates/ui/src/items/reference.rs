@@ -7,11 +7,11 @@ use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, FontWeight, Pixels, Role, SharedString, TestSupportExt as _, Window, div};
 
-use super::{ItemMark, StateTag};
+use super::{ItemMark, StackBar, StateTag};
 use crate::keyboard;
 use crate::live::{self, ItemSnapshot};
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{Radius, Space};
+use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
 use crate::{ContextMenu, Cut, HoverCard, Label};
 
 /// How a reference too long for its place is cut: in its middle, so that both its owner and its
@@ -21,8 +21,9 @@ pub(crate) fn cut_reference(reference: Label) -> Label {
     Cut::Middle.apply(reference)
 }
 
-/// What an item is, at a glance: its mark, reference and state over its title. The content of
-/// every item's [`HoverCard`].
+/// What an item is, at a glance: its mark, reference and state over its title; then, when its
+/// snapshot gives them, a line about where it stands and the bar of the changes it holds (a
+/// stack's). The content of every item's [`HoverCard`].
 #[derive(Debug, IntoElement)]
 pub struct ItemCard {
     style: StyleRefinement,
@@ -75,8 +76,17 @@ impl RenderOnce for ItemCard {
             )
             .child(
                 Label::new(item.title)
-                    .id((self.id, "title"))
+                    .id((self.id.clone(), "title"))
                     .font_weight(FontWeight::MEDIUM),
+            )
+            .children(item.detail.map(|detail| {
+                Label::secondary(detail)
+                    .id((self.id.clone(), "detail"))
+                    .typography(Typography::Sm)
+            }))
+            .children(
+                item.progress
+                    .map(|progress| StackBar::new((self.id, "progress"), progress)),
             ))
         .refine_style(&style)
     }
@@ -96,6 +106,7 @@ impl Styled for ItemCard {
 /// Written as a link, it says what the link points at in the item after the reference, muted
 /// ("acme/widget#12 (comment)"), as the [resolver](crate::live::ReferenceResolver::link) words
 /// it, and gives that link, as written, to what opens it and to its menu. Its card is the item's.
+/// Without words of its link's, it says the item's own ([`ItemSnapshot::words`]: "(stack of 11)").
 ///
 /// An item the [directory](crate::live::ItemDirectory) does not know stays the text it was.
 #[derive(Debug, IntoElement)]
@@ -148,6 +159,7 @@ impl RenderOnce for ItemChip {
         // says nothing of this one.
         let shown = live::link(&self.text, cx).filter(|shown| shown.link.key == self.key);
         let (link, words) = shown.map_or((None, None), |shown| (Some(Rc::new(shown.link)), shown.words));
+        let words = words.or_else(|| item.words.clone());
         let named: SharedString = match &words {
             Some(words) => format!("{} {words}", item.reference).into(),
             None => item.reference.clone(),

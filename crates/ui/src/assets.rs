@@ -40,6 +40,8 @@ icon_assets!(
         GitPullRequest,
         GitPullRequestClosed,
         GitPullRequestDraft,
+        // A stack of changes, each made on the one before.
+        Layers,
         Sparkles,
         ListFilter,
         SquarePlus,

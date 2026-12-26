@@ -6,13 +6,12 @@ use gargouille_model::agent::{PlanEntry, PlanStatus};
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, FontWeight, Pixels, Rems, Role, SharedString, StyleRefinement,
-    TestSupportExt as _, Window, div,
+    App, ClickEvent, Div, ElementId, FontWeight, Pixels, Rems, Role, SharedString, StyleRefinement, Window, div,
 };
 
 use crate::display::CutText;
 use crate::measure::natural_width;
-use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography};
+use crate::tokens::{ActiveDensity as _, ControlSize, Row, Space, Typography};
 use crate::{
     Button, ButtonVariant, Collapsible, HoverCard, IconName, Item, ItemGroup, ItemSize, Label, LineStatus, Plan,
 };
@@ -62,74 +61,22 @@ fn done(steps: impl IntoIterator<Item = PlanStatus>) -> usize {
     steps.into_iter().filter(|step| *step == PlanStatus::Completed).count()
 }
 
-/// The pieces of a bar of `steps`: what each says and how many steps it stands for. One a step,
-/// or, past [`PIECES`], one a run of steps that say the same.
-fn pieces(steps: &[PlanStatus]) -> Vec<(PlanStatus, usize)> {
-    if steps.len() <= PIECES {
-        return steps.iter().map(|step| (*step, 1)).collect();
-    }
-    steps
-        .chunk_by(|one, next| one == next)
-        .map(|run| (run[0], run.len()))
-        .collect()
-}
-
-/// `part` of `whole`, from 0 to 1.
-#[expect(clippy::cast_precision_loss, reason = "a plan has few steps")]
-fn share(part: usize, whole: usize) -> f32 {
-    part as f32 / whole.max(1) as f32
-}
-
 impl RenderOnce for PlanBar {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let theme = cx.theme();
-        let (success, primary, rest) = (
-            theme.success,
-            theme.primary,
-            // Seen on a card and on a hovered row alike, light and dark.
-            theme.muted_foreground.opacity(0.3),
-        );
-        let radius = Radius::Sm.get(cx);
-        let total = self.steps.len();
-        let joined = total > PIECES;
-        let pieces = pieces(&self.steps);
-        let last = pieces.len().saturating_sub(1);
-        (div()
-            .id(self.id)
-            .test_support()
-            .role(Role::ProgressIndicator)
-            .aria_label(self.label)
-            .aria_numeric_value(f64::from(share(done(self.steps.iter().copied()), total) * 100.))
-            .aria_min_numeric_value(0.)
-            .aria_max_numeric_value(100.)
-            .w_full()
-            .min_w_0()
-            .h(Space::Xs)
-            .flex()
-            .when(!joined, |bar| bar.gap(Space::Xxs))
-            .children(pieces.into_iter().enumerate().map(|(index, (status, steps))| {
-                div()
-                    .h_full()
-                    .min_w_0()
-                    .map(|piece| {
-                        if joined {
-                            // One bar, rounded at its two ends only.
-                            piece
-                                .w(gpui_kit::relative(share(steps, total)))
-                                .when(index == 0, |piece| piece.rounded_l(radius))
-                                .when(index == last, |piece| piece.rounded_r(radius))
-                        } else {
-                            piece.flex_1().rounded(radius)
-                        }
-                    })
-                    .bg(match status {
-                        PlanStatus::Completed => success,
-                        PlanStatus::InProgress => primary,
-                        PlanStatus::Pending => rest,
-                    })
-            })))
-        .refine_style(&style)
+        let (success, primary, rest) = (theme.success, theme.primary, super::segments::rest(cx));
+        let colors: Vec<_> = self
+            .steps
+            .iter()
+            .map(|status| match status {
+                PlanStatus::Completed => success,
+                PlanStatus::InProgress => primary,
+                PlanStatus::Pending => rest,
+            })
+            .collect();
+        let done = done(self.steps.iter().copied());
+        super::segments::bar(self.id, self.label, done, &colors, PIECES, cx).refine_style(&style)
     }
 }
 
@@ -537,23 +484,5 @@ impl std::fmt::Debug for SubagentRow {
             .field("id", &self.id)
             .field("status", &self.status)
             .finish_non_exhaustive()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_plans_bar_has_a_piece_a_step_and_a_long_plans_pieces_join() {
-        use PlanStatus::{Completed, InProgress, Pending};
-        assert_eq!(
-            pieces(&[Completed, Completed, InProgress]),
-            [(Completed, 1), (Completed, 1), (InProgress, 1)]
-        );
-        let mut long = vec![Completed; 30];
-        long.push(InProgress);
-        long.extend([Pending; 9]);
-        assert_eq!(pieces(&long), [(Completed, 30), (InProgress, 1), (Pending, 9)]);
     }
 }

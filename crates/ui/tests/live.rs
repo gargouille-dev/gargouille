@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gargouille_model::{ItemKey, ItemLink, ItemState, ItemType, LinkTarget};
 use gargouille_ui::live::{Directory, ItemDirectory, ItemSnapshot, ReferenceResolver, References, ShownLink};
-use gargouille_ui::{ItemChip, Markdown, Menu, MenuItem, samples};
+use gargouille_ui::{ItemCard, ItemChip, Markdown, Menu, MenuItem, StackedProgress, StackedStatus, samples};
 use gpui_kit::base::{TextSelection, TextSelectionLayer};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -79,6 +79,9 @@ fn a_merge_seen_by_the_directory_changes_the_text_that_names_the_item(cx: &mut T
             reference: "acme/infra!88".into(),
             state_label: "Open".into(),
             source: samples::GITLAB,
+            words: None,
+            detail: None,
+            progress: None,
         });
         cx.set_global(Directory(Rc::new(OneItem(item.clone(), Rc::default()))));
         cx.set_global(References(Rc::new(FindsBang88(key.clone()))));
@@ -135,6 +138,9 @@ fn the_keyboard_reaches_an_item_in_a_text_and_opens_it(cx: &mut TestAppContext) 
             reference: "acme/infra!88".into(),
             state_label: "Open".into(),
             source: samples::GITLAB,
+            words: None,
+            detail: None,
+            progress: None,
         });
         cx.set_global(Directory(Rc::new(OneItem(item, opened.clone()))));
         cx.set_global(References(Rc::new(FindsBang88(key.clone()))));
@@ -202,6 +208,9 @@ fn snapshot() -> ItemSnapshot {
         reference: "acme/infra!88".into(),
         state_label: "Open".into(),
         source: samples::GITLAB,
+        words: None,
+        detail: None,
+        progress: None,
     }
 }
 
@@ -467,4 +476,62 @@ fn copying_an_autolink_gives_its_address(cx: &mut TestAppContext) {
         copied(format!("See <{CHANGE}?a_b=1&c=*d*#note_1> now"), cx),
         format!("See {CHANGE}?a_b=1&c=*d*#note_1 now")
     );
+}
+
+#[gpui_kit::test]
+fn a_chip_says_its_items_words_unless_its_link_has_its_own(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+        let known = Some(cx.new(|_| ItemSnapshot {
+            words: Some("(stack of 11)".into()),
+            ..snapshot()
+        }));
+        let (opened, menus) = (Asked::default(), Asked::default());
+        cx.set_global(Directory(Rc::new(Follows { known, opened, menus })));
+        cx.set_global(References(Rc::new(ReadsLinks)));
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Draws(two_comments));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            chip_labels(window),
+            [
+                "acme/infra!88 (comment), Open, Add the release files",
+                "acme/infra!88 (comment), Open, Add the release files",
+                "acme/infra!88 (stack of 11), Open, Add the release files",
+                "acme/infra!88 (stack of 11), Open, Add the release files",
+            ]
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_card_says_where_a_stack_stands(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| {
+        Draws(|| {
+            let item = ItemSnapshot {
+                detail: Some("into main · 1 merged".into()),
+                progress: Some(StackedProgress {
+                    label: "1 of 2 merged, 1 failing".into(),
+                    changes: vec![StackedStatus::Merged, StackedStatus::Failed],
+                }),
+                ..snapshot()
+            };
+            ItemCard::new("card", item).into_any_element()
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let texts = gpui_kit::base::test_support::texts(window);
+        assert!(texts.iter().any(|text| text.text() == "into main · 1 merged"));
+        let bar = &window.find_all_by_role(Role::ProgressIndicator)[0];
+        assert_eq!(bar.label(), Some("1 of 2 merged, 1 failing"));
+    });
 }

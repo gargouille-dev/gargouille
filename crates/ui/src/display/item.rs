@@ -4,7 +4,7 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, Rems, Role, ScrollHandle,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, Length, Rems, Role, ScrollHandle,
     SharedString, TestSupportExt as _, Window, div,
 };
 
@@ -908,7 +908,9 @@ pub struct ItemGroup {
     id: ElementId,
     label: SharedString,
     items: Vec<Item>,
-    height: Option<Rems>,
+    height: Option<Length>,
+    focus: Option<FocusHandle>,
+    separated: Vec<usize>,
 }
 
 impl ItemGroup {
@@ -920,14 +922,32 @@ impl ItemGroup {
             label: label.into(),
             items: Vec::new(),
             height: None,
+            focus: None,
+            separated: Vec::new(),
         }
     }
 
     /// At most `height` tall: past it, its items scroll, the one the arrows go to brought into
-    /// view.
+    /// view, and the selected one as it is first drawn.
     #[must_use]
-    pub(crate) fn scrolls(mut self, height: Rems) -> Self {
-        self.height = Some(height);
+    pub(crate) fn scrolls(mut self, height: impl Into<Length>) -> Self {
+        self.height = Some(height.into());
+        self
+    }
+
+    /// Takes the keys through `focus`, its owner's, only this group tracking it: kept by its owner
+    /// to move the focus to it (as a popover holding it opens). A tab stop, as without one,
+    /// however its owner made it.
+    #[must_use]
+    pub(crate) fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone().tab_stop(true));
+        self
+    }
+
+    /// A line between the items added so far and the next one.
+    #[must_use]
+    pub(crate) fn separator(mut self) -> Self {
+        self.separated.push(self.items.len());
         self
     }
 
@@ -964,21 +984,23 @@ impl RenderOnce for ItemGroup {
             .unwrap_or_default();
         let active: Entity<usize> = window.use_keyed_state((id.clone(), "active"), cx, move |_, _| first);
         let current = (*active.read(cx)).min(count.saturating_sub(1));
-        let (focus, ring) = keyboard::tab_stop(&id, window, cx);
-        let focused = interactive && focus.is_focused(window) && ring;
+        let focus = self
+            .focus
+            .take()
+            .unwrap_or_else(|| keyboard::tab_stop(&id, window, cx).0);
+        let focused = interactive && focus.is_focused(window) && window.last_input_was_keyboard();
         // Escape hides what the row the keys are on shows to them, the keys not in the row.
         let escape = window
             .use_keyed_state((id.clone(), "escape"), cx, |_, _| Escape::default())
             .read(cx)
             .clone();
         escape.frame();
-        let scroll = self.height.map(|height| {
-            let scroll = window.use_keyed_state((id.clone(), "scroll"), cx, |_, _| ScrollHandle::new());
-            (height, scroll.read(cx).clone())
-        });
+        let chosen = self.items.iter().position(|item| item.selected);
+        let scroll = self.height.map(|height| (height, scrolled_to(&id, chosen, window, cx)));
         let follows = scroll.as_ref().map(|(_, scroll)| scroll.clone());
         let rem = window.rem_size();
 
+        let separated = self.separated;
         let items = self.items.into_iter().enumerate().map(|(index, mut item)| {
             item.place = Place::Grouped {
                 highlighted: focused && index == current,
@@ -994,6 +1016,10 @@ impl RenderOnce for ItemGroup {
                         *active = index;
                         cx.notify();
                     });
+                })
+                // In the item's own place, so that the items count as many places as they are.
+                .when(separated.contains(&index), |place| {
+                    place.child(crate::Separator::horizontal().my(Space::Xs))
                 })
                 .child(item)
         });
@@ -1050,6 +1076,18 @@ impl RenderOnce for ItemGroup {
             None => group.refine_style(&style).into_any_element(),
         }
     }
+}
+
+/// The scroll of the group `id`, kept with it: on its `chosen` item as it is first drawn.
+fn scrolled_to(id: &ElementId, chosen: Option<usize>, window: &mut Window, cx: &mut App) -> ScrollHandle {
+    let scroll = window.use_keyed_state((id.clone(), "scroll"), cx, move |_, _| {
+        let scroll = ScrollHandle::new();
+        if let Some(chosen) = chosen {
+            scroll.scroll_to_item(chosen);
+        }
+        scroll
+    });
+    scroll.read(cx).clone()
 }
 
 /// Where a move `to` from `at` lands among the `clickable` places; at an end, it stays.
