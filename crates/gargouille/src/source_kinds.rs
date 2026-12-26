@@ -140,7 +140,11 @@ board = 42
     fn a_known_providers_mark_never_takes_a_sources() {
         // Marks are kept by id, the sources' and the providers' together.
         for known in gargouille_engine::KNOWN {
-            assert!(source_kinds().iter().all(|kind| kind.id() != known.id), "{}", known.id);
+            assert!(
+                source_kinds().iter().all(|kind| kind.identity().id != known.id),
+                "{}",
+                known.id
+            );
         }
     }
 }
