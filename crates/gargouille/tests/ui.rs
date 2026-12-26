@@ -8761,6 +8761,42 @@ fn open_connection(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
     wait_until(cx, window, |window, _| window.try_find("account-row").is_some());
 }
 
+/// Closed, the settings follow nothing: they are read as they open.
+#[gpui_kit::test]
+fn a_connection_gone_while_the_settings_are_closed_gives_way_to_its_section(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let sources = setup.sources.clone();
+    let (window, workspace) = open_settings(cx, setup);
+    open_connection(cx, window, "fake");
+    close_settings(cx, window);
+
+    // By hand, then the engine starts again.
+    std::fs::write(
+        &sources,
+        SOURCES
+            .replace("\"fake\"\nkind", "\"renamed\"\nkind")
+            .replace("connection = \"fake\"", "connection = \"renamed\""),
+    )
+    .unwrap();
+    let before = engine_of(cx, &workspace);
+    cx.update(|cx| workspace.update(cx, |workspace, cx| workspace.restart(cx)));
+    let running = workspace.clone();
+    wait_until(cx, window, move |_, cx| {
+        let now = running.read(cx).engine().map(|engine| Arc::as_ptr(engine) as usize);
+        now.is_some() && now != before
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-settings", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("connections-page").is_some());
+    assert_eq!(settings_title(cx, window).as_deref(), Some("Connections"));
+    assert!(shown(cx, window, settings_row("connection/renamed")));
+    assert!(!shown(cx, window, settings_row("connection/fake")));
+}
+
 #[gpui_kit::test]
 fn removing_a_connection_removes_its_feeds_and_tokens_once_confirmed(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

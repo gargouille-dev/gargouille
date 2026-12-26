@@ -127,6 +127,11 @@ impl SettingsDialog {
         if self.is_open() {
             return;
         }
+        self.read_rows(cx);
+        if self.stores.gone(&self.page, cx) {
+            self.page = SettingsPage::Section(self.page.section());
+        }
+        self.tree.update(cx, |tree, cx| tree.choose(&self.page.row(), cx));
         self.turn_to(self.page.clone(), window, cx);
         let (escaped, closed, focus) = (cx.weak_entity(), cx.weak_entity(), self.focus_handle(cx));
         let dialog = LargeDialog::new(text("settings.title"), text("settings.close"), cx.entity())
@@ -145,8 +150,8 @@ impl SettingsDialog {
     /// Opens it on `page`, or turns to it when it is open, nothing searched for any more.
     pub fn open_page(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_searching(window, cx);
-        self.tree.update(cx, |tree, cx| tree.choose(&page.row(), cx));
         if self.is_open() {
+            self.tree.update(cx, |tree, cx| tree.choose(&page.row(), cx));
             self.turn_to(page, window, cx);
         } else {
             self.page = page;
@@ -281,11 +286,15 @@ impl SettingsDialog {
         cx.notify();
     }
 
-    /// The settings changed: the tree says what they say, the section stands for a page that is
-    /// gone. A page asks a new engine for what it shows.
+    /// The stores changed: the tree and the search say what they say, and a page that is gone gives
+    /// way to its section. Closed, nothing shows them: they are read as it opens, not at each round
+    /// of the engine.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (rows, gone) = (self.stores.rows(cx), self.stores.gone(&self.page, cx));
-        self.tree.update(cx, |tree, cx| tree.set_rows(rows, cx));
+        if !self.is_open() {
+            return;
+        }
+        let gone = self.stores.gone(&self.page, cx);
+        self.read_rows(cx);
         if let Some(results) = self.find(cx) {
             let found_nothing = self.results.as_ref().is_some_and(|before| before.best.is_none());
             self.show(results, cx);
@@ -298,12 +307,14 @@ impl SettingsDialog {
             self.stop_searching(window, cx);
             let section = SettingsPage::Section(self.page.section());
             self.tree.update(cx, |tree, cx| tree.choose(&section.row(), cx));
-            if self.is_open() {
-                self.turn_to(section, window, cx);
-            } else {
-                self.page = section;
-            }
+            self.turn_to(section, window, cx);
         }
+    }
+
+    /// The tree has the pages there are now.
+    fn read_rows(&self, cx: &mut Context<Self>) {
+        let rows = self.stores.rows(cx);
+        self.tree.update(cx, |tree, cx| tree.set_rows(rows, cx));
     }
 
     /// It closed: its page is made again when it opens.
