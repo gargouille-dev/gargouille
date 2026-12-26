@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use gargouille_engine::{NewFeed, SourcesFile};
+use gargouille_engine::NewFeed;
 use gargouille_source::{ConnectionConfig, FeedKind, SourceKind};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
@@ -14,8 +14,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, WeakEntity, Window, div};
 
 use super::components::{column, field_row};
-use super::{Check, Settings, host};
+use super::host;
 use crate::common::words::id_from;
+use crate::state::{AccountCheck, ConnectionsStore};
 use crate::{Setup, text};
 
 /// A choice whose label is not its value: a feed kind's label and id.
@@ -79,7 +80,7 @@ const SIDE_BY_SIDE: [&str; 2] = ["owner", "number"];
 
 /// The "add a feed" dialog's state, for one connection.
 struct FeedForm {
-    settings: WeakEntity<Settings>,
+    connections: WeakEntity<ConnectionsStore>,
     setup: Arc<Setup>,
     connection: ConnectionConfig,
     /// Where the feed goes: the inbox (an event feed) or views (a list feed).
@@ -175,24 +176,26 @@ impl FeedForm {
             .map(|(option, input)| ((*option).to_owned(), input.read(cx).value().trim().to_owned()))
             .filter(|(_, value)| !value.is_empty())
             .collect();
-        let added = SourcesFile::open(&self.setup.sources).and_then(|mut file| {
-            let taken: Vec<String> = file.config()?.feeds.into_iter().map(|feed| feed.id).collect();
-            file.add_feed(&NewFeed {
-                id: id_from(&name, "feed", &taken),
-                connection: self.connection.id.clone(),
-                kind: kind.to_string(),
-                name: Some(name),
-                options,
-            })?;
-            file.save()
+        let added = self.connections.update(cx, |connections, cx| {
+            connections.change(
+                |file| {
+                    let taken: Vec<String> = file.config()?.feeds.into_iter().map(|feed| feed.id).collect();
+                    file.add_feed(&NewFeed {
+                        id: id_from(&name, "feed", &taken),
+                        connection: self.connection.id.clone(),
+                        kind: kind.to_string(),
+                        name: Some(name),
+                        options,
+                    })
+                },
+                cx,
+            )
         });
         match added {
-            Ok(()) => {
-                let _ = self.settings.update(cx, |settings, cx| settings.changed(cx));
-                true
-            }
-            Err(error) => {
-                self.error = Some(error.to_string().into());
+            // Gone: Gargouille is closing.
+            Ok(Ok(())) | Err(_) => true,
+            Ok(Err(error)) => {
+                self.error = Some(error);
                 false
             }
         }
@@ -201,14 +204,14 @@ impl FeedForm {
 
 /// Opens the "add a feed" dialog for connection `id`; once added, the feed is in `sources.toml`
 /// and the engine starts again on it.
-pub fn add_feed(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: &mut App) {
+pub fn add_feed(connections: &Entity<ConnectionsStore>, id: &str, window: &mut Window, cx: &mut App) {
     let (setup, connection, login) = {
-        let settings = settings.read(cx);
-        let login = match settings.checks.get(id) {
-            Some(Check::Signed { check, .. }) => Some(SharedString::from(check.read.login.clone())),
+        let connections = connections.read(cx);
+        let login = match connections.check_of(id) {
+            Some(AccountCheck::Signed { check, .. }) => Some(SharedString::from(check.read.login.clone())),
             _ => None,
         };
-        (Arc::clone(settings.setup()), settings.connection(id).cloned(), login)
+        (Arc::clone(connections.setup()), connections.get(id).cloned(), login)
     };
     let Some(connection) = connection else { return };
     let all = offered(setup.kind(&connection.kind), &connection);
@@ -230,7 +233,7 @@ pub fn add_feed(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: 
             },
         );
         let mut form = FeedForm {
-            settings: settings.downgrade(),
+            connections: connections.downgrade(),
             setup,
             connection,
             events,

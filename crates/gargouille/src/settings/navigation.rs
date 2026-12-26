@@ -161,7 +161,9 @@ impl Settings {
                 .map_or_else(|| id.clone(), |agent| agent.name.clone())
                 .into(),
             SettingsPage::Connection(id) => self
-                .connection(id)
+                .connections
+                .read(cx)
+                .get(id)
                 .map_or_else(|| id.clone(), |connection| host(&connection.url))
                 .into(),
         }
@@ -170,10 +172,10 @@ impl Settings {
     /// Whether `page` is of a connection no longer in `sources.toml`, or of an agent no longer
     /// configured; a file that cannot be read does not say.
     pub(super) fn gone(&self, page: &SettingsPage, cx: &App) -> bool {
-        let agents = self.agents.read(cx);
+        let (connections, agents) = (self.connections.read(cx), self.agents.read(cx));
         match page {
             SettingsPage::Section(_) => false,
-            SettingsPage::Connection(id) => self.sources.is_ok() && self.connection(id).is_none(),
+            SettingsPage::Connection(id) => connections.unreadable().is_none() && connections.get(id).is_none(),
             SettingsPage::Agent(id) => agents.unreadable().is_none() && agents.get(id).is_none(),
         }
     }
@@ -190,7 +192,9 @@ impl Settings {
             .map(|section| {
                 let under = match section {
                     Section::Connections => self
-                        .connections()
+                        .connections
+                        .read(cx)
+                        .all()
                         .iter()
                         .map(|connection| leaf(SettingsPage::Connection(connection.id.clone())))
                         .collect(),
@@ -218,9 +222,9 @@ impl Settings {
             SettingsPage::Section(Section::Agents) => pages::AGENTS_SETTINGS.to_vec(),
             SettingsPage::Section(Section::Appearance) => appearance_page::SETTINGS.to_vec(),
             SettingsPage::Section(Section::Notifications) => notifications_page::SETTINGS.to_vec(),
-            SettingsPage::Connection(id) => self
-                .connection(id)
-                .map_or_else(Vec::new, |connection| page::settings_of(self, connection)),
+            SettingsPage::Connection(id) => self.connections.read(cx).get(id).map_or_else(Vec::new, |connection| {
+                page::settings_of(self.connections.read(cx), connection)
+            }),
             SettingsPage::Agent(id) => pages::agent_settings(self.agents.read(cx), id),
         }
     }
@@ -231,7 +235,7 @@ impl Settings {
         let row = TreeRow::new(page.row(), self.page_name(page, cx));
         match page {
             SettingsPage::Section(_) => row,
-            SettingsPage::Connection(id) => match self.problem(id, cx) {
+            SettingsPage::Connection(id) => match self.connections.read(cx).problem(id, cx) {
                 Some(problem) => row.mark(problem),
                 None => row,
             },

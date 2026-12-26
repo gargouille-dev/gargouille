@@ -17,6 +17,8 @@ pub(super) struct Memory {
     kept: Mutex<HashMap<String, String>>,
     pub(super) locked: Mutex<bool>,
     pub(super) held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Done once, as a secret is next set: what changes meanwhile.
+    pub(super) on_set: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Memory {
@@ -46,6 +48,9 @@ impl TokenStore for Memory {
 impl Vault for Memory {
     fn set(&self, account: String, secret: String) -> BoxFuture<'static, Result<(), String>> {
         self.kept.lock().unwrap().insert(account, secret);
+        if let Some(meanwhile) = self.on_set.lock().unwrap().take() {
+            meanwhile();
+        }
         Box::pin(async { Ok(()) })
     }
 
@@ -71,11 +76,11 @@ impl Vault for Memory {
     }
 }
 
-/// An engine on the files of `folder` and on `vault`: none of the user's own files, no program
+/// The app's files in `folder` and its tokens in `vault`: none of the user's own files, no program
 /// found.
-pub(super) fn engine(folder: &Path, vault: &Arc<Memory>) -> Arc<Engine> {
+pub(super) fn setup(folder: &Path, vault: &Arc<Memory>) -> Setup {
     let file = |name: &str| folder.join(name);
-    let setup = Setup {
+    Setup {
         agents: file("agents.toml"),
         sources: file("sources.toml"),
         providers: file("providers.toml"),
@@ -88,6 +93,10 @@ pub(super) fn engine(folder: &Path, vault: &Arc<Memory>) -> Arc<Engine> {
         vault: Arc::clone(vault) as Arc<dyn Vault>,
         programs: Programs::fixed(ProgramPath::new(OsString::new(), None)),
         ..Setup::detect().unwrap()
-    };
-    setup.start_engine().unwrap()
+    }
+}
+
+/// An engine on [`setup`].
+pub(super) fn engine(folder: &Path, vault: &Arc<Memory>) -> Arc<Engine> {
+    setup(folder, vault).start_engine().unwrap()
 }

@@ -57,10 +57,11 @@ use crate::sessions::{
     SessionPanel, SessionStart, SessionsView, StartEvent, StartSession, StartedSession, conversation_start, item_about,
     listed_in, start_problem,
 };
-use crate::settings::{OpenPage, Section, Settings, SettingsDialog, SettingsPage, add_connection};
+use crate::settings::{OpenPage, Section, SettingsDialog, SettingsPage, add_connection};
 use crate::shared_settings::SharedSettings;
-use crate::state::{Bridge, ItemModel, SessionModel, briefs_off_shown, session_title};
+use crate::state::{Bridge, ConnectionsStore, ItemModel, SessionModel, briefs_off_shown, session_title};
 use crate::status::StatusBarView;
+use crate::tell::told;
 use crate::ui_state::BriefsOffDismissed;
 use crate::views::{FormDone, FormOpening, ItemHandler, OpenView, ViewPage, ViewsPanel, open_view_form};
 use crate::{Setup, text};
@@ -341,7 +342,7 @@ pub struct Shell {
     /// Where new sessions are made.
     folders: SessionFolders,
     bridge: Entity<Bridge>,
-    settings: Entity<Settings>,
+    connections: Entity<ConnectionsStore>,
     open_page: OpenPage,
     place: Place,
     inbox: Entity<InboxView>,
@@ -386,11 +387,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let open_page = SettingsDialog::opener(settings);
-        let settings = settings.read(cx).settings().clone();
+        let connections = settings.read(cx).settings().read(cx).connections().clone();
         let shared = SharedSettings::install(setup.settings.clone(), cx);
         let folders = SessionFolders::new(shared, setup.data(), setup.home.clone());
         let sources: Vec<SourceIdentity> = setup.kinds.iter().map(|kind| kind.identity()).collect();
-        let no_connections = settings.read(cx).connections().is_empty();
+        let no_connections = connections.read(cx).all().is_empty();
         let inbox = cx.new(|cx| InboxView::new(&bridge, sources.clone(), no_connections, cx));
         let sessions = cx.new(|cx| SessionsView::new(&bridge, sources, cx));
         let views = cx.new(|cx| ViewsPanel::new(&bridge, cx));
@@ -411,7 +412,7 @@ impl Shell {
                 shell.open_draft(items.clone(), window, cx);
             }),
             // The views' menus say what the settings say.
-            cx.observe(&settings, |_, _, cx| cx.notify()),
+            cx.observe(&connections, |_, _, cx| cx.notify()),
             cx.subscribe_in(&sessions, window, |shell, _, OpenSession(key), window, cx| {
                 shell.open_session(*key, window, cx);
             }),
@@ -443,7 +444,7 @@ impl Shell {
             folders,
             chrome,
             bridge,
-            settings,
+            connections,
             open_page,
             place: Place::Inbox,
             inbox,
@@ -504,7 +505,7 @@ impl Shell {
     /// Adds a connection: the settings open on the Connections, the form over them.
     pub fn add_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(Section::Connections, window, cx);
-        add_connection(&self.settings, window, cx);
+        add_connection(&self.connections, window, cx);
     }
 
     /// Opens the settings on the page of `section`.
@@ -2264,9 +2265,9 @@ impl Shell {
         let parts: Vec<(AnyElement, SharedString)> = match (&tab.id, &info.saved) {
             (ViewId::List(_) | ViewId::Board(_), _) => {
                 let Some(feed) = info.feed.clone() else { return head };
-                let settings = self.settings.read(cx);
-                let kind = settings
-                    .connection(&feed.connection)
+                let connections = self.connections.read(cx);
+                let kind = connections
+                    .get(&feed.connection)
                     .and_then(|connection| self.setup.kind(&connection.kind));
                 let label = kind
                     .and_then(|kind| kind.feed_kinds().iter().find(|known| known.id == feed.kind))
@@ -2301,7 +2302,7 @@ impl Shell {
             .as_ref()
             .map(|feed| feed.connection.clone())
             .zip(info.default_view);
-        let settings = self.settings.clone();
+        let connections = self.connections.clone();
 
         head.trailing(DropdownMenu::new(
             Button::icon("view-menu", IconName::Ellipsis, text("views.menu"))
@@ -2355,7 +2356,7 @@ impl Shell {
                     );
                 }
                 if let Some((connection, view)) = hide.clone() {
-                    menu = menu.item(hide_view(&settings, &shell, connection, view));
+                    menu = menu.item(hide_view(&connections, &shell, connection, view));
                 }
                 menu
             },
@@ -2365,17 +2366,17 @@ impl Shell {
     /// What a view of the user's reads (its feeds, with their source's mark when they share
     /// one), what it keeps of them, and how it shows them.
     fn saved_view_parts(&self, info: &ViewInfo, saved: &ViewDefinition, cx: &App) -> Vec<(AnyElement, SharedString)> {
-        let settings = self.settings.read(cx);
+        let connections = self.connections.read(cx);
         let query = &saved.query;
         // Its feeds all removed: it keeps nothing, and says so first.
         let gone = crate::views::feeds_gone(info);
-        let feeds: Vec<_> = query.feeds.iter().filter_map(|id| settings.feed(id)).collect();
+        let feeds: Vec<_> = query.feeds.iter().filter_map(|id| connections.feed(id)).collect();
         let kinds: Vec<&str> = if feeds.is_empty() {
             query.sources.iter().map(String::as_str).collect()
         } else {
             feeds
                 .iter()
-                .filter_map(|feed| settings.connection(&feed.connection))
+                .filter_map(|feed| connections.get(&feed.connection))
                 .map(|connection| connection.kind.as_str())
                 .collect()
         };
@@ -2394,8 +2395,8 @@ impl Shell {
                 .iter()
                 .map(|feed| {
                     feed.name.clone().unwrap_or_else(|| {
-                        settings
-                            .connection(&feed.connection)
+                        connections
+                            .get(&feed.connection)
                             .and_then(|connection| self.setup.kind(&connection.kind))
                             .and_then(|kind| kind.feed_kinds().iter().find(|known| known.id == feed.kind))
                             .map_or_else(|| feed.kind.clone(), |known| known.label.to_owned())
@@ -2798,19 +2799,19 @@ fn tab_menu(shell: WeakEntity<Shell>, id: TabId) -> impl Fn(&mut Window, &mut Ap
 /// "Hide this view", for connection `connection`'s default view `view` (#420): its tab closes
 /// once it is hidden.
 fn hide_view(
-    settings: &Entity<Settings>,
+    connections: &Entity<ConnectionsStore>,
     shell: &gpui_kit::WeakEntity<Shell>,
     connection: String,
     view: &'static str,
 ) -> MenuItem {
-    let (settings, shell) = (settings.clone(), shell.clone());
+    let (connections, shell) = (connections.clone(), shell.clone());
     MenuItem::new(text("views.hide"))
         .icon(IconName::EyeOff)
         .on_click(move |_, window, cx| {
-            let hidden = settings.update(cx, |settings, cx| {
-                settings.set_view_hidden(&connection, view, true, window, cx)
+            let hidden = connections.update(cx, |connections, cx| {
+                connections.set_view_hidden(&connection, view, true, cx)
             });
-            if hidden {
+            if told(hidden, window, cx).is_some() {
                 let _ = shell.update(cx, |shell, cx| shell.close_active(window, cx));
             }
         })
