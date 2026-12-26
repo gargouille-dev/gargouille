@@ -13,11 +13,9 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window};
 
-use super::Settings;
-use super::components::{file_refused, form_section, page, surface};
-use super::page::SettingsPageView;
-use super::setting::Setting;
 use crate::app_settings::{Appearance, DEFAULT_TEXT_SIZE, Density, DiscussionOrder, TEXT_SIZES, Theme};
+use crate::settings::components::{file_refused, form_section, frame, page, surface};
+use crate::settings::setting::Setting;
 use crate::shared_settings::SharedSettings;
 use crate::text;
 
@@ -125,23 +123,25 @@ fn row_of<V: PartialEq>(picks: &[Pick<V>], value: &V) -> Option<IndexPath> {
         .map(|row| IndexPath::default().row(row))
 }
 
-/// The Appearance page's selects, made with its page: they follow `settings.toml` as it changes
-/// and write a choice through [`SharedSettings`].
-pub(crate) struct AppearanceSelects {
+/// The Appearance page.
+pub(in crate::settings) struct AppearancePage {
+    /// `settings.toml`.
+    settings: Entity<SharedSettings>,
+    selects: AppearanceSelects,
+    /// The setting a search found, marked in the page.
+    found: Entity<FoundState>,
+    _changes: Subscription,
+}
+
+/// The page's selects: they follow `settings.toml` as it changes and write a choice through
+/// [`SharedSettings`].
+struct AppearanceSelects {
     text_size: PickState<u8>,
     code_font: FontState,
     /// The code fonts the select was last given.
     code_fonts: Vec<Pick<Option<String>>>,
     language: Entity<SelectState<SearchableVec<SharedString>>>,
-    _subscriptions: [Subscription; 4],
-}
-
-impl std::fmt::Debug for AppearanceSelects {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AppearanceSelects")
-            .field("code_fonts", &self.code_fonts)
-            .finish_non_exhaustive()
-    }
+    _subscriptions: [Subscription; 3],
 }
 
 /// The code fonts `shared` offers now, and whether the installed families are among them (found
@@ -154,17 +154,36 @@ fn code_fonts_of(shared: &Entity<SharedSettings>, cx: &App) -> (Vec<Pick<Option<
     (code_fonts(chosen, installed, &in_use), installed.is_some())
 }
 
+impl AppearancePage {
+    /// The page of what `settings` say of the windows, the setting `found` says marked.
+    pub(in crate::settings) fn new(
+        settings: Entity<SharedSettings>,
+        found: Entity<FoundState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            _changes: cx.observe_in(&settings, window, |page, settings, window, cx| {
+                page.selects.follow(&settings, window, cx);
+                cx.notify();
+            }),
+            selects: AppearanceSelects::new(&settings, window, cx),
+            settings,
+            found,
+        }
+    }
+}
+
 impl AppearanceSelects {
-    /// The selects of the Appearance page, as `settings.toml` says. The code font's choices are
+    /// The selects as `shared` says. The code font's choices are
     /// the installed monospace families: looked for (once for the app) as its picker first opens,
     /// a loading row while they come; at once if they were found already.
-    pub(super) fn new(settings: &Entity<Settings>, window: &mut Window, cx: &mut Context<SettingsPageView>) -> Self {
-        let shared = settings.read(cx).app.clone();
+    fn new(shared: &Entity<SharedSettings>, window: &mut Window, cx: &mut Context<AppearancePage>) -> Self {
         let appearance = shared.read(cx).settings().appearance.clone();
         let sizes = text_sizes();
         let size_row = row_of(&sizes, &appearance.text_size);
         let text_size = cx.new(|cx| SelectState::new(SearchableVec::new(sizes), size_row, window, cx));
-        let (code_fonts, found) = code_fonts_of(&shared, cx);
+        let (code_fonts, found) = code_fonts_of(shared, cx);
         let font_row = row_of(&code_fonts, &appearance.code_font);
         let code_font = cx.new(|cx| {
             let mut state = LazySelectState::new(
@@ -188,7 +207,7 @@ impl AppearanceSelects {
             cx.subscribe_in(
                 &code_font,
                 window,
-                move |view: &mut SettingsPageView, _, event: &LazySelectEvent, window, cx| {
+                move |page: &mut AppearancePage, _, event: &LazySelectEvent, window, cx| {
                     if *event != LazySelectEvent::Load {
                         return;
                     }
@@ -196,9 +215,7 @@ impl AppearanceSelects {
                     shared.update(cx, |shared, cx| {
                         shared.monospace_families(cx);
                     });
-                    if let Some(selects) = &mut view.appearance {
-                        selects.follow(&shared, window, cx);
-                    }
+                    page.selects.follow(&shared, window, cx);
                 },
             )
         };
@@ -237,17 +254,12 @@ impl AppearanceSelects {
                 },
             )
         };
-        let follow = cx.observe_in(&shared, window, |view: &mut SettingsPageView, shared, window, cx| {
-            if let Some(selects) = &mut view.appearance {
-                selects.follow(&shared, window, cx);
-            }
-        });
         Self {
             text_size,
             code_font,
             code_fonts,
             language,
-            _subscriptions: [size_chosen, font_chosen, fonts_wanted, follow],
+            _subscriptions: [size_chosen, font_chosen, fonts_wanted],
         }
     }
 
@@ -315,37 +327,31 @@ const MOTION: Setting = Setting::new(
 );
 
 /// The page's settings, in its order.
-pub(super) const SETTINGS: [Setting; 7] = [THEME, TEXT_SIZE, DENSITY, CODE_FONT, DISCUSSION_ORDER, LANGUAGE, MOTION];
+pub(in crate::settings) const SETTINGS: [Setting; 7] =
+    [THEME, TEXT_SIZE, DENSITY, CODE_FONT, DISCUSSION_ORDER, LANGUAGE, MOTION];
 
-/// The Appearance page, the setting `found` says marked; its selects made with the page's view.
-pub(super) fn appearance(
-    settings: &Settings,
-    selects: &AppearanceSelects,
-    found: &Entity<FoundState>,
-    cx: &App,
-) -> AnyElement {
-    let shared = settings.app.clone();
-    let (appearance, order, refused) = {
-        let shared = shared.read(cx);
-        (
-            shared.settings().appearance.clone(),
-            shared.settings().discussion_order,
-            file_refused("appearance-file-refused", shared.file()),
-        )
-    };
-    page(
-        "appearance-page",
-        text("settings.section.appearance"),
-        found,
-        refused.into_iter().chain([
-            THEME
-                .part(found, theme_section(&shared, &appearance))
-                .into_any_element(),
-            layout_section(&shared, &appearance, order, selects, found, cx),
-            language_section(&shared, selects, found, cx),
-        ]),
-    )
-    .into_any_element()
+impl Render for AppearancePage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (shared, selects, found) = (&self.settings, &self.selects, &self.found);
+        let (appearance, order, refused) = {
+            let shared = shared.read(cx);
+            (
+                shared.settings().appearance.clone(),
+                shared.settings().discussion_order,
+                file_refused("appearance-file-refused", shared.file()),
+            )
+        };
+        frame(page(
+            "appearance-page",
+            text("settings.section.appearance"),
+            found,
+            refused.into_iter().chain([
+                THEME.part(found, theme_section(shared, &appearance)).into_any_element(),
+                layout_section(shared, &appearance, order, selects, found, cx),
+                language_section(shared, selects, found, cx),
+            ]),
+        ))
+    }
 }
 
 /// Makes `change` to the appearance as it is now, in every window, and writes it; a failed write is

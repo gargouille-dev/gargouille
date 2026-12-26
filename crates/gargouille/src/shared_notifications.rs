@@ -71,8 +71,7 @@ impl SharedNotifications {
     }
 
     /// The installed one, once Gargouille runs.
-    #[must_use]
-    pub fn global(cx: &App) -> Option<Entity<Self>> {
+    fn global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<Installed>().map(|installed| installed.0.clone())
     }
 

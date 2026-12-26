@@ -60,7 +60,8 @@ pub use setup::{Setup, Vault};
 use crate::background::Background;
 use crate::common::actions::WORKSPACE;
 use crate::open_tabs::OpenTabs;
-use crate::settings::{Settings, SettingsDialog, SettingsPage};
+use crate::settings::{SettingsDialog, SettingsPage, Stores};
+use crate::shared_notifications::SharedNotifications;
 use crate::shared_settings::SharedSettings;
 use crate::shell::{Place, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome};
 use crate::state::{AgentsStore, Bridge, ConnectionsStore, EngineFilesChanged, ProvidersStore};
@@ -233,15 +234,19 @@ fn open_workspace_window(
             });
             let providers = cx.new(|_| ProvidersStore::new(agents.clone()));
             let connections = cx.new(|cx| ConnectionsStore::new(Arc::clone(&setup), cx));
-            let settings = {
-                let (connections, agents, providers) = (connections.clone(), agents.clone(), providers.clone());
-                cx.new(|cx| Settings::new(Arc::clone(&setup), connections, agents, providers, cx))
-            };
             let engine_files = cx.subscribe(&connections, |workspace: &mut Workspace, _, EngineFilesChanged, cx| {
                 workspace.restart(cx);
             });
             let focus = cx.focus_handle();
-            let settings_dialog = cx.new(|cx| SettingsDialog::new(settings.clone(), focus.clone(), window, cx));
+            let stores = Stores {
+                connections: connections.clone(),
+                agents: agents.clone(),
+                providers: providers.clone(),
+                app: SharedSettings::install(setup.settings.clone(), cx),
+                notices: SharedNotifications::install(setup.notifications.clone(), Arc::clone(&setup.desktop), cx),
+                data: setup.data(),
+            };
+            let settings_dialog = cx.new(|cx| SettingsDialog::new(stores, focus.clone(), window, cx));
             let open = ui_state.state().open.clone();
             let mut workspace = Workspace {
                 setup,
@@ -250,7 +255,6 @@ fn open_workspace_window(
                 connections,
                 agents,
                 providers,
-                settings,
                 settings_dialog,
                 window: window.window_handle(),
                 focus,
@@ -309,8 +313,6 @@ pub struct Workspace {
     agents: Entity<AgentsStore>,
     /// The AI providers, kept as the agents are.
     providers: Entity<ProvidersStore>,
-    /// What the settings show, whatever the engine: kept across restarts.
-    settings: Entity<Settings>,
     /// The settings' dialog, whatever the frame under it.
     settings_dialog: Entity<SettingsDialog>,
     /// The main window, which `restart` starts again in.
@@ -386,10 +388,10 @@ impl Workspace {
         match running {
             Ok((engine, bridge)) => {
                 self.set_engine(Some(&bridge), cx);
-                let setup = Arc::clone(&self.setup);
                 let shell = {
+                    let connections = self.connections.clone();
                     let (settings, open, chrome) = (&self.settings_dialog, self.open.clone(), self.chrome.clone());
-                    cx.new(|cx| Shell::new(setup, bridge.clone(), settings, open, chrome, window, cx))
+                    cx.new(|cx| Shell::new(&connections, bridge.clone(), settings, open, chrome, window, cx))
                 };
                 // Set before the bridge's first round applies: the items it reads show at once.
                 let items = Rc::clone(bridge.read(cx).live());
@@ -486,12 +488,6 @@ impl Workspace {
     #[must_use]
     pub fn setup(&self) -> &Arc<Setup> {
         &self.setup
-    }
-
-    /// What the settings show.
-    #[must_use]
-    pub fn settings(&self) -> &Entity<Settings> {
-        &self.settings
     }
 
     /// The settings' dialog.

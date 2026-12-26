@@ -375,10 +375,10 @@ impl std::fmt::Debug for Shell {
 }
 
 impl Shell {
-    /// The frame on `bridge`'s engine, with the window's `settings` and the tabs of the frame before it
-    /// (`open`); on the inbox.
-    pub fn new(
-        setup: Arc<Setup>,
+    /// The frame on `bridge`'s engine, with the window's `connections`, its `settings` and the tabs
+    /// of the frame before it (`open`); on the inbox.
+    pub(crate) fn new(
+        connections: &Entity<ConnectionsStore>,
         bridge: Entity<Bridge>,
         settings: &Entity<SettingsDialog>,
         open: OpenTabs,
@@ -387,7 +387,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let open_page = SettingsDialog::opener(settings);
-        let connections = settings.read(cx).settings().read(cx).connections().clone();
+        let connections = connections.clone();
+        let setup = Arc::clone(connections.read(cx).setup());
         let shared = SharedSettings::install(setup.settings.clone(), cx);
         let folders = SessionFolders::new(shared, setup.data(), setup.home.clone());
         let sources: Vec<SourceIdentity> = setup.kinds.iter().map(|kind| kind.identity()).collect();
@@ -411,7 +412,7 @@ impl Shell {
             cx.subscribe_in(&inbox, window, |shell, _, StartWith(items), window, cx| {
                 shell.open_draft(items.clone(), window, cx);
             }),
-            // The views' menus say what the settings say.
+            // The views' menus say what the connections say.
             cx.observe(&connections, |_, _, cx| cx.notify()),
             cx.subscribe_in(&sessions, window, |shell, _, OpenSession(key), window, cx| {
                 shell.open_session(*key, window, cx);
