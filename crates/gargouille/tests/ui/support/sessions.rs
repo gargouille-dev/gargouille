@@ -1,6 +1,8 @@
 //! Sessions on the fake agent: started, written to, answered.
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use gargouille::Workspace;
 use gargouille::state::SessionModel;
