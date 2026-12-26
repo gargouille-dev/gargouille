@@ -60,10 +60,10 @@ pub use setup::{Setup, Vault};
 use crate::background::Background;
 use crate::common::actions::WORKSPACE;
 use crate::open_tabs::OpenTabs;
-use crate::settings::{EngineFilesChanged, Settings, SettingsDialog, SettingsPage};
+use crate::settings::{Settings, SettingsDialog, SettingsPage};
 use crate::shared_settings::SharedSettings;
 use crate::shell::{Place, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome};
-use crate::state::{AgentsStore, Bridge, ProvidersStore};
+use crate::state::{AgentsStore, Bridge, ConnectionsStore, EngineFilesChanged, ProvidersStore};
 use crate::ui_state::{BriefsOffDismissed, UiState, UiStateFile};
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -232,8 +232,12 @@ fn open_workspace_window(
                 AgentsStore::new(setup.agents.clone(), vault, programs, cx)
             });
             let providers = cx.new(|_| ProvidersStore::new(agents.clone()));
-            let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), agents.clone(), providers.clone(), cx));
-            let engine_files = cx.subscribe(&settings, |workspace: &mut Workspace, _, EngineFilesChanged, cx| {
+            let connections = cx.new(|cx| ConnectionsStore::new(Arc::clone(&setup), cx));
+            let settings = {
+                let (connections, agents, providers) = (connections.clone(), agents.clone(), providers.clone());
+                cx.new(|cx| Settings::new(Arc::clone(&setup), connections, agents, providers, cx))
+            };
+            let engine_files = cx.subscribe(&connections, |workspace: &mut Workspace, _, EngineFilesChanged, cx| {
                 workspace.restart(cx);
             });
             let focus = cx.focus_handle();
@@ -243,6 +247,7 @@ fn open_workspace_window(
                 setup,
                 content: Content::Starting,
                 engine: None,
+                connections,
                 agents,
                 providers,
                 settings,
@@ -298,6 +303,8 @@ pub struct Workspace {
     setup: Arc<Setup>,
     content: Content,
     engine: Option<Arc<Engine>>,
+    /// The connections, kept as the agents are.
+    connections: Entity<ConnectionsStore>,
     /// The coding agents, whatever the engine: kept across restarts, as the settings are.
     agents: Entity<AgentsStore>,
     /// The AI providers, kept as the agents are.
@@ -330,7 +337,7 @@ pub struct Workspace {
     pending: Option<UiState>,
     /// Saving `ui.toml` once the resizing stops; replaced (so cancelled) by each new change.
     saving: Option<Task<()>>,
-    /// The settings changed what the engine starts on: it starts again.
+    /// The connections changed, which the engine starts on: it starts again.
     _engine_files: Subscription,
     _resized: Subscription,
     _collapsed: Subscription,
@@ -443,8 +450,8 @@ impl Workspace {
         let engine = bridge.map(|bridge| Arc::clone(bridge.read(cx).engine()));
         self.providers
             .update(cx, |providers, cx| providers.set_engine(engine, cx));
-        self.settings
-            .update(cx, |settings, cx| settings.set_engine(bridge.cloned(), cx));
+        self.connections
+            .update(cx, |connections, cx| connections.set_engine(bridge.cloned(), cx));
     }
 
     /// Starts the engine again on what the files say now, after the settings changed them: once

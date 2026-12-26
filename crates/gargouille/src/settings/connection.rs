@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use gargouille_engine::{FoundLoginCli, LoginCliError, LoginClis, NewConnection, SourcesFile, account};
+use gargouille_engine::{FoundLoginCli, LoginCliError, LoginClis, NewConnection};
 use gargouille_source::{Account, Auth, Scopes, TokenUse};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
@@ -18,8 +18,8 @@ use gpui_kit::{
 };
 
 use super::components::column;
-use super::{Settings, host};
-use crate::setup::off_the_ui;
+use super::host;
+use crate::state::ConnectionsStore;
 use crate::{Setup, text};
 
 /// How the connection signs in.
@@ -46,13 +46,6 @@ struct ReadToken {
     kind: String,
     url: String,
     token: String,
-}
-
-/// A connection being added, checked: written to `sources.toml` once its token is kept.
-struct Adding {
-    id: String,
-    file: SourcesFile,
-    token: TokenFrom,
 }
 
 /// The site most connections of a kind use, to start from.
@@ -100,7 +93,7 @@ fn suggest_name(url: &str, kind: &str, taken: &[String]) -> String {
 struct ConnectionForm {
     /// Its dialog, closed once it is saved, whatever is open by then.
     dialog: DialogHandle,
-    settings: WeakEntity<Settings>,
+    connections: WeakEntity<ConnectionsStore>,
     setup: Arc<Setup>,
     /// The kinds, in the order shown: their id and name.
     kinds: Vec<(&'static str, SharedString)>,
@@ -142,10 +135,10 @@ impl ConnectionForm {
     }
 
     fn taken(&self, cx: &App) -> Vec<String> {
-        self.settings.upgrade().map_or_else(Vec::new, |settings| {
-            settings
+        self.connections.upgrade().map_or_else(Vec::new, |connections| {
+            connections
                 .read(cx)
-                .connections()
+                .all()
                 .iter()
                 .map(|connection| connection.id.clone())
                 .collect()
@@ -217,20 +210,18 @@ impl ConnectionForm {
 
     /// The connection the form describes, checked against `sources.toml`, and where its token
     /// comes from; `None` with the reasons shown when it cannot be added.
-    fn adding(&mut self, cx: &mut Context<Self>) -> Option<Adding> {
+    fn adding(&mut self, cx: &mut Context<Self>) -> Option<(NewConnection, TokenFrom)> {
         let (connection, token) = self.checked(cx)?;
-        let id = connection.id.clone();
-        // Checked now; written once the token is kept, so no connection is ever without its token.
-        let file = SourcesFile::open(&self.setup.sources).and_then(|mut file| {
-            file.add_connection(&connection)?;
-            Ok(file)
-        });
-        match file {
-            Ok(file) => Some(Adding { id, file, token }),
-            Err(error) => {
-                self.error = Some(error.to_string().into());
+        let can_add = self
+            .connections
+            .read_with(cx, |connections, _| connections.can_add(&connection));
+        match can_add {
+            Ok(Err(error)) => {
+                self.error = Some(error);
                 None
             }
+            // Gone: Gargouille is closing.
+            Ok(Ok(())) | Err(_) => Some((connection, token)),
         }
     }
 
@@ -321,16 +312,11 @@ fn submit(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
     if form.read(cx).saving.is_some() {
         return;
     }
-    let Some(adding) = form.update(cx, |form, cx| form.adding(cx)) else {
+    let Some((connection, token)) = form.update(cx, |form, cx| form.adding(cx)) else {
         window.refresh();
         return;
     };
-    let (vault, settings) = {
-        let form = form.read(cx);
-        (Arc::clone(&form.setup.vault), form.settings.clone())
-    };
-    let weak = form.downgrade();
-    let Adding { id, file, token } = adding;
+    let (connections, weak) = (form.read(cx).connections.clone(), form.downgrade());
     let task = window.spawn(cx, async move |cx| {
         let token = match token {
             TokenFrom::Typed(token) => Ok(Some(token)),
@@ -342,20 +328,11 @@ fn submit(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
                 .map_err(|(program, error)| Failed::SignIn(login_cli_failed(program, &host, error))),
         };
         let saved = match token {
-            Ok(token) => {
-                let stored = match token {
-                    Some(token) => {
-                        let name = account(&id, TokenUse::Read);
-                        off_the_ui(&vault, move |vault| vault.set(name, token))
-                            .await
-                            .map_err(|error| format!("{}: {error}", text("settings.error.keychain")))
-                    }
-                    None => Ok(()),
-                };
-                stored
-                    .and_then(|()| file.save().map_err(|error| error.to_string()))
-                    .map_err(|error| Failed::Saving(error.into()))
-            }
+            Ok(token) => match connections.update(cx, |connections, cx| connections.add(connection, token, cx)) {
+                Ok(added) => added.await.map_err(Failed::Saving),
+                // Gone: Gargouille is closing.
+                Err(_) => Ok(()),
+            },
             Err(failed) => Err(failed),
         };
         let _ = cx.update(|window, cx| {
@@ -369,11 +346,8 @@ fn submit(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
                 cx.notify();
                 form.dialog.clone()
             });
-            if saved.is_ok() {
-                let _ = settings.update(cx, |settings, cx| settings.changed(cx));
-                if let Ok(dialog) = dialog {
-                    dialog.close(window, cx);
-                }
+            if let (Ok(()), Ok(dialog)) = (saved, dialog) {
+                dialog.close(window, cx);
             }
             window.refresh();
         });
@@ -392,23 +366,22 @@ fn test(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
     if form.read(cx).testing.is_some() || form.read(cx).saving.is_some() {
         return;
     }
-    let engine = form
-        .read(cx)
-        .settings
-        .upgrade()
-        .and_then(|settings| settings.read(cx).engine());
     let Some((connection, token)) = form.update(cx, |form, cx| form.checked(cx)) else {
         window.refresh();
         return;
     };
-    let Some(engine) = engine else {
+    let connections = form.read(cx).connections.clone();
+    if !connections
+        .read_with(cx, |connections, _| connections.has_engine())
+        .unwrap_or(false)
+    {
         form.update(cx, |form, cx| {
             form.tested = Some(Err(text("settings.check.no_engine")));
             cx.notify();
         });
         window.refresh();
         return;
-    };
+    }
     let config = connection.config();
     let (kind, url) = (connection.kind, connection.url);
     let weak = form.downgrade();
@@ -425,10 +398,13 @@ fn test(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
         };
         let read = token.as_ref().ok().cloned().flatten().filter(|_| from_cli);
         let tested = match token {
-            Ok(token) => engine
-                .test_connection(config, token)
-                .await
-                .map_err(|error| SharedString::from(error.to_string())),
+            Ok(token) => {
+                let asked = connections.read_with(cx, |connections, cx| connections.test_new(config, token, cx));
+                match asked.ok().flatten() {
+                    Some(asked) => asked.await.map_err(|error| SharedString::from(error.to_string())),
+                    None => Err(text("settings.check.no_engine")),
+                }
+            }
             Err(error) => Err(error),
         };
         let _ = cx.update(|window, cx| {
@@ -453,8 +429,8 @@ fn test(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
 
 /// Opens the "add a connection" dialog over the window; once added, the connection is in
 /// `sources.toml` and the engine starts again on it.
-pub fn add_connection(settings: &Entity<Settings>, window: &mut Window, cx: &mut App) {
-    let setup = Arc::clone(settings.read(cx).setup());
+pub fn add_connection(connections: &Entity<ConnectionsStore>, window: &mut Window, cx: &mut App) {
+    let setup = Arc::clone(connections.read(cx).setup());
     let kinds: Vec<(&'static str, SharedString)> = setup
         .kinds
         .iter()
@@ -490,7 +466,7 @@ pub fn add_connection(settings: &Entity<Settings>, window: &mut Window, cx: &mut
             ),
         ];
         let mut form = ConnectionForm {
-            settings: settings.downgrade(),
+            connections: connections.downgrade(),
             setup,
             kinds,
             kind: 0,
@@ -754,8 +730,7 @@ fn signed_as(account: &Account) -> SharedString {
 struct TokenForm {
     /// Its dialog, closed once it is saved, whatever is open by then.
     dialog: DialogHandle,
-    settings: WeakEntity<Settings>,
-    setup: Arc<Setup>,
+    connections: WeakEntity<ConnectionsStore>,
     id: String,
     /// Which of its tokens: the read one, or the one it acts with.
     usage: TokenUse,
@@ -785,9 +760,8 @@ fn submit_token(form: &Entity<TokenForm>, window: &mut Window, cx: &mut App) {
         window.refresh();
         return;
     }
-    let (vault, settings, id, host, usage) = (
-        Arc::clone(&state.setup.vault),
-        state.settings.clone(),
+    let (connections, id, host, usage) = (
+        state.connections.clone(),
         state.id.clone(),
         state.host.clone(),
         state.usage,
@@ -803,10 +777,11 @@ fn submit_token(form: &Entity<TokenForm>, window: &mut Window, cx: &mut App) {
         };
         let saved = match token {
             Ok(token) => {
-                let name = account(&id, usage);
-                off_the_ui(&vault, move |vault| vault.set(name, token))
-                    .await
-                    .map_err(|error| SharedString::from(format!("{}: {error}", text("settings.error.keychain"))))
+                match connections.update(cx, |connections, cx| connections.keep_token(&id, usage, token, cx)) {
+                    Ok(kept) => kept.await,
+                    // Gone: Gargouille is closing.
+                    Err(_) => Ok(()),
+                }
             }
             Err(error) => Err(error),
         };
@@ -817,11 +792,8 @@ fn submit_token(form: &Entity<TokenForm>, window: &mut Window, cx: &mut App) {
                 cx.notify();
                 form.dialog.clone()
             });
-            if saved.is_ok() {
-                let _ = settings.update(cx, |settings, cx| settings.changed(cx));
-                if let Ok(dialog) = dialog {
-                    dialog.close(window, cx);
-                }
+            if let (Ok(()), Ok(dialog)) = (saved, dialog) {
+                dialog.close(window, cx);
             }
             window.refresh();
         });
@@ -835,24 +807,24 @@ fn submit_token(form: &Entity<TokenForm>, window: &mut Window, cx: &mut App) {
 
 /// Opens the dialog replacing the token of connection `id`: pasted, or read from the forge's login
 /// tool; the engine starts again on it.
-pub fn replace_token(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: &mut App) {
-    token_dialog(settings, id, TokenUse::Read, window, cx);
+pub(super) fn replace_token(connections: &Entity<ConnectionsStore>, id: &str, window: &mut Window, cx: &mut App) {
+    token_dialog(connections, id, TokenUse::Read, window, cx);
 }
 
 /// Opens the dialog adding (or replacing) the write token of connection `id`, the one it acts
 /// with: pasted (the login tool's is the read token's), kept under `<id>:write` in the keychain;
 /// the engine starts again on it.
-pub fn write_token(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: &mut App) {
-    token_dialog(settings, id, TokenUse::Write, window, cx);
+pub(super) fn write_token(connections: &Entity<ConnectionsStore>, id: &str, window: &mut Window, cx: &mut App) {
+    token_dialog(connections, id, TokenUse::Write, window, cx);
 }
 
-fn token_dialog(settings: &Entity<Settings>, id: &str, usage: TokenUse, window: &mut Window, cx: &mut App) {
+fn token_dialog(connections: &Entity<ConnectionsStore>, id: &str, usage: TokenUse, window: &mut Window, cx: &mut App) {
     let (setup, connection, stored) = {
-        let settings = settings.read(cx);
+        let connections = connections.read(cx);
         (
-            Arc::clone(settings.setup()),
-            settings.connection(id).cloned(),
-            settings.write_tokens.contains(id),
+            Arc::clone(connections.setup()),
+            connections.get(id).cloned(),
+            connections.has_write_token(id),
         )
     };
     let Some(connection) = connection else { return };
@@ -864,8 +836,7 @@ fn token_dialog(settings: &Entity<Settings>, id: &str, usage: TokenUse, window: 
         .and_then(|cli| LoginClis::new(setup.programs.current()).find(cli));
     let token = cx.new(|cx| InputState::new(window, cx).masked(true));
     let form = cx.new(|_| TokenForm {
-        settings: settings.downgrade(),
-        setup,
+        connections: connections.downgrade(),
         id: id.to_owned(),
         usage,
         host: host.clone(),

@@ -18,15 +18,18 @@ use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Win
 use super::components::{column, eid, form_section, frame, note, page, problem_line, surface};
 use super::setting::Setting;
 use super::{
-    Check, OpenPage, Section, Settings, SettingsPage, Token, add_connection, add_feed, confirm_remove,
-    confirm_remove_write_token, host, write_token,
+    OpenPage, Section, Settings, SettingsPage, add_connection, add_feed, confirm_remove, confirm_remove_write_token,
+    host, write_token,
 };
 use crate::shared_notifications::SharedNotifications;
+use crate::state::{AccountCheck, ConnectionsStore, TokenKept};
+use crate::tell::told;
 use crate::text;
 
 /// A page of the settings, drawn from the shared [`Settings`].
 pub struct SettingsPageView {
     pub(super) settings: Entity<Settings>,
+    connections: Entity<ConnectionsStore>,
     page: SettingsPage,
     pub(super) open: OpenPage,
     /// The setting a search found, marked in the page.
@@ -65,6 +68,7 @@ impl SettingsPageView {
         let appearance = (page == SettingsPage::Section(Section::Appearance))
             .then(|| super::appearance_page::AppearanceSelects::new(&settings, window, cx));
         Self {
+            connections: settings.read(cx).connections.clone(),
             settings,
             page,
             open,
@@ -88,22 +92,22 @@ const VIEWS: Setting = Setting::new(
 );
 
 /// The settings of `connection`'s page, in its order: those it has.
-pub(super) fn settings_of(settings: &Settings, connection: &ConnectionConfig) -> Vec<Setting> {
-    let write = takes_write_token(settings, connection).then_some(WRITE_TOKEN);
-    let views = default_views(settings, connection).map(|_| VIEWS);
+pub(super) fn settings_of(connections: &ConnectionsStore, connection: &ConnectionConfig) -> Vec<Setting> {
+    let write = takes_write_token(connections, connection).then_some(WRITE_TOKEN);
+    let views = default_views(connections, connection).map(|_| VIEWS);
     write.into_iter().chain([FEEDS]).chain(views).collect()
 }
 
 /// Whether `connection` acts with a token of its own when it has one: its kind acts, and it signs
 /// in with a token.
-fn takes_write_token(settings: &Settings, connection: &ConnectionConfig) -> bool {
-    connection.auth == Auth::Token && settings.setup.kind(&connection.kind).is_some_and(|kind| kind.writes())
+fn takes_write_token(connections: &ConnectionsStore, connection: &ConnectionConfig) -> bool {
+    connection.auth == Auth::Token && connections.kind_of(connection).is_some_and(|kind| kind.writes())
 }
 
 /// The views `connection` gives with no setup; none when its kind gives none, or it has no
 /// account.
-fn default_views(settings: &Settings, connection: &ConnectionConfig) -> Option<&'static [DefaultView]> {
-    let views = settings.setup.kind(&connection.kind)?.default_views();
+fn default_views(connections: &ConnectionsStore, connection: &ConnectionConfig) -> Option<&'static [DefaultView]> {
+    let views = connections.kind_of(connection)?.default_views();
     (!views.is_empty() && connection.auth != Auth::None).then_some(views)
 }
 
@@ -186,8 +190,8 @@ pub(super) fn feed_name(feed: &FeedConfig) -> String {
 
 impl SettingsPageView {
     /// The connections: kind, host, account and feeds, what each can do; a problem in its row.
-    fn connections(&self, settings: &Settings, cx: &App) -> AnyElement {
-        if let Err(error) = &settings.sources {
+    fn connections(&self, connections: &ConnectionsStore, cx: &App) -> AnyElement {
+        if let Some(error) = connections.unreadable() {
             return Empty::new(
                 "settings-unreadable",
                 IconName::CircleAlert,
@@ -196,19 +200,19 @@ impl SettingsPageView {
             .description(error.clone())
             .into_any_element();
         }
-        let connections = settings.connections();
-        let list = if connections.is_empty() {
+        let all = connections.all();
+        let list = if all.is_empty() {
             Label::secondary(text("settings.none"))
                 .id("connections-none")
                 .into_any_element()
         } else {
-            let rows = connections.iter().fold(
+            let rows = all.iter().fold(
                 ItemGroup::new("connections", text("settings.section.connections")),
-                |group, connection| group.item(self.connection_row(settings, connection, cx)),
+                |group, connection| group.item(self.connection_row(connections, connection, cx)),
             );
             surface("connections", text("settings.section.connections"), rows, cx)
         };
-        let entity = self.settings.clone();
+        let entity = self.connections.clone();
         page(
             "connections-page",
             text("settings.section.connections"),
@@ -229,7 +233,7 @@ impl SettingsPageView {
     }
 
     /// One connection's row; a click opens its page.
-    fn connection_row(&self, settings: &Settings, connection: &ConnectionConfig, cx: &App) -> Item {
+    fn connection_row(&self, connections: &ConnectionsStore, connection: &ConnectionConfig, cx: &App) -> Item {
         let id = connection.id.as_str();
         let host = host(&connection.url);
         let public = connection.auth == Auth::None;
@@ -246,16 +250,16 @@ impl SettingsPageView {
                 move |_, window, cx| open(window, cx)
             })
             .context_menu(self.connection_menu(connection, true));
-        let item = match settings.setup.kind(&connection.kind) {
+        let item = match connections.kind_of(connection) {
             Some(kind) => item.media(SourceMark::new(eid("connection-mark", id), kind.identity())),
             None => item,
         };
-        let item = if let Some(problem) = settings.problem(id, cx) {
+        let item = if let Some(problem) = connections.problem(id, cx) {
             let item = item.description_element(problem_line(eid("connection-problem", id), problem, cx));
             if public {
                 item
             } else {
-                let (entity, key) = (self.settings.clone(), id.to_owned());
+                let (entity, key) = (self.connections.clone(), id.to_owned());
                 item.action(
                     Button::new(eid("connection-fix", id), text("settings.token.replace"))
                         .size(ControlSize::Sm)
@@ -267,15 +271,15 @@ impl SettingsPageView {
                 )
             }
         } else {
-            let check = settings.checks.get(id);
+            let check = connections.check_of(id);
             let who: Option<SharedString> = if public {
                 Some(text("settings.account.none"))
-            } else if let Some(Check::Signed { check, .. }) = check {
+            } else if let Some(AccountCheck::Signed { check, .. }) = check {
                 Some(check.read.login.clone().into())
             } else {
                 None
             };
-            let feeds: Vec<String> = settings.feeds_of(id).map(feed_name).collect();
+            let feeds: Vec<String> = connections.feeds_of(id).map(feed_name).collect();
             let feeds: SharedString = if feeds.is_empty() {
                 text("settings.feeds.none.short")
             } else {
@@ -288,7 +292,7 @@ impl SettingsPageView {
             let item = item.description(about);
             let can = match check {
                 _ if public => Some(text("settings.access.read")),
-                Some(Check::Signed { check, .. }) => connection_access(check),
+                Some(AccountCheck::Signed { check, .. }) => connection_access(check),
                 _ => None,
             };
             match can {
@@ -318,33 +322,33 @@ impl SettingsPageView {
         connection: &ConnectionConfig,
         row: bool,
     ) -> impl Fn(&mut Window, &mut App) -> Menu + 'static {
-        let settings = self.settings.clone();
+        let connections = self.connections.clone();
         let id = connection.id.clone();
         let token = connection.auth == Auth::Token;
         move |_, _| {
             let mut menu = Menu::new();
             // Without an account there is nobody to sign in as: nothing to test.
             if row && token {
-                let (settings, id) = (settings.clone(), id.clone());
+                let (connections, id) = (connections.clone(), id.clone());
                 menu = menu.item(MenuItem::new(text("settings.check")).on_click(move |_, _, cx| {
-                    settings.update(cx, |settings, cx| settings.check(&id, cx));
+                    connections.update(cx, |connections, cx| connections.check(&id, cx));
                 }));
             }
             if token {
-                let (settings, id) = (settings.clone(), id.clone());
+                let (connections, id) = (connections.clone(), id.clone());
                 menu = menu.item(
                     MenuItem::new(text("settings.token.replace")).on_click(move |_, window, cx| {
-                        super::replace_token(&settings, &id, window, cx);
+                        super::replace_token(&connections, &id, window, cx);
                     }),
                 );
             }
             if row {
-                let (settings, id) = (settings.clone(), id.clone());
+                let (connections, id) = (connections.clone(), id.clone());
                 menu = menu.item(MenuItem::new(text("settings.feed.add")).on_click(move |_, window, cx| {
-                    add_feed(&settings, &id, window, cx);
+                    add_feed(&connections, &id, window, cx);
                 }));
             }
-            let (settings, id) = (settings.clone(), id.clone());
+            let (connections, id) = (connections.clone(), id.clone());
             menu.separator().item(
                 MenuItem::new(text(if row {
                     "settings.remove.open"
@@ -352,25 +356,25 @@ impl SettingsPageView {
                     "settings.remove.connection"
                 }))
                 .destructive()
-                .on_click(move |_, window, cx| confirm_remove(&settings, &id, window, cx)),
+                .on_click(move |_, window, cx| confirm_remove(&connections, &id, window, cx)),
             )
         }
     }
 
     /// One connection: its account, then its feeds.
-    fn connection(&self, settings: &Settings, id: &str, cx: &App) -> AnyElement {
-        let Some(connection) = settings.connection(id) else {
+    fn connection(&self, connections: &ConnectionsStore, id: &str, cx: &App) -> AnyElement {
+        let Some(connection) = connections.get(id) else {
             return Empty::new("connection-gone", IconName::Plug, text("settings.connection.gone")).into_any_element();
         };
         let host = host(&connection.url);
         let account =
-            ItemGroup::new("account", text("settings.account")).item(self.account_row(settings, connection, cx));
-        let account = match self.write_token_row(settings, connection, cx) {
+            ItemGroup::new("account", text("settings.account")).item(self.account_row(connections, connection, cx));
+        let account = match self.write_token_row(connections, connection, cx) {
             Some(row) => account.item(row),
             None => account,
         };
-        let feeds = self.feed_rows(settings, connection, cx);
-        let views = self.default_view_rows(settings, connection, cx).map(|rows| {
+        let feeds = self.feed_rows(connections, connection, cx);
+        let views = self.default_view_rows(connections, connection, cx).map(|rows| {
             let section = form_section(
                 "views-section",
                 VIEWS.title(),
@@ -381,7 +385,7 @@ impl SettingsPageView {
             );
             VIEWS.part(&self.found, section).into_any_element()
         });
-        let (entity, key) = (self.settings.clone(), id.to_owned());
+        let (entity, key) = (self.connections.clone(), id.to_owned());
         page(
             "connection-page",
             host,
@@ -420,27 +424,27 @@ impl SettingsPageView {
 
     /// A connection's account: who it signs in as and how, whether it can act; testing it, and
     /// its menu.
-    fn account_row(&self, settings: &Settings, connection: &ConnectionConfig, cx: &App) -> Item {
+    fn account_row(&self, connections: &ConnectionsStore, connection: &ConnectionConfig, cx: &App) -> Item {
         let id = connection.id.as_str();
         let host = host(&connection.url);
         let public = connection.auth == Auth::None;
-        let check = settings.checks.get(id);
-        let source = settings.setup.kind(&connection.kind).map(|kind| kind.identity());
+        let check = connections.check_of(id);
+        let source = connections.kind_of(connection).map(|kind| kind.identity());
         let how = if public {
             text("settings.account.none")
         } else {
-            match settings.tokens.get(id) {
-                Some(Token::Missing) => text("settings.token.missing"),
+            match connections.token_of(id) {
+                Some(TokenKept::Missing) => text("settings.token.missing"),
                 _ => text("settings.token.stored"),
             }
         };
         let title: SharedString = match check {
-            Some(Check::Signed { check, .. }) => check.read.login.clone().into(),
+            Some(AccountCheck::Signed { check, .. }) => check.read.login.clone().into(),
             _ if public => text("settings.account.public"),
             _ => host.clone().into(),
         };
         let mut about = vec![host.clone(), how.to_string()];
-        if let Some(Check::Signed { check, at }) = check {
+        if let Some(AccountCheck::Signed { check, at }) = check {
             about.push(tested(*at, Timestamp::now()).to_string());
             // What it lacks to act matters only while it is the token acting.
             let mut lacks = check.read.missing_to_read.clone();
@@ -454,19 +458,22 @@ impl SettingsPageView {
             Some(source) => row.media(SourceMark::new("account-mark", source)),
             None => row,
         };
-        let row = match (settings.problem(id, cx), check) {
+        let row = match (connections.problem(id, cx), check) {
             (Some(problem), _) => row.description_element(problem_line("account-problem".into(), problem, cx)),
-            (None, Some(Check::Failed(error))) => {
+            (None, Some(AccountCheck::Failed(error))) => {
                 row.description_element(problem_line("account-problem".into(), error.clone(), cx))
             }
-            (None, Some(Check::Checking)) => row.description(text("settings.check.checking")),
-            (None, Some(Check::Signed { check, .. })) if !check.unreadable.is_empty() => row.description_element(
-                problem_line("account-problem".into(), check.unreadable.join(" · ").into(), cx),
-            ),
+            (None, Some(AccountCheck::Checking)) => row.description(text("settings.check.checking")),
+            (None, Some(AccountCheck::Signed { check, .. })) if !check.unreadable.is_empty() => row
+                .description_element(problem_line(
+                    "account-problem".into(),
+                    check.unreadable.join(" · ").into(),
+                    cx,
+                )),
             _ => row.description(about.join(" · ")),
         };
         let row = match check {
-            Some(Check::Signed { check, .. }) => match access(&check.read) {
+            Some(AccountCheck::Signed { check, .. }) => match access(&check.read) {
                 Some(access) => row.action(note("account-access".into(), access)),
                 None => row,
             },
@@ -477,12 +484,12 @@ impl SettingsPageView {
         let row = if public {
             row
         } else {
-            let (entity, key) = (self.settings.clone(), id.to_owned());
+            let (entity, key) = (self.connections.clone(), id.to_owned());
             row.action(
                 Button::new("account-test", text("settings.check"))
                     .size(ControlSize::Sm)
-                    .loading(matches!(check, Some(Check::Checking)))
-                    .on_click(move |_, _, cx| entity.update(cx, |settings, cx| settings.check(&key, cx))),
+                    .loading(matches!(check, Some(AccountCheck::Checking)))
+                    .on_click(move |_, _, cx| entity.update(cx, |connections, cx| connections.check(&key, cx))),
             )
         };
         row.action(DropdownMenu::new(
@@ -496,16 +503,16 @@ impl SettingsPageView {
     /// A connection's write token, when its kind acts and it signs in with a token: none (it acts
     /// with its read token) or kept, and what its last test said; adding, replacing or removing
     /// it. The token itself is never shown.
-    fn write_token_row(&self, settings: &Settings, connection: &ConnectionConfig, cx: &App) -> Option<Item> {
+    fn write_token_row(&self, connections: &ConnectionsStore, connection: &ConnectionConfig, cx: &App) -> Option<Item> {
         let id = connection.id.as_str();
-        if !takes_write_token(settings, connection) {
+        if !takes_write_token(connections, connection) {
             return None;
         }
-        let stored = settings.write_tokens.contains(id);
+        let stored = connections.has_write_token(id);
         let row = WRITE_TOKEN.row(&self.found).media(IconName::Pencil);
-        let check = settings.checks.get(id);
+        let check = connections.check_of(id);
         let written = match check {
-            Some(Check::Signed { check, .. }) if stored => check.write.as_ref(),
+            Some(AccountCheck::Signed { check, .. }) if stored => check.write.as_ref(),
             _ => None,
         };
         let row = match (stored, written, check) {
@@ -523,10 +530,10 @@ impl SettingsPageView {
             (true, Some(Err(error)), _) => {
                 row.description_element(problem_line("write-token-problem".into(), error.clone().into(), cx))
             }
-            (true, None, Some(Check::Checking)) => row.description(text("settings.check.checking")),
+            (true, None, Some(AccountCheck::Checking)) => row.description(text("settings.check.checking")),
             (true, None, _) => row.description(text("settings.write_token.stored")),
         };
-        let (entity, key) = (self.settings.clone(), id.to_owned());
+        let (entity, key) = (self.connections.clone(), id.to_owned());
         let open = move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
             write_token(&entity, &key, window, cx);
         };
@@ -539,7 +546,7 @@ impl SettingsPageView {
                 ),
             );
         }
-        let (entity, key) = (self.settings.clone(), id.to_owned());
+        let (entity, key) = (self.connections.clone(), id.to_owned());
         let menu = move |_: &mut Window, _: &mut App| {
             let (entity, key) = (entity.clone(), key.clone());
             Menu::new().item(
@@ -566,13 +573,18 @@ impl SettingsPageView {
 
     /// A connection's default views (#420), each with its switch: shown, or hidden. `None` when
     /// it has none: its kind gives none, or it has no account.
-    fn default_view_rows(&self, settings: &Settings, connection: &ConnectionConfig, cx: &App) -> Option<AnyElement> {
-        let views = default_views(settings, connection)?;
+    fn default_view_rows(
+        &self,
+        connections: &ConnectionsStore,
+        connection: &ConnectionConfig,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let views = default_views(connections, connection)?;
         let rows = views.iter().fold(
             ItemGroup::new("default-views", text("settings.default_views")),
             |group, view| {
                 let shown = !connection.hidden_views.iter().any(|hidden| hidden == view.id);
-                let (settings, id, name) = (self.settings.clone(), connection.id.clone(), view.id);
+                let (connections, id, name) = (self.connections.clone(), connection.id.clone(), view.id);
                 group.item(
                     Item::new(eid("default-view-row", view.id))
                         .size(ItemSize::Sm)
@@ -582,9 +594,9 @@ impl SettingsPageView {
                                 .label_hidden(true)
                                 .checked(shown)
                                 .on_change(move |on, window, cx| {
-                                    settings.update(cx, |settings, cx| {
-                                        settings.set_view_hidden(&id, name, !*on, window, cx)
-                                    });
+                                    let hidden = connections
+                                        .update(cx, |connections, cx| connections.set_view_hidden(&id, name, !*on, cx));
+                                    told(hidden, window, cx);
                                 }),
                         ),
                 )
@@ -594,14 +606,13 @@ impl SettingsPageView {
     }
 
     /// A connection's feeds: what each reads, or what went wrong reading it; its menu.
-    fn feed_rows(&self, settings: &Settings, connection: &ConnectionConfig, cx: &App) -> AnyElement {
+    fn feed_rows(&self, connections: &ConnectionsStore, connection: &ConnectionConfig, cx: &App) -> AnyElement {
         let id = connection.id.as_str();
-        let kinds = settings
-            .setup
-            .kind(&connection.kind)
+        let kinds = connections
+            .kind_of(connection)
             .map_or(&[][..], |kind| kind.feed_kinds());
-        let errors = settings.feed_errors(cx);
-        let feeds: Vec<&FeedConfig> = settings.feeds_of(id).collect();
+        let errors = connections.feed_errors(cx);
+        let feeds: Vec<&FeedConfig> = connections.feeds_of(id).collect();
         if feeds.is_empty() {
             Label::secondary(text("settings.feeds.none"))
                 .id("feeds-none")
@@ -650,12 +661,14 @@ impl SettingsPageView {
                         None => row,
                     };
                     let menu = {
-                        let (settings, feed) = (self.settings.clone(), feed.id.clone());
+                        let (connections, feed) = (self.connections.clone(), feed.id.clone());
                         move |_: &mut Window, _: &mut App| {
-                            let (settings, feed) = (settings.clone(), feed.clone());
+                            let (connections, feed) = (connections.clone(), feed.clone());
                             Menu::new().item(MenuItem::new(text("settings.remove")).destructive().on_click(
                                 move |_, window, cx| {
-                                    settings.update(cx, |settings, cx| settings.remove_feed(&feed, window, cx));
+                                    let removed =
+                                        connections.update(cx, |connections, cx| connections.remove_feed(&feed, cx));
+                                    told(removed, window, cx);
                                 },
                             ))
                         }
@@ -681,11 +694,11 @@ impl SettingsPageView {
 
 impl Render for SettingsPageView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = self.settings.clone();
-        let settings = settings.read(cx);
+        let settings = self.settings.read(cx);
+        let connections = self.connections.read(cx);
         let content = match &self.page {
-            SettingsPage::Section(Section::Connections) => self.connections(settings, cx),
-            SettingsPage::Connection(id) => self.connection(settings, id, cx),
+            SettingsPage::Section(Section::Connections) => self.connections(connections, cx),
+            SettingsPage::Connection(id) => self.connection(connections, id, cx),
             // Views of their own (`SettingsDialog`).
             SettingsPage::Section(Section::Providers | Section::Agents) | SettingsPage::Agent(_) => {
                 div().into_any_element()
