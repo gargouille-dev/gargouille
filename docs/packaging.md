@@ -31,7 +31,7 @@ sudo dnf install gargouille
 [`gargouille-dev/website`](https://github.com/gargouille-dev/website); it points at COPR. The
 package installs the same file, `rpm/gargouille.repo`, over the one the user added, so that an
 update can move them to another repository. The two copies must stay identical, or `dnf` leaves the
-package's aside (`.rpmnew`).
+package's aside (`.rpmnew`) and the nightly fails: change both together.
 
 - `.copr/Makefile` is COPR's "make srpm", which has the network. It runs `.copr/srpm.sh`, which
   makes the source package: the sources of the commit, every crate of `Cargo.lock`

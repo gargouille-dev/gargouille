@@ -21,7 +21,7 @@ pub fn run(yes: bool, info: bool) -> Result<()> {
         return Ok(());
     }
     if let Some(command) = install.update_command() {
-        bail!("dnf updates this installation: {command}");
+        bail!("the package manager updates this installation: {command}");
     }
     if !cfg!(feature = "self-update") {
         bail!("this build has no updater");
