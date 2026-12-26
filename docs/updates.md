@@ -15,7 +15,8 @@ The packages are described in [packaging](packaging.md).
 |---|---|---|
 | macOS app | the binary is in `<Name>.app/Contents/MacOS/` | the app, replacing the bundle |
 | Windows installer | `uninstall.exe` next to the binary | the app, running the new installer |
-| anything else (the RPM, `cargo run`…) | | not the app: `dnf` for the RPM, nobody otherwise |
+| RPM | the binary is in `/usr/bin/` | `dnf`: `gargouille update` gives the command |
+| anything else (`cargo run`…) | | nobody |
 
 ## How an update is trusted
 

@@ -1,0 +1,9 @@
+[gargouille]
+name=Gargouille
+baseurl=https://download.copr.fedorainfracloud.org/results/axel7083/gargouille/fedora-$releasever-$basearch/
+type=rpm-md
+enabled=1
+gpgcheck=1
+gpgkey=https://download.copr.fedorainfracloud.org/results/axel7083/gargouille/pubkey.gpg
+repo_gpgcheck=0
+skip_if_unavailable=True

@@ -28,7 +28,10 @@ sudo dnf install gargouille
 ```
 
 `gargouille.dev` serves that file from
-[`gargouille-dev/website`](https://github.com/gargouille-dev/website); it points at COPR.
+[`gargouille-dev/website`](https://github.com/gargouille-dev/website); it points at COPR. The
+package installs the same file, `rpm/gargouille.repo`, over the one the user added, so that an
+update can move them to another repository. The two copies must stay identical, or `dnf` leaves the
+package's aside (`.rpmnew`) and the nightly fails: change both together.
 
 - `.copr/Makefile` is COPR's "make srpm", which has the network. It runs `.copr/srpm.sh`, which
   makes the source package: the sources of the commit, every crate of `Cargo.lock`
@@ -59,6 +62,10 @@ make -f .copr/Makefile srpm outdir=/tmp/rpm            # needs the network
 dnf builddep /tmp/rpm/gargouille-*.src.rpm
 rpmbuild --rebuild /tmp/rpm/gargouille-*.src.rpm       # does not
 ```
+
+Every night, `nightly.yml` builds it this way on each Fedora version, without publishing it, then
+installs it on a clean one: `rpm/check.sh` adds the repository as a user does, installs the
+package, and starts the app.
 
 ## A native install (developers)
 
