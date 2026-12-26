@@ -5,13 +5,11 @@ use std::path::Path;
 /// How the running app was installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Install {
-    /// A Flatpak: Flatpak updates it.
-    Flatpak,
     /// A macOS `.app` bundle: the app replaces the bundle.
     MacApp,
     /// Installed by the Windows (NSIS) installer: the app runs the new installer.
     WindowsInstaller,
-    /// Anything else, `cargo run` included: nobody updates it.
+    /// Anything else, the RPM and `cargo run` included: the app does not update it.
     Other,
 }
 
@@ -25,13 +23,12 @@ impl Install {
             .and_then(Path::parent)
             .is_some_and(|dir| dir.join("uninstall.exe").is_file());
         classify(&Observed {
-            flatpak_info: Path::new("/.flatpak-info").exists(),
             exe: exe.as_deref(),
             uninstaller,
         })
     }
 
-    /// Whether the app updates itself (as opposed to Flatpak, or nobody).
+    /// Whether the app updates itself (as opposed to a package manager, or nobody).
     #[must_use]
     pub fn updates_itself(self) -> bool {
         matches!(self, Self::MacApp | Self::WindowsInstaller)
@@ -40,8 +37,6 @@ impl Install {
 
 /// What [`Install::detect`] looks at.
 struct Observed<'a> {
-    /// `/.flatpak-info` exists: Flatpak writes it into every sandbox.
-    flatpak_info: bool,
     /// The running executable.
     exe: Option<&'a Path>,
     /// `uninstall.exe` sits next to the executable, as the NSIS installer leaves it.
@@ -49,9 +44,7 @@ struct Observed<'a> {
 }
 
 fn classify(observed: &Observed<'_>) -> Install {
-    if observed.flatpak_info {
-        Install::Flatpak
-    } else if cfg!(target_os = "macos") && observed.exe.is_some_and(in_app_bundle) {
+    if cfg!(target_os = "macos") && observed.exe.is_some_and(in_app_bundle) {
         Install::MacApp
     } else if cfg!(windows) && observed.uninstaller {
         Install::WindowsInstaller
@@ -77,18 +70,9 @@ mod tests {
 
     fn observed(exe: &str) -> Observed<'_> {
         Observed {
-            flatpak_info: false,
             exe: Some(Path::new(exe)),
             uninstaller: false,
         }
-    }
-
-    #[test]
-    fn flatpak_wins_over_everything() {
-        let mut seen = observed("/app/Gargouille.app/Contents/MacOS/gargouille");
-        seen.flatpak_info = true;
-        seen.uninstaller = true;
-        assert_eq!(classify(&seen), Install::Flatpak);
     }
 
     #[test]
@@ -130,7 +114,6 @@ mod tests {
     fn only_packages_the_app_installs_update_themselves() {
         assert!(Install::MacApp.updates_itself());
         assert!(Install::WindowsInstaller.updates_itself());
-        assert!(!Install::Flatpak.updates_itself());
         assert!(!Install::Other.updates_itself());
     }
 

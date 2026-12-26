@@ -10,7 +10,7 @@ publish.workspace = true
 
 [features]
 default = ["self-update"]
-# The updater itself. Left out of the Flatpak build: Flatpak updates the app.
+# The updater itself. Left out of the RPM: dnf updates the app.
 self-update = ["dep:cargo-packager-updater"]
 # The end-to-end test's key and localhost endpoint instead of the release ones.
 # Refuses to compile without debug assertions, so it cannot reach a release build.

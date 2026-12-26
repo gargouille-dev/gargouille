@@ -1,5 +1,5 @@
 //! What the user attaches to a message in a session's composer: an image pasted, files dropped
-//! or picked in the system's file chooser (the desktop portal in the Flatpak). Each shows as a
+//! or picked in the system's file chooser. Each shows as a
 //! chip saying how it will go to the agent (as an image, embedded, as a link), from what the
 //! agent takes ([`Attachment::delivery`] with the session's [`PromptSupport`]), or what keeps it
 //! from going, before anything is sent: the agent does not take it, it is too large, or the
@@ -324,7 +324,7 @@ impl Attachments {
         cx.notify();
     }
 
-    /// Opens the system's file chooser (the desktop portal in the Flatpak): the files picked are
+    /// Opens the system's file chooser: the files picked are
     /// attached.
     pub fn choose(&mut self, cx: &mut Context<Self>) {
         if self.choosing.is_some() {

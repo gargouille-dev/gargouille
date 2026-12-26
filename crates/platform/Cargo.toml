@@ -18,7 +18,7 @@ tray-icon.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
 
-# The Secret Service, or the Secret portal inside the Flatpak.
+# The Secret Service.
 [target.'cfg(target_os = "linux")'.dependencies]
 # The session bus: whether the desktop shows a tray.
 ashpd.workspace = true

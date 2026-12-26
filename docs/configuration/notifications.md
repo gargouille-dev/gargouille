@@ -19,14 +19,13 @@ the user and how many agents work; lists what needs the user, each item with Ope
 Move to Later and Open in the browser; the agents working; pausing notifications for an hour or
 eight (what the agents ask still shows); Sync now, Open and Quit. When Gargouille could not start,
 the menu says so and offers Open (the window says why) and Quit. On Linux it is a
-StatusNotifierItem: KDE shows it, GNOME with the AppIndicator extension only (the Flatpak may talk to
-`org.kde.StatusNotifierWatcher`). Where the desktop shows none, the first close says so.
+StatusNotifierItem: KDE shows it, GNOME with the AppIndicator extension only. Where the desktop shows none, the first close says so.
 
 While Gargouille runs in the background (closing keeps it running, or it starts at login), it asks
 the desktop to let it: on Linux through the Background portal, so GNOME lists it under "Background
-apps" and the Flatpak may run with no window; a refusal is kept, to show. Starting at login is
-opt-in: the Background portal's autostart in the Flatpak, an XDG autostart entry
-(`~/.config/autostart/dev.gargouille.Gargouille.desktop`) on a host install, a launch agent
+apps"; a refusal is kept, to show. Starting at login is
+opt-in: an XDG autostart entry
+(`~/.config/autostart/dev.gargouille.Gargouille.desktop`) on Linux, a launch agent
 (`~/Library/LaunchAgents/dev.gargouille.Gargouille.plist`) on macOS, the user's `Run` key on
 Windows. Each starts `gargouille --login`, which opens no window when `start_in_background` is on.
 

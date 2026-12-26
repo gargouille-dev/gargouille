@@ -1,6 +1,6 @@
 # 0004. cargo-packager's updater
 
-Date: 2026-12-01. Status: accepted.
+Date: 2026-12-01. Status: accepted; for Linux, replaced by [0008](0008-rpm-for-fedora.md).
 
 ## Context
 

@@ -20,7 +20,7 @@ pub use install::Install;
 pub use programs::{ProgramPath, Programs, find_program};
 pub use secrets::{Keychain, SecretsError};
 
-/// The app's identity. One id names the app everywhere: the Flatpak, the desktop file and icon,
+/// The app's identity. One id names the app everywhere: the desktop file and icon,
 /// the macOS bundle, the Windows `AppUserModelID`, notifications, the keyring service and the
 /// data directories ([decision](https://github.com/gargouille-dev/gargouille/blob/main/docs/decisions/0002-app-id.md)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,15 +47,12 @@ impl AppIdentity {
 
 /// Where the app keeps its files.
 ///
-/// | | Linux (XDG, also inside the Flatpak sandbox) | macOS | Windows |
+/// | | Linux (XDG) | macOS | Windows |
 /// |---|---|---|---|
 /// | data | `~/.local/share/gargouille` | `~/Library/Application Support/dev.gargouille.Gargouille` | `%APPDATA%\gargouille\Gargouille\data` |
 /// | config | `~/.config/gargouille` | `~/Library/Preferences/dev.gargouille.Gargouille` | `%APPDATA%\gargouille\Gargouille\config` |
 /// | state | `~/.local/state/gargouille` | `state` in the data directory | `state` in the data directory |
 /// | cache | `~/.cache/gargouille` | `~/Library/Caches/dev.gargouille.Gargouille` | `%LOCALAPPDATA%\gargouille\Gargouille\cache` |
-///
-/// Inside the Flatpak sandbox the `XDG_*` variables point into `~/.var/app/<id>/`, and the
-/// paths follow them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
     data: PathBuf,

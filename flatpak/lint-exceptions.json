@@ -1,7 +1,0 @@
-{
-    "dev.gargouille.Gargouille": {
-        "appid-url-not-reachable": "Not published on Flathub; gargouille.dev does not serve a site yet",
-        "metainfo-missing-screenshots": "No screenshots until the app has its first screens",
-        "appstream-screenshots-not-mirrored-in-ostree": "No screenshots until the app has its first screens"
-    }
-}

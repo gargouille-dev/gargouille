@@ -2,8 +2,7 @@
 //!
 //! | | Running with no window | Starting at login |
 //! |---|---|---|
-//! | Flatpak | the Background portal: GNOME lists Gargouille under "Background apps" | the same portal's autostart |
-//! | Linux, host | the Background portal, best effort | an XDG autostart entry, `~/.config/autostart` |
+//! | Linux | the Background portal, best effort: GNOME lists Gargouille under "Background apps" | an XDG autostart entry, `~/.config/autostart` |
 //! | macOS | always | a launch agent, `~/Library/LaunchAgents` |
 //! | Windows | always | the user's `Run` key |
 //!
@@ -138,7 +137,7 @@ mod platform {
 
     use ashpd::desktop::background::Background;
 
-    use super::{Grant, LOGIN_FLAG, desktop_entry, write_or_remove};
+    use super::{Grant, desktop_entry, write_or_remove};
     use crate::AppIdentity;
     use etcetera::BaseStrategy as _;
 
@@ -148,16 +147,12 @@ mod platform {
         reason: &str,
         exe: &Path,
     ) -> Result<Grant, String> {
-        if ashpd::is_sandboxed() {
-            // In the Flatpak, the portal does both: the command is run inside the sandbox.
-            return ask(at_login, reason).await;
-        }
-        // On the host, the portal knows the app by its id once registered (xdg-desktop-portal
-        // 1.19); an older one, or none, lets a host app run anyway.
+        // The portal knows the app by its id once registered (xdg-desktop-portal 1.19); an older
+        // one, or none, lets the app run anyway.
         if let Ok(id) = ashpd::AppID::try_from(app.id) {
             let _ = ashpd::register_host_app(id).await;
         }
-        let background = ask(false, reason).await.map_or(true, |grant| grant.background);
+        let background = ask(reason).await.unwrap_or(true);
         let config = etcetera::choose_base_strategy()
             .map_err(|_| "cannot find the home directory".to_owned())?
             .config_dir();
@@ -166,26 +161,19 @@ mod platform {
         Ok(Grant { background, at_login })
     }
 
-    /// Asks the Background portal; a refusal is a grant of nothing.
-    async fn ask(at_login: bool, reason: &str) -> Result<Grant, String> {
+    /// Asks the Background portal whether the app may run with no window. Starting at login is the
+    /// autostart entry's, not the portal's.
+    async fn ask(reason: &str) -> Result<bool, ashpd::Error> {
         let request = Background::request()
             .reason(reason)
-            .auto_start(at_login)
-            .command(["gargouille", LOGIN_FLAG])
+            .auto_start(false)
             .dbus_activatable(false)
             .send()
-            .await
-            .map_err(|error| error.to_string())?;
+            .await?;
         match request.response() {
-            Ok(answer) => Ok(Grant {
-                background: answer.run_in_background(),
-                at_login: answer.auto_start(),
-            }),
-            Err(ashpd::Error::Response(_)) => Ok(Grant {
-                background: false,
-                at_login: false,
-            }),
-            Err(error) => Err(error.to_string()),
+            Ok(answer) => Ok(answer.run_in_background()),
+            Err(ashpd::Error::Response(_)) => Ok(false),
+            Err(error) => Err(error),
         }
     }
 }

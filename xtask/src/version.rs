@@ -1,6 +1,6 @@
 //! `cargo xtask set-version <version> <date>`: the version of the next release, set where it is
-//! recorded: `[workspace.package]` (every crate inherits it), `Cargo.lock`, and the Flatpak's
-//! metainfo `<releases>`. The release pull request runs it (docs/releasing.md).
+//! recorded: `[workspace.package]` (every crate inherits it), `Cargo.lock`, and the metainfo's
+//! `<releases>`. The release pull request runs it (docs/releasing.md).
 
 use std::fs;
 use std::path::Path;
@@ -9,7 +9,7 @@ use std::process::Command;
 use anyhow::{Context as _, Result, ensure};
 use cargo_metadata::MetadataCommand;
 
-const METAINFO: &str = "flatpak/dev.gargouille.Gargouille.metainfo.xml";
+const METAINFO: &str = "linux/dev.gargouille.Gargouille.metainfo.xml";
 
 /// Sets `version` (`1.2.3`), released on `date` (`2026-12-31`).
 pub fn set_version(version: &str, date: &str) -> Result<()> {

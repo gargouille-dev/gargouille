@@ -2,7 +2,7 @@
 
 Tests never use real logins, agents or the network. Read the topic your change touches.
 
-- [Test levels](testing/levels.md): the table of unit, agent, interaction, visual, smoke, update and Flatpak tests and where each runs; read it first to pick the level of a new test.
+- [Test levels](testing/levels.md): the table of unit, agent, interaction, visual, smoke and update tests and where each runs; read it first to pick the level of a new test.
 - [Model calls](testing/model-calls.md): testing code that calls a language model.
 - [Pressing keys](testing/keys.md): how tests press keys.
 

@@ -1,6 +1,5 @@
 //! Tokens and keys in the operating system's secret store, never in a file: the Secret Service on
-//! Linux (the Secret portal inside the Flatpak), the Keychain on macOS, the Credential Manager on
-//! Windows.
+//! Linux, the Keychain on macOS, the Credential Manager on Windows.
 
 use crate::AppIdentity;
 

@@ -60,9 +60,9 @@ cargo build --release --locked --offline --package gargouille --no-default-featu
 
 %install
 install -Dpm755 target/release/gargouille %{buildroot}%{_bindir}/gargouille
-install -Dpm644 flatpak/%{app_id}.metainfo.xml %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
+install -Dpm644 linux/%{app_id}.metainfo.xml %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
 install -Dpm644 assets/icon/%{app_id}.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/%{app_id}.png
-desktop-file-install --dir=%{buildroot}%{_datadir}/applications flatpak/%{app_id}.desktop
+desktop-file-install --dir=%{buildroot}%{_datadir}/applications linux/%{app_id}.desktop
 
 %check
 appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml

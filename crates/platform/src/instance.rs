@@ -5,8 +5,7 @@
 //! desktop's launcher must bring the window of the one running forward, not start a second one on
 //! the same database. The lock is a file lock (`flock`, `LockFileEx`), which the system releases
 //! when the process ends, crashed or not; the request is a file beside it, which the running one
-//! looks for ([`Instance::take_request`]). No socket, no bus: the same on every platform and inside
-//! the Flatpak sandbox.
+//! looks for ([`Instance::take_request`]). No socket, no bus: the same on every platform.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;

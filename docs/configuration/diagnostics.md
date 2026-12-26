@@ -1,8 +1,7 @@
 # Diagnostics
 
 Gargouille logs to stderr and to `logs/gargouille.log` in the state directory
-(`~/.local/state/gargouille/logs` on Linux, `~/.var/app/dev.gargouille.Gargouille/.local/state/gargouille/logs`
-in the Flatpak, `state/logs` in the data directory on macOS and Windows). On Linux and macOS only
+(`~/.local/state/gargouille/logs` on Linux, `state/logs` in the data directory on macOS and Windows). On Linux and macOS only
 its owner reads the folder and the files. The file is set aside at 10 MiB (`gargouille.log.1`, the latest, to
 `gargouille.log.3`); older ones are deleted.
 

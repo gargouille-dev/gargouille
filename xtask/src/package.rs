@@ -88,7 +88,7 @@ pub fn package(build: &Build) -> Result<Package> {
     } else if cfg!(windows) {
         "nsis"
     } else {
-        bail!("Linux ships as a Flatpak only (docs/packaging.md)");
+        bail!("Linux ships as an RPM (docs/packaging.md)");
     };
     let format = build.formats.as_deref().unwrap_or(format);
     let mut metadata = MetadataCommand::new();

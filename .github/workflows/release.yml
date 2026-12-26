@@ -2,21 +2,17 @@
 # (release-bot.yml), gets its packages built, checked, signed, attested and attached to that draft,
 # which is then published.
 #
-# - `package` and `flatpak` build with read-only tokens and no secrets. cargo-packager writes the
-#   macOS update tarball only while signing: the packages are signed there with the committed
-#   end-to-end test key (public on purpose), and those signatures are deleted.
+# - `package` builds with read-only tokens and no secrets. cargo-packager writes the macOS update
+#   tarball only while signing: the packages are signed there with the committed end-to-end test
+#   key (public on purpose), and those signatures are deleted.
 # - `publish` alone holds the release key (the `release` Environment: `v*` tags only, a required
 #   reviewer), and only in its signing step. It signs every file, verifies each signature against
 #   the committed public key and its pinned key id, writes `latest.json`, attests every file,
-#   attaches them to the draft and publishes it. It also adds the Flatpak to the Flatpak
-#   repository (an OSTree repository on this repository's GitHub Pages), signed with the
-#   repository's GPG key (the same environment, only in that step), and rebuilds the bundle from
-#   that signed build, so a bundle installed by hand updates from the repository.
-# - `pages` deploys the repository to GitHub Pages (the `github-pages` Environment).
+#   attaches them to the draft and publishes it.
+# - The RPM is not built here: Packit has COPR build it once the release is published
+#   (.packit.yaml, docs/packaging.md).
 # - Run by hand (workflow_dispatch), it is a dry run: the same builds and checks, signed with the
 #   test key, kept as a workflow artifact; no environment, no attestation, no release touched.
-#   The Flatpak repository is built and signed with a throwaway key made in the job, and kept as
-#   an artifact: nothing is published.
 name: Release
 
 on:
@@ -38,12 +34,6 @@ env:
   RELEASE_KEY_ID: 55495E00C5E4DEA7
   # The committed end-to-end test key: its private half is public on purpose (docs/updates.md).
   TEST_KEY_ID: 12719E2CC679EAA0
-  # The Flatpak repository (docs/packaging.md#the-flatpak-repository): where GitHub Pages serves
-  # it, and the fingerprint of its GPG key, whose public half is flatpak/repository.asc. Empty
-  # until the maintainer generates the key (docs/releasing.md#the-flatpak-repository-key): a
-  # release fails without it, a dry run starts an empty repository.
-  FLATPAK_SITE: https://gargouille-dev.github.io/gargouille
-  FLATPAK_KEY_FINGERPRINT: E73BC0DDC4C7115C9473F00915886A92613DCF52
 
 jobs:
   package:
@@ -115,41 +105,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  flatpak:
-    name: flatpak
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Flatpak
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends flatpak flatpak-builder elfutils
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-        with:
-          cache: false
-      # Builds in the SDK, lints, installs and checks the version and `updater off`.
-      - name: Build, lint, install and run the Flatpak
-        run: cargo xtask flatpak
-      - name: Collect the bundle
-        run: |
-          version=$(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.name == "gargouille") | .version')
-          mkdir dist
-          mv target/flatpak/gargouille.flatpak "dist/Gargouille_${version}_x86_64.flatpak"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: package-flatpak
-          path: dist/
-          if-no-files-found: error
-          retention-days: 7
-
   publish:
     name: publish
     if: github.event_name == 'push' && github.repository == 'gargouille-dev/gargouille'
-    needs: [package, flatpak]
+    needs: package
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     environment: release
@@ -193,28 +152,6 @@ jobs:
             exit 1
           fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/notes.md"
-      - name: Flatpak and OSTree
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends flatpak ostree gnupg curl
-      - name: The published Flatpak repository, verified against the committed key
-        run: cargo xtask flatpak-repo pull site/repo --site "$FLATPAK_SITE" --key flatpak/repository.asc --fingerprint "$FLATPAK_KEY_FINGERPRINT"
-      - name: A throwaway key the repository must refuse
-        run: cargo xtask flatpak-repo test-key "$RUNNER_TEMP/other-key"
-      # The only step that sees the repository key, through the xtask built before (never cargo).
-      - name: Add the Flatpak to the repository, signed with the repository key
-        env:
-          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
-          FLATPAK_GPG_PASSPHRASE: ${{ secrets.FLATPAK_GPG_PASSPHRASE }}
-        run: |
-          ./target/debug/xtask flatpak-repo add site/repo --bundle "dist/Gargouille_${TAG#v}_x86_64.flatpak" \
-            --fingerprint "$FLATPAK_KEY_FINGERPRINT" --version "${TAG#v}"
-      - name: The repository verifies against the committed key, and is refused with another
-        run: |
-          cargo xtask flatpak-repo verify site/repo --key flatpak/repository.asc --fingerprint "$FLATPAK_KEY_FINGERPRINT"
-          cargo xtask flatpak-repo verify site/repo --key "$RUNNER_TEMP/other-key/public.asc" --refused
-      - name: The bundle, from the signed build, updating from the repository
-        run: cargo xtask flatpak-repo bundle site/repo "dist/Gargouille_${TAG#v}_x86_64.flatpak" --site "$FLATPAK_SITE" --key flatpak/repository.asc
-      - name: The repository's site
-        run: cargo xtask flatpak-repo site site --site "$FLATPAK_SITE" --key flatpak/repository.asc
       - name: Sign with the release key
         env:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
@@ -230,10 +167,6 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
-      - name: The repository's site, for the pages job
-        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        with:
-          path: site/
       - name: Attach to the draft release, then publish it
         env:
           GH_TOKEN: ${{ github.token }}
@@ -241,30 +174,10 @@ jobs:
           gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
-  # The Flatpak repository, deployed. Pages serves the whole site from each deployment: `publish`
-  # rebuilt it from the published one plus this release (docs/packaging.md#the-flatpak-repository).
-  pages:
-    name: flatpak repository
-    needs: publish
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    concurrency:
-      group: github-pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    permissions:
-      pages: write # deploy the site
-      id-token: write # deploy-pages proves the deployment comes from this workflow
-    steps:
-      - id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-
   dry-run:
     name: dry run
     if: github.event_name == 'workflow_dispatch'
-    needs: [package, flatpak]
+    needs: package
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     permissions:
@@ -283,38 +196,6 @@ jobs:
           merge-multiple: true
       - name: The signing CLI, from the updater's revision
         run: cargo xtask release install-packager
-      - name: Flatpak and OSTree
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends flatpak ostree gnupg curl
-      # Read-only: the published repository (verified, once the key is pinned) or an empty one.
-      - name: The published Flatpak repository
-        run: |
-          if [ -n "$FLATPAK_KEY_FINGERPRINT" ]; then
-            cargo xtask flatpak-repo pull site/repo --site "$FLATPAK_SITE" --key flatpak/repository.asc --fingerprint "$FLATPAK_KEY_FINGERPRINT"
-          else
-            cargo xtask flatpak-repo pull site/repo --site "$FLATPAK_SITE"
-          fi
-      - name: Throwaway keys, one to sign with and one the repository must refuse
-        run: |
-          cargo xtask flatpak-repo test-key "$RUNNER_TEMP/test-key"
-          cargo xtask flatpak-repo test-key "$RUNNER_TEMP/other-key"
-      - name: Add the Flatpak to the repository, signed with the throwaway key
-        run: |
-          version=$(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.name == "gargouille") | .version')
-          FLATPAK_GPG_PRIVATE_KEY="$RUNNER_TEMP/test-key/private.asc" \
-            FLATPAK_GPG_PASSPHRASE="$(cat "$RUNNER_TEMP/test-key/passphrase")" \
-            ./target/debug/xtask flatpak-repo add site/repo --bundle dist/Gargouille_*_x86_64.flatpak \
-            --fingerprint "$(cat "$RUNNER_TEMP/test-key/fingerprint")" --version "$version"
-      - name: The repository verifies against the throwaway key, and is refused with another
-        run: |
-          cargo xtask flatpak-repo verify site/repo --key "$RUNNER_TEMP/test-key/public.asc" \
-            --fingerprint "$(cat "$RUNNER_TEMP/test-key/fingerprint")"
-          cargo xtask flatpak-repo verify site/repo --key "$RUNNER_TEMP/other-key/public.asc" --refused
-      - name: The bundle, from the signed build, and the site
-        run: |
-          cargo xtask flatpak-repo bundle site/repo dist/Gargouille_*_x86_64.flatpak --site "$FLATPAK_SITE" \
-            --key "$RUNNER_TEMP/test-key/public.asc"
-          cargo xtask flatpak-repo site site --site "$FLATPAK_SITE" --key "$RUNNER_TEMP/test-key/public.asc"
       - name: Sign with the test key
         env:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ github.workspace }}/crates/update/keys/e2e-test.key
@@ -330,12 +211,5 @@ jobs:
         with:
           name: release-dry-run
           path: dist/
-          if-no-files-found: error
-          retention-days: 7
-      # Signed with the throwaway key: to look at, not to install.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: flatpak-repository-dry-run
-          path: site/
           if-no-files-found: error
           retention-days: 7

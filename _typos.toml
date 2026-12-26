@@ -1,9 +1,4 @@
-# typos (the lint job): words it would correct that are right here.
-[default.extend-words]
-# GnuPG's fingerprint record, in `gpg --with-colons` output (xtask/src/flatpak_repo.rs).
-fpr = "fpr"
-
+# typos (the lint job): files it does not read.
 [files]
-# Armored keys are base64: any word typos finds in them is chance.
 # A forge's text kept as it was written, commit hashes in it (`caf6ad8`).
-extend-exclude = ["*.asc", "crates/ui/src/stories/data/dependabot-quadlet-2017.md"]
+extend-exclude = ["crates/ui/src/stories/data/dependabot-quadlet-2017.md"]

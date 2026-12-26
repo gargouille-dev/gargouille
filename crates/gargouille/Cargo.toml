@@ -10,7 +10,7 @@ publish.workspace = true
 
 [features]
 default = ["self-update"]
-# The updater (docs/updates.md); the Flatpak build leaves it out.
+# The updater (docs/updates.md); the RPM leaves it out.
 self-update = ["gargouille-update/self-update"]
 # The end-to-end test's update channel; needs debug assertions.
 e2e-key = ["gargouille-update/e2e-key"]

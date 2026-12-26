@@ -2,9 +2,8 @@
 
 Gargouille updates itself on macOS and Windows, with
 [cargo-packager](https://github.com/crabnebula-dev/cargo-packager)'s updater
-([decision](decisions/0004-updater.md)). Flatpak updates the Flatpak: that build leaves the
-updater out (feature `self-update` of `gargouille` and `gargouille-update`). Linux ships as a
-Flatpak only: cargo-packager builds AppImages with tools it downloads without verifying them.
+([decision](decisions/0004-updater.md)). On Fedora `dnf` updates the RPM: that build
+leaves the updater out (feature `self-update` of `gargouille` and `gargouille-update`).
 
 The packages are described in [packaging](packaging.md).
 
@@ -14,10 +13,9 @@ The packages are described in [packaging](packaging.md).
 
 | Installation | Detected by | Updated by |
 |---|---|---|
-| Flatpak | `/.flatpak-info` exists | Flatpak |
 | macOS app | the binary is in `<Name>.app/Contents/MacOS/` | the app, replacing the bundle |
 | Windows installer | `uninstall.exe` next to the binary | the app, running the new installer |
-| anything else (`cargo run`…) | | nobody |
+| anything else (the RPM, `cargo run`…) | | not the app: `dnf` for the RPM, nobody otherwise |
 
 ## How an update is trusted
 

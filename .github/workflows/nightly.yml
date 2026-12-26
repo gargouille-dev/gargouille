@@ -1,5 +1,5 @@
 # What is too slow to wait for on every pull request, run on main every night and on demand:
-# Windows and macOS, the packaged apps, the update end-to-end test, the Flatpak, cargo-deny and
+# Windows and macOS, the packaged apps, the update end-to-end test, cargo-deny and
 # the link check. A failure opens (or comments on) one issue labelled `nightly-failure`.
 # ci.yml keeps the fast Linux checks. docs/testing/levels.md
 name: Nightly
@@ -126,37 +126,6 @@ jobs:
       - name: An installed 0.0.1 updates itself to 0.0.2, and refuses bad packages
         run: cargo xtask update-e2e
 
-  flatpak:
-    name: flatpak
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Plain apt: cache-apt-pkgs-action runs maintainer scripts outside dpkg, and flatpak's refuse
-      # that (DPKG_MAINTSCRIPT_NAME). No maintained action installs it with its scripts.
-      - name: Flatpak
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends flatpak flatpak-builder elfutils
-      - name: Flatpak runtime, SDK and builder
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.local/share/flatpak
-          key: flatpak-${{ hashFiles('flatpak/*.yml') }}
-          restore-keys: flatpak-
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-        with:
-          cache: false
-      - name: Build, lint, install and run the Flatpak
-        run: cargo xtask flatpak
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gargouille-flatpak
-          path: target/flatpak/gargouille.flatpak
-          retention-days: 7
-
   deny:
     name: dependencies
     runs-on: ubuntu-26.04
@@ -190,7 +159,7 @@ jobs:
 
   report:
     name: report
-    needs: [test, release-channel, smoke, update, flatpak, deny, links]
+    needs: [test, release-channel, smoke, update, deny, links]
     # A job GitHub cancelled (macOS runners, #285) is not a failure of ours; a run on another
     # branch (workflow_dispatch --ref) is its author's to read.
     if: failure() && github.ref == 'refs/heads/main'

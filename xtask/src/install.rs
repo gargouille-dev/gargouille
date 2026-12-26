@@ -1,6 +1,6 @@
 //! `cargo xtask install [--uninstall]`: a native build on a developer's Linux desktop
-//! (docs/packaging.md). The release binary goes to `~/.local/bin`, the Flatpak's desktop entry
-//! (with `Exec=` pointing at it) and icon under the XDG data directory. Linux ships as a Flatpak:
+//! (docs/packaging.md). The release binary goes to `~/.local/bin`, the desktop entry
+//! (with `Exec=` pointing at it) and icon under the XDG data directory. Fedora has an RPM:
 //! this is a convenience, with no updater (re-run after pulling).
 
 use std::fs;
@@ -11,9 +11,8 @@ use anyhow::{Context as _, Result, bail, ensure};
 use cargo_metadata::MetadataCommand;
 use etcetera::BaseStrategy as _;
 
-use crate::flatpak::APP_ID;
-
-const DESKTOP_ENTRY: &str = "flatpak/dev.gargouille.Gargouille.desktop";
+const APP_ID: &str = "dev.gargouille.Gargouille";
+const DESKTOP_ENTRY: &str = "linux/dev.gargouille.Gargouille.desktop";
 /// The icon the repository has, and the hicolor size directory it goes to.
 const ICON: &str = "assets/icon/dev.gargouille.Gargouille.png";
 const ICON_SIZE: &str = "512x512";
@@ -74,7 +73,7 @@ pub fn install(args: &[&str]) -> Result<()> {
     }
     let metadata = MetadataCommand::new().no_deps().exec().context("cargo metadata")?;
     let root = metadata.workspace_root.as_std_path();
-    crate::flatpak::run(Command::new(env!("CARGO")).current_dir(root).args([
+    run(Command::new(env!("CARGO")).current_dir(root).args([
         "build",
         "--release",
         "--locked",
@@ -212,6 +211,12 @@ fn refresh_caches(paths: &Paths) {
     }
 }
 
+fn run(command: &mut Command) -> Result<()> {
+    let status = command.status().with_context(|| format!("running {command:?}"))?;
+    ensure!(status.success(), "{command:?} failed: {status}");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,7 +299,7 @@ mod tests {
     fn a_failed_copy_keeps_the_installed_binary() {
         let home = TempDir::new("keep");
         let root = TempDir::new("keep-root");
-        fs::create_dir_all(root.0.join("flatpak")).unwrap();
+        fs::create_dir_all(root.0.join("linux")).unwrap();
         fs::create_dir_all(root.0.join("assets/icon")).unwrap();
         fs::write(root.0.join(DESKTOP_ENTRY), "Exec=gargouille\n").unwrap();
         fs::write(root.0.join(ICON), b"png").unwrap();
@@ -314,7 +319,7 @@ mod tests {
 
     #[test]
     fn the_committed_entry_has_one_exec_line() {
-        let entry = include_str!("../../flatpak/dev.gargouille.Gargouille.desktop");
+        let entry = include_str!("../../linux/dev.gargouille.Gargouille.desktop");
         let out = with_exec(entry, Path::new("/b/gargouille")).unwrap();
         assert_eq!(out.lines().filter(|line| line.starts_with("Exec=")).count(), 1);
         assert!(out.contains("Exec=/b/gargouille\n"));
@@ -324,7 +329,7 @@ mod tests {
     fn install_then_uninstall_in_a_temporary_home() {
         let home = TempDir::new("home");
         let root = TempDir::new("root");
-        fs::create_dir_all(root.0.join("flatpak")).unwrap();
+        fs::create_dir_all(root.0.join("linux")).unwrap();
         fs::create_dir_all(root.0.join("assets/icon")).unwrap();
         fs::write(root.0.join(DESKTOP_ENTRY), "[Desktop Entry]\nExec=gargouille\n").unwrap();
         fs::write(root.0.join(ICON), b"png").unwrap();

@@ -57,7 +57,7 @@ pub enum TokenUse {
     Write,
 }
 
-/// Where tokens come from: the keyring, the Secret portal in the Flatpak, a fake in tests.
+/// Where tokens come from: the keyring, a fake in tests.
 pub trait Secrets: Send + Sync {
     /// The token of `connection` for `usage`. The write token falls back to the read one.
     fn token(&self, connection: &str, usage: TokenUse) -> Option<String>;

@@ -24,7 +24,7 @@ Read this to work on the Agents place, a session's tab, the composer and its att
   open request in their transcript: waiting; otherwise not known). A tool call's body is read when the
   user opens it (`engine.tool_call_content`), a prompt's image when it is shown
   (`engine.prompt_content`). A session's composer takes attachments (an image pasted, files
-  dropped or picked in the system's file chooser, the desktop portal in the Flatpak:
+  dropped or picked in the system's file chooser:
   `sessions::attachments`); each chip says how it will go, or what keeps it from going, before
   sending (`Attachment::delivery` with `engine.prompt_support`, asked each time an agent is
   attached; a file looked at off the UI thread as the engine reads it, `look_at_file`: its size,

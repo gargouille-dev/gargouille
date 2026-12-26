@@ -50,7 +50,7 @@ test, formatting, spelling ([typos](https://github.com/crate-ci/typos)), workflo
 ([zizmor](https://docs.zizmor.sh)) and rustdoc with `-D warnings`. The rest runs on `main` every
 night and on demand ([`nightly.yml`](.github/workflows/nightly.yml)): clippy and the tests on
 Windows and macOS, the tests with the default features (the release channel), the packaged apps'
-smoke and update tests, the Flatpak, `cargo deny` and a link check ([lychee](https://lychee.cli.rs),
+smoke and update tests, `cargo deny` and a link check ([lychee](https://lychee.cli.rs),
 `lychee.toml`). A failed night opens an issue labelled `nightly-failure`.
 
 CI builds with the `ci` profile (`Cargo.toml`): no debug info and no optimisation, which keeps cold

@@ -237,10 +237,10 @@ mod tests {
 
     #[gpui_kit::test]
     fn an_installation_that_does_not_update_itself_stays_unavailable(cx: &mut TestAppContext) {
-        let state = cx.new(|_| UpdateState::new(Err("Flatpak updates Gargouille".into())));
+        let state = cx.new(|_| UpdateState::new(Err("dnf updates Gargouille".into())));
         state.update(cx, UpdateState::check);
         cx.run_until_parked();
-        assert_eq!(status(&state, cx), "Unavailable(\"Flatpak updates Gargouille\")");
+        assert_eq!(status(&state, cx), "Unavailable(\"dnf updates Gargouille\")");
     }
 
     #[gpui_kit::test]

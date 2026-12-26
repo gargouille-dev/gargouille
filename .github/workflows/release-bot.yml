@@ -2,7 +2,7 @@
 # 1. a merged release pull request (a workspace version with no tag yet) gets its tag `v<version>`
 #    and a draft GitHub release;
 # 2. when the commits since the last tag call for a release, the release pull request is opened or
-#    updated: version, Cargo.lock, Flatpak metainfo and CHANGELOG.md, from git-cliff (cliff.toml).
+#    updated: version, Cargo.lock, the AppStream metainfo and CHANGELOG.md, from git-cliff (cliff.toml).
 #
 # It acts as the release GitHub App, not GITHUB_TOKEN: what GITHUB_TOKEN creates triggers no
 # workflow (CI would never run on the release pull request), and only the app may bypass the
@@ -106,7 +106,7 @@ jobs:
             Cargo.toml
             Cargo.lock
             CHANGELOG.md
-            flatpak/dev.gargouille.Gargouille.metainfo.xml
+            linux/dev.gargouille.Gargouille.metainfo.xml
           # Commits through the API, signed as the app.
           sign-commits: true
           delete-branch: true

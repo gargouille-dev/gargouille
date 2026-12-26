@@ -34,7 +34,7 @@ struct Version {
 pub fn update_e2e() -> Result<()> {
     ensure!(
         cfg!(any(target_os = "macos", windows)),
-        "the update test runs on macOS and Windows: Linux is updated by Flatpak"
+        "the update test runs on macOS and Windows: dnf updates it on Linux"
     );
     let metadata = MetadataCommand::new().no_deps().exec().context("cargo metadata")?;
     let root = metadata.workspace_root.as_std_path();

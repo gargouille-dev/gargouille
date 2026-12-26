@@ -514,7 +514,6 @@ mod tests {
             ("Gargouille_0.1.0_aarch64.app.tar.gz", "mac-sig"),
             ("Gargouille_0.1.0_aarch64.dmg", "dmg-sig"),
             ("Gargouille_0.1.0_x64-setup.exe", "win-sig"),
-            ("Gargouille_0.1.0_x86_64.flatpak", "flatpak-sig"),
         ]
         .map(|(name, signature)| (name.to_owned(), signature.to_owned()));
         let manifest = manifest(&workspace(), &packages, Some("Notes\n")).unwrap();

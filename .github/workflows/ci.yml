@@ -1,5 +1,5 @@
 # The checks every pull request waits for: Linux only, kept short. Windows, macOS, the packaged
-# apps, the update test, the Flatpak, cargo-deny and the link check run in nightly.yml.
+# apps, the update test, cargo-deny and the link check run in nightly.yml.
 name: CI
 
 on:
