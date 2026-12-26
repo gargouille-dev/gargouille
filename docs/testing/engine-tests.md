@@ -10,7 +10,7 @@ What the engine tests check through the [fake agent](fake-agent.md): sessions, t
 
 - What a session is given about items (`crates/engine/src/tests/context.rs`, the fake agent recording its prompts): each item's link then the item embedded when the agent advertises embedded context, only the links otherwise (an item not stored left out), the forge's text fenced (a description closing its fence defanged), the 10 most recent comments with how many came before, details not read yet read first, and when the source never answers, one wait for every item together (not one each), the items going with what is stored; an item whose page is not a clean web URL (a newline in it) not given; a session not running still given the links; every item's text within the cap; an agent's system prompt from `agents.toml` before the first prompt's text, one given at the start winning.
 - The rendering itself (`agents::context`): fields, reviews and names fenced (a name unable to end its quotes), cuts said, parts over the bound left out and said, no text for an item whose head does not fit.
-- The app: nothing else sent while the first message waits for its items, what is written meanwhile kept in the field (`crates/gargouille/tests/ui.rs`).
+- The app: nothing else sent while the first message waits for its items, what is written meanwhile kept in the field (`crates/gargouille/tests/ui/sessions/start.rs`).
 
 ## Store and background work
 

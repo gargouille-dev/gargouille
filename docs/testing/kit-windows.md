@@ -16,4 +16,4 @@ component or family in `crates/ui/tests/` (`alert_dialog.rs`, `search_list.rs`, 
   and the pull request says it did.
 
 What the app does with a component (its own window, the engine) stays in the app's interaction
-tests, `crates/gargouille/tests/ui.rs`.
+tests, `crates/gargouille/tests/ui/`.
