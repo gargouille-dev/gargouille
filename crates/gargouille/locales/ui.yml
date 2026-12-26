@@ -766,6 +766,42 @@ link.commit:
   en: "(commit %{sha})"
 link.commits:
   en: "(commits)"
+stack.words:
+  en: "(stack of %{count})"
+stack.row:
+  en: "Stack · %{progress}"
+stack.merged_of:
+  en: "%{merged} of %{count} merged"
+stack.into:
+  en: "into %{base}"
+stack.merged:
+  en: "%{count} merged"
+stack.passing:
+  en: "%{count} passing"
+stack.failing:
+  en: "%{count} failing"
+stack.running:
+  en: "%{count} running"
+stack.unchecked:
+  en: "%{count} closed or without checks"
+stack.checks.passed:
+  en: checks passing
+stack.checks.failed:
+  en: checks failing
+stack.checks.running:
+  en: checks running
+stack.list:
+  en: Pull requests of the stack
+stack.place:
+  en: "%{position} of %{count}"
+stack.whole:
+  en: Whole stack
+stack.previous:
+  en: Previous pull request of the stack
+stack.next:
+  en: Next pull request of the stack
+stack.loading:
+  en: Loading the stack…
 item.link_to_session:
   en: "Link to this session"
 item.unlink_from_session:

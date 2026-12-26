@@ -24,7 +24,9 @@ mod window_chrome;
 use std::sync::Arc;
 
 use gargouille_model::agent::{FirstMessage, FirstReview, SessionAbout, SessionKey, StartOptions};
-use gargouille_model::{ItemKey, ItemLink, ItemRef, ItemState, ItemType, LinkTarget, SourceIdentity, Timestamp};
+use gargouille_model::{
+    ItemKey, ItemLink, ItemRef, ItemState, ItemType, LinkTarget, SourceIdentity, StackProgress, Timestamp,
+};
 use std::rc::Rc;
 
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
@@ -32,7 +34,7 @@ use gargouille_ui::{
     AgentState, AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Collapsible, Composer, ComposerEvent,
     ComposerState, ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, Item, ItemIcon,
     ItemMark, ItemSize, Menu, MenuItem, Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark,
-    Spinner, Tab, TabBar, TabVariant, open_alert_dialog, push_notification,
+    Spinner, StackStrip, StackStripLabels, StackTarget, Tab, TabBar, TabVariant, open_alert_dialog, push_notification,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
@@ -55,9 +57,9 @@ use crate::config::ui_state::BriefsOffDismissed;
 use crate::pages::inbox::{AddConnection, InboxView};
 use crate::pages::review::{ReviewPage, SendToAgent};
 use crate::pages::sessions::{
-    DraftEvent, DraftPanel, ItemAbout, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails, SessionFolders,
-    SessionPanel, SessionStart, SessionsView, StartEvent, StartSession, StartedSession, conversation_start, item_about,
-    listed_in, start_problem,
+    DraftEvent, DraftPanel, ItemAbout, Known, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails,
+    SessionFolders, SessionPanel, SessionStart, SessionsView, StartEvent, StartSession, StartedSession,
+    conversation_start, item_about, listed_in, start_problem,
 };
 use crate::pages::settings::{OpenPage, Section, SettingsDialog, SettingsPage, add_connection};
 use crate::pages::views::{FormDone, FormOpening, ItemHandler, OpenView, ViewPage, ViewsPanel, open_view_form};
@@ -65,7 +67,7 @@ use crate::parts::item::{ItemPanel, OnTheCode, OpenItem, Placement};
 use crate::parts::item_list::StartWith;
 use crate::parts::item_menu::ActiveConversation;
 use crate::parts::tell::told;
-use crate::state::{Bridge, ConnectionsStore, ItemModel, SessionModel, briefs_off_shown, session_title};
+use crate::state::{Bridge, ConnectionsStore, ItemModel, SessionModel, briefs_off_shown, session_title, stacks};
 use crate::{Setup, text};
 
 #[cfg(doc)]
@@ -362,6 +364,8 @@ pub struct Shell {
     palette: Entity<Palette>,
     /// Where the focus goes once the last tab closes: "New session".
     focus: CenterFocus,
+    /// The focus of the strip over a change of a stack: its one button naming the change's place.
+    strip: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -459,6 +463,7 @@ impl Shell {
             list_wanted: false,
             palette,
             focus: CenterFocus::new(cx),
+            strip: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         // What the lists already say (the window opened again on a running engine).
@@ -905,7 +910,8 @@ impl Shell {
     ) -> Entity<ItemPanel> {
         let source = self.source(model.read(cx).key());
         let bridge = self.bridge.clone();
-        let (open, review, settings) = (
+        let (open, review, settings, stacked) = (
+            cx.entity().downgrade(),
             cx.entity().downgrade(),
             cx.entity().downgrade(),
             cx.entity().downgrade(),
@@ -923,6 +929,13 @@ impl Shell {
                 })
                 .on_review(move |key, window, cx| {
                     let _ = review.update(cx, |shell, cx| shell.open_review(key.clone(), window, cx));
+                })
+                .on_stacked(move |key, window, cx| {
+                    let _ = stacked.update(cx, |shell, cx| {
+                        shell.choose(key.clone(), window, cx);
+                        // The strip over it takes the place of the list it was chosen in.
+                        window.focus(&shell.strip, cx);
+                    });
                 })
         });
         cx.subscribe_in(&panel, window, |shell, _, OnTheCode(link), window, cx| {
@@ -1812,8 +1825,8 @@ impl Shell {
             .collect()
     }
 
-    /// Whether the active tab's margin lists `key`, as it draws its list ([`listed_in`]): the
-    /// tab's item, the items an item's tab links (a session's own tab lists only its item), and
+    /// Whether the active tab's margin lists `key`, or the stack that holds it, as it draws its list
+    /// ([`listed_in`]): the tab's item, the items an item's tab links (a session's own tab lists only its item), and
     /// those its session links; only of a source the app knows.
     fn margin_lists(&self, key: &ItemKey, cx: &App) -> bool {
         let (first, conversation) = match self.tabs.active() {
@@ -1824,7 +1837,14 @@ impl Shell {
             }
         };
         let links = conversation.map_or(&[][..], |conversation| conversation.model.read(cx).links());
-        listed_in(&first, links, |listed| self.source(listed).is_some()).contains(key)
+        let source = |listed: &ItemKey| self.source(listed).is_some();
+        let live = self.bridge.read(cx).live();
+        let holds = |stack: &ItemKey, key: &ItemKey| live.holds(stack, key);
+        let known = Known {
+            source: &source,
+            holds: &holds,
+        };
+        known.row_of(&listed_in(&first, links, &known), key).is_some()
     }
 
     /// Makes the tab at `index` the active one, its page made if it waited.
@@ -2584,6 +2604,88 @@ impl Shell {
         })
     }
 
+    /// Over change `key`, shown in the margin by `panel`: its place in its stack, and the way to
+    /// the others and to the stack itself, all shown there too; `None` when it is in none known.
+    /// `listed`: the items of the margin's list.
+    fn stack_strip(
+        &self,
+        key: &ItemKey,
+        panel: &Entity<ItemPanel>,
+        listed: &[ItemKey],
+        cx: &Context<Self>,
+    ) -> Option<StackStrip> {
+        let bridge = self.bridge.read(cx);
+        let live = bridge.live();
+        let place = panel.read(cx).stack_place(cx);
+        // As the change itself says. Else the stack whose row is the one chosen above it; else, its
+        // details not read yet, any that holds it: once read, they say it is in none.
+        let (stack, held) = if let Some(place) = &place {
+            (place.stack.clone(), live.stack(&place.stack))
+        } else if let Some(row) = listed.iter().find(|row| live.holds(row, key)) {
+            (row.clone(), live.stack(row))
+        } else if panel.read(cx).details_read(cx) {
+            return None;
+        } else {
+            let (stack, held) = live.stack_of(key)?;
+            (stack, Some(held))
+        };
+        let at = held.as_ref().and_then(|held| {
+            let at = held.changes.iter().position(|change| change.key == *key)?;
+            Some((at + 1, held.progress()))
+        });
+        let (position, progress, entries) = match (at, &held, &place) {
+            (Some((position, progress)), Some(held), _) => {
+                let entries = stacks::entries(held, bridge.engine(), self.source(&stack)?);
+                (position, progress, entries)
+            }
+            // What the stack holds is not read yet, or was read before this change joined it: the
+            // engine reads it again when the change's details say so.
+            (_, _, Some(place)) => {
+                let progress = live.progress(&stack).unwrap_or(StackProgress {
+                    changes: place.size,
+                    merged: 0,
+                });
+                (usize::try_from(place.position).ok()?, progress, Vec::new())
+            }
+            _ => return None,
+        };
+        let state = live
+            .item(&stack)
+            .map_or(ItemState::Unknown, |stack| stack.read(cx).state);
+        let labels = StackStripLabels {
+            place: rust_i18n::t!("stack.place", position = position, count = progress.changes)
+                .into_owned()
+                .into(),
+            list: text("stack.list"),
+            whole: text("stack.whole"),
+            whole_detail: stacks::merged_said(progress),
+            previous: text("stack.previous"),
+            next: text("stack.next"),
+            loading: text("stack.loading"),
+        };
+        let shell = cx.entity().downgrade();
+        Some(
+            StackStrip::new("stack-strip", position, state, entries, labels)
+                .track_focus(&self.strip)
+                .on_go(move |target, window, cx| {
+                    let _ = shell.update(cx, |shell, cx| match target {
+                        StackTarget::Whole => shell.show_stack(stack.clone(), window, cx),
+                        StackTarget::Change(change) => shell.choose(change.clone(), window, cx),
+                    });
+                }),
+        )
+    }
+
+    /// Shows `stack` in the margin, the focus on the changes it holds: the way back from one of
+    /// them, whose strip is gone.
+    fn show_stack(&mut self, stack: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose(stack, window, cx);
+        if let Some((panel, _)) = self.panels().into_iter().find(|(_, shown)| *shown) {
+            let focus = panel.read(cx).stacked_focus().clone();
+            window.focus(&focus, cx);
+        }
+    }
+
     /// `document` with its margin, always shown: the linked items on top, the chosen one under
     /// them, a session's details after it; the item alone when the list would only repeat it.
     fn with_margin(&self, document: Document, shown: &Shown<'_>, cx: &mut Context<Self>) -> Document {
@@ -2647,10 +2749,14 @@ impl Shell {
             Some(panel) => document.margin_scroll(panel.read(cx).scroll()),
             None => document,
         };
+        let strip = chosen_key
+            .zip(panel.as_ref())
+            .and_then(|(key, panel)| self.stack_strip(key, panel, &linked.listed, cx));
         let item = div()
             .flex()
             .flex_col()
             .gap(Space::Lg)
+            .children(strip)
             .children(panel)
             .children(shown.conversation.map(|conversation| conversation.details.clone()));
         let label = rust_i18n::t!("margin.label", item = shown.name).into_owned();

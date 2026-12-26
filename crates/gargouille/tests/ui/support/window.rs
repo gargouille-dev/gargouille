@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use gargouille_model::ItemKey;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Role, TestAppContext, Window};
 
@@ -467,4 +468,9 @@ pub fn palette_keys(window: &Window, section: &str) -> Vec<Option<String>> {
                 .and_then(|keys| keys.label().map(str::to_owned))
         })
         .collect()
+}
+
+/// The row of `key` in a margin's linked list.
+pub fn link_id(key: &ItemKey) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("link-{key}").into())
 }

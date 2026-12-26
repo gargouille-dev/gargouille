@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use gargouille_engine::{Change, Changed, InboxList};
-use gargouille_model::ItemKey;
 use gargouille_model::agent::{SessionKey, Window};
+use gargouille_model::{ItemKey, ItemRef};
 
 use super::super::TRANSCRIPT_PAGE;
 
@@ -151,6 +151,23 @@ pub(super) fn fetched_reads(touched: &[Change], held: Vec<ItemKey>, everything: 
         .iter()
         .filter(|change| change.entity == Changed::Item)
         .filter_map(|change| change.key.parse::<ItemKey>().ok())
+        .collect();
+    if everything {
+        keys.extend(held);
+    }
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// The stacks whose contents a round reads: those whose details its changes touched (`touched`),
+/// and those `held` when changes were missed.
+pub(super) fn stack_reads(touched: &[Change], held: Vec<ItemKey>, everything: bool) -> Vec<ItemKey> {
+    let mut keys: Vec<ItemKey> = touched
+        .iter()
+        .filter(|change| change.entity == Changed::Details)
+        .filter_map(|change| change.key.parse::<ItemKey>().ok())
+        .filter(|key| matches!(key.item(), ItemRef::Stack(_)))
         .collect();
     if everything {
         keys.extend(held);

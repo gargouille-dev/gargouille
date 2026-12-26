@@ -26,6 +26,10 @@ pub struct Fake {
     pub refuse: Mutex<Option<String>>,
     /// The details it gives every item; a fact about its base when unset.
     pub details: Mutex<Option<Vec<Section>>>,
+    /// What every stack holds, as its details say it.
+    pub stack: Mutex<Option<gargouille_model::Stack>>,
+    /// While set, no change says it is in it: they left it, and it was not read since.
+    pub unstacked: std::sync::atomic::AtomicBool,
     /// When set, the next poll reports its entries, then waits for it before it ends: a long
     /// first read, held half-way.
     pub held: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
@@ -188,6 +192,13 @@ impl SourceKind for FakeKind {
     /// or `#note_<id>` as GitLab's have.
     fn parse_link(&self, text: &str) -> Option<ItemLink> {
         let url = text.trim();
+        if let Some(number) = url.strip_prefix("https://example.com/acme/widget/stack/") {
+            return Some(ItemLink {
+                key: ItemKey::stack("fake", "example.com", "acme/widget", number.parse().ok()?),
+                target: None,
+                url: url.to_owned(),
+            });
+        }
         let tail = url.strip_prefix("https://example.com/acme/widget/pull/")?;
         let number = tail.split(['/', '?', '#']).next()?;
         let as_written = if tail.contains("#note_") {
@@ -329,7 +340,7 @@ impl Connector for FakeConnector {
 
     fn details<'a>(
         &'a self,
-        _: &'a ItemKey,
+        key: &'a ItemKey,
         _: Option<&'a Validator>,
     ) -> BoxFuture<'a, gargouille_source::Result<Fetched<Vec<Section>>>> {
         self.0.details_read.fetch_add(1, Ordering::SeqCst);
@@ -342,6 +353,20 @@ impl Connector for FakeConnector {
                 branch: Some(gargouille_model::Branch::Base),
             }])]
         });
+        let stack = self.0.stack.lock().unwrap().clone();
+        let mut value = value;
+        if let Some(stack) = stack {
+            let place = stack.changes.iter().position(|change| change.key == *key);
+            if matches!(key.item(), gargouille_model::ItemRef::Stack(_)) {
+                value = vec![Section::Stack(stack)];
+            } else if let Some(place) = place.filter(|_| !self.0.unstacked.load(Ordering::SeqCst)) {
+                value.push(Section::InStack(gargouille_model::StackPlace {
+                    stack: ItemKey::stack("fake", "example.com", "acme/widget", 56),
+                    position: u32::try_from(place + 1).unwrap(),
+                    size: stack.progress().changes,
+                }));
+            }
+        }
         Box::pin(async move {
             if let Some(held) = held {
                 let _ = held.await;
@@ -404,7 +429,11 @@ impl Connector for FakeConnector {
         })
     }
 
-    fn actions(&self, _: &Item, _: &[Section]) -> Vec<Action> {
+    fn actions(&self, item: &Item, _: &[Section]) -> Vec<Action> {
+        // Nothing is done to a stack itself, as at GitHub.
+        if item.item_type == ItemType::Stack {
+            return Vec::new();
+        }
         self.0
             .actions
             .lock()
@@ -468,7 +497,11 @@ impl Connector for FakeConnector {
             .lock()
             .unwrap()
             .iter()
-            .filter(|item| item.key == *key)
+            // A number a text names may be a stack's, as at GitHub.
+            .filter(|item| {
+                let number = |key: &ItemKey| key.to_string().replace(['#', '!', '^'], "/");
+                item.key == *key || item.item_type == ItemType::Stack && number(&item.key) == number(key)
+            })
             .cloned()
             .collect();
         let held = self.0.held_lookup.lock().unwrap().take();

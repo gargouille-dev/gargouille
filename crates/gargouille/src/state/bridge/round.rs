@@ -18,8 +18,8 @@ use gpui_kit::{App, Context, SharedString, Task, WeakEntity};
 use super::super::LiveQuery;
 use super::Bridge;
 use super::changes::{
-    OpenSession, SessionRead, fetched_reads, items_outside, open_item_reads, session_reads, subagent_reads,
-    touches_inbox, touches_references, touches_views_any,
+    OpenSession, SessionRead, fetched_reads, items_outside, open_item_reads, session_reads, stack_reads,
+    subagent_reads, touches_inbox, touches_references, touches_views_any,
 };
 
 /// Applies the engine's changes, a batch at a time; reads the window of a session opened
@@ -62,15 +62,15 @@ pub(super) fn follow_changes(
             };
             // Everything that arrived meanwhile is the same batch.
             everything |= drain(|| changes.try_recv(), &mut touched);
-            let Ok((query, open, open_views, searches, (open_sessions, parents), fetched_keys)) =
-                bridge.read_with(cx, |bridge, cx| {
+            let Ok((query, open, open_views, searches, (open_sessions, parents), (fetched_keys, stack_keys))) = bridge
+                .read_with(cx, |bridge, cx| {
                     (
                         bridge.inbox.read(cx).query().clone(),
                         bridge.items.keys().cloned().collect::<Vec<_>>(),
                         bridge.open_views.keys().cloned().collect::<Vec<_>>(),
                         bridge.open_searches(cx),
                         bridge.open_for_round(cx),
-                        bridge.live.fetched_keys(),
+                        (bridge.live.fetched_keys(), bridge.live.stack_keys()),
                     )
                 })
             else {
@@ -90,7 +90,7 @@ pub(super) fn follow_changes(
                 views: views_touched,
                 view_rows: if views_touched { open_views } else { Vec::new() },
                 stored_items: fetched_reads(&touched, fetched_keys, everything),
-                stacks: Vec::new(),
+                stacks: stack_reads(&touched, stack_keys, everything),
                 reference_context: everything || touched.iter().any(|change| touches_references(change.entity)),
                 items: open_item_reads(open, &touched, everything),
                 sessions: sessions_touched,
@@ -178,7 +178,7 @@ impl Bridge {
             views,
             view_rows,
             stored_items,
-            stacks: _,
+            stacks,
             reference_context,
             items,
             sessions,
@@ -207,6 +207,15 @@ impl Bridge {
                 Vec::new()
             }
         };
+        match stacks {
+            Ok(stacks) => {
+                if self.live.set_stacks(stacks, cx) {
+                    // Drawn wherever a change of theirs is.
+                    cx.refresh_windows();
+                }
+            }
+            Err(error) => tracing::warn!("cannot read what the stacks hold: {error}"),
+        }
         self.apply_inbox(revision, inbox, &fetched, reference_context, cx);
         self.apply_views(revision, views, view_rows, cx);
         for ((search, _), list) in searches.into_iter().zip(found) {

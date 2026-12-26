@@ -18,7 +18,7 @@ use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     Alert, AlertDialog, AlertVariant, Brief, Button, ButtonVariant, Checkbox, CommentEditor, CommentEditorEvent,
     CommentEditorState, Dialog, DropdownMenu, Field, Form, IconName, Input, InputState, ItemHeader, ItemMark, Label,
-    LabelTag, Link, Menu, MenuItem, Person, Textarea, TextareaState, WhatWasWrong, WhatWasWrongLabels,
+    LabelTag, Link, Menu, MenuItem, Person, StackBody, Textarea, TextareaState, WhatWasWrong, WhatWasWrongLabels,
     open_alert_dialog, open_dialog,
 };
 use gpui_kit::Focusable as _;
@@ -33,7 +33,7 @@ use crate::config::app_settings::DiscussionOrder;
 use crate::config::shared_settings::SharedSettings;
 use crate::config::ui_state::BriefsOffDismissed;
 use crate::parts::item_menu::{browse, copy_link};
-use crate::state::{Bridge, ItemModel, LiveQuery, briefs_off_shown};
+use crate::state::{Bridge, ItemModel, LiveQuery, briefs_off_shown, stacks};
 use actions::{ActionShown, Place};
 pub use events::EventShown;
 pub use pointed::OnTheCode;
@@ -228,6 +228,10 @@ pub struct ItemPanel {
     on_reference: Option<WorkHandler>,
     /// Opens the item's review, offered when its source reviews it.
     on_review: Option<WorkHandler>,
+    /// Shows one of the changes it holds, when it is a stack.
+    on_stacked: Option<WorkHandler>,
+    /// The keys of the changes it holds, when it is a stack: their list's one tab stop.
+    stacked: gpui_kit::FocusHandle,
     /// Where it shows its item.
     placement: Placement,
     /// A row of the margin's list above it names the item.
@@ -716,6 +720,8 @@ impl ItemPanel {
             shown: None,
             on_start: None,
             on_review: None,
+            on_stacked: None,
+            stacked: cx.focus_handle(),
             on_reference: None,
             placement: Placement::Alone,
             named_above: false,
@@ -868,6 +874,57 @@ impl ItemPanel {
     ) -> Self {
         self.on_review = Some(std::rc::Rc::new(handler));
         self
+    }
+
+    /// What choosing one of the changes it holds does, when it is a stack.
+    #[must_use]
+    pub fn on_stacked(
+        mut self,
+        handler: impl Fn(&gargouille_model::ItemKey, &mut Window, &mut gpui_kit::App) + 'static,
+    ) -> Self {
+        self.on_stacked = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    /// The focus of the list of what it holds, when it is a stack: where the user comes back to
+    /// from one of its changes.
+    #[must_use]
+    pub fn stacked_focus(&self) -> &gpui_kit::FocusHandle {
+        &self.stacked
+    }
+
+    /// Whether its item's details were read.
+    #[must_use]
+    pub fn details_read(&self, cx: &App) -> bool {
+        let model = self.model.read(cx);
+        model.view().is_some_and(|view| view.sections.is_some())
+    }
+
+    /// The stack its item is in and its place there, as its details say.
+    #[must_use]
+    pub fn stack_place(&self, cx: &App) -> Option<gargouille_model::StackPlace> {
+        let sections = self.model.read(cx).view()?.sections.as_deref()?;
+        sections.iter().find_map(|section| match section {
+            Section::InStack(place) => Some(place.clone()),
+            _ => None,
+        })
+    }
+
+    /// What it holds, when it is a stack: how far it is, then its changes.
+    fn render_stack(&self, cx: &App) -> Option<StackBody> {
+        let sections = self.model.read(cx).view()?.sections.as_deref()?;
+        let stack = sections.iter().find_map(|section| match section {
+            Section::Stack(stack) => Some(stack),
+            _ => None,
+        })?;
+        let entries = stacks::entries(stack, self.bridge.read(cx).engine(), self.source);
+        let body = StackBody::new("item-stack", text("stack.list"), stacks::bar(stack).label, entries)
+            .detail(stacks::detail(stack))
+            .track_focus(&self.stacked);
+        Some(match self.on_stacked.clone() {
+            Some(handler) => body.on_open(move |key, window, cx| handler(key, window, cx)),
+            None => body,
+        })
     }
 
     /// Where it shows its item ([`Placement::Alone`] at first).
@@ -2056,6 +2113,7 @@ impl Render for ItemPanel {
                                     .map(|url| Link::new("item-action-result-link", text("action.result_link"), url)),
                             )
                     }))
+                    .children(self.render_stack(cx))
                     .children(parts)
                     .children(editor)
                     .children(load_error.map(|error| Label::secondary(error).id("item-details-error")))

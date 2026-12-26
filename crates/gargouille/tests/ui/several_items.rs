@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use gargouille::Workspace;
 use gargouille_model::agent::SessionKey;
-use gargouille_model::{Care, ItemKey, ItemState, Reason};
+use gargouille_model::{Care, ItemState, Reason};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext};
 
 use crate::support::{
     Fake, SECONDARY, SOURCES, TempDir, child_of, chip_of, chosen_in_inbox, click, click_labelled, click_with,
     close_settings, draft_text, draft_with_chosen, engine, engine_of, entry, field_focused, in_margin, inbox_of_three,
-    key, link_row, linked_details, links_of, numbers, open_pull_request_tab, open_views, open_views_after,
+    key, link_id, link_row, linked_details, links_of, numbers, open_pull_request_tab, open_views, open_views_after,
     open_workspace, painted, palette_find, palette_rows, press, row_id, said_label, secondary_key, send, send_draft,
     send_from_start, session_model, settings_row, setup, shown_menu, tab_to, tabs, user_messages, view_entry, view_row,
     views_fake, wait_until, wait_with_clock, write_agents, write_first_message, write_in,
@@ -593,11 +593,6 @@ fn an_item_tabs_own_items_offer_neither_link_nor_unlink_in_its_session(cx: &mut 
     // #3, in the inbox only: it may be linked.
     let other = shown_menu(cx, window, |window, cx| window.right_click(row_id(3), cx));
     assert!(other.iter().any(|entry| entry == "Link to this session"), "{other:?}");
-}
-
-/// The row of `key` in a margin's linked list.
-fn link_id(key: &ItemKey) -> gpui_kit::ElementId {
-    gpui_kit::ElementId::Name(format!("link-{key}").into())
 }
 
 #[gpui_kit::test]

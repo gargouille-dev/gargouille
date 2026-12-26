@@ -16,6 +16,9 @@
 //! asks settle, a few at a time ([`Engine::fetch_item`]), and the item read joins the directory
 //! in the batch its change is published in, out of the inbox.
 //!
+//! **What the stacks shown hold** is kept beside them ([`LiveItems::stack`]), read in the same
+//! rounds: a change is known to be in a stack ([`LiveItems::stack_of`]) wherever it is drawn.
+//!
 //! **The reference context is built once** ([`Engine::reference_context`], on the engine's
 //! threads) and read again only in a batch that touched items, feeds or connections; finding
 //! references in a text is then [`Engine::find_references`] on it, synchronous and without a
@@ -27,6 +30,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -34,11 +38,14 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc;
 
 use gargouille_engine::{Engine, Found, ReferenceContext};
-use gargouille_model::{Container, Item, ItemKey, ItemState, ItemType, LinkTarget, SourceIdentity, short_commit_id};
+use gargouille_model::{
+    Container, Item, ItemKey, ItemRef, ItemState, ItemType, LinkTarget, SourceIdentity, Stack, StackProgress,
+    short_commit_id,
+};
 use gargouille_ui::live::{ItemSnapshot, ReferenceResolver, ShownLink};
 use gpui_kit::{App, AppContext as _, Entity, SharedString};
 
-use super::{GROUPS, Group, Row};
+use super::{GROUPS, Group, Row, stacks};
 use crate::common::links::web_url;
 use crate::text;
 
@@ -67,6 +74,8 @@ struct Known {
     search: String,
     /// Its page on the web, when it has one.
     url: Option<SharedString>,
+    /// How far it is, for a stack.
+    stack: Option<StackProgress>,
 }
 
 /// The items shown live and the resolver of references: shared by the bridge, which feeds it,
@@ -79,6 +88,8 @@ pub struct LiveItems {
     items: RefCell<HashMap<ItemKey, Known>>,
     /// The known items in the inbox's order (needs the user first, newest first).
     order: RefCell<Vec<ItemKey>>,
+    /// What the stacks of changes asked for hold.
+    stacks: RefCell<HashMap<ItemKey, Rc<Stack>>>,
     context: RefCell<ReferenceContext>,
     revision: Cell<u64>,
     /// Where the items not held are asked for: the bridge reads them.
@@ -108,6 +119,7 @@ impl LiveItems {
             sources,
             items: RefCell::default(),
             order: RefCell::default(),
+            stacks: RefCell::default(),
             context: RefCell::default(),
             revision: Cell::new(next_revision()),
             wants: RefCell::default(),
@@ -130,6 +142,77 @@ impl LiveItems {
             self.want(key);
         }
         found
+    }
+
+    /// What stack `key` holds. Only looks up: called while drawing; one not read yet is asked for
+    /// ([`ASK_AGAIN`]).
+    #[must_use]
+    pub fn stack(&self, key: &ItemKey) -> Option<Rc<Stack>> {
+        if !matches!(key.item(), ItemRef::Stack(_)) {
+            return None;
+        }
+        let held = self.stacks.borrow().get(key).cloned();
+        if held.is_none() {
+            self.want(key);
+        }
+        held
+    }
+
+    /// The stack change `key` is in, among those read, and what it holds: the newest, when it went
+    /// from one to another.
+    #[must_use]
+    pub fn stack_of(&self, key: &ItemKey) -> Option<(ItemKey, Rc<Stack>)> {
+        self.stacks
+            .borrow()
+            .iter()
+            .filter(|(_, stack)| stack.changes.iter().any(|change| change.key == *key))
+            .max_by_key(|(stack, _)| *stack)
+            .map(|(key, stack)| (key.clone(), Rc::clone(stack)))
+    }
+
+    /// Whether `stack` is one that holds change `key`, as far as it was read; one not read yet is
+    /// asked for.
+    #[must_use]
+    pub fn holds(&self, stack: &ItemKey, key: &ItemKey) -> bool {
+        self.stack(stack)
+            .is_some_and(|stack| stack.changes.iter().any(|change| change.key == *key))
+    }
+
+    /// How far stack `key` is: as what it holds says, else as it said itself. Only looks up.
+    #[must_use]
+    pub fn progress(&self, key: &ItemKey) -> Option<StackProgress> {
+        let held = self.stacks.borrow().get(key).map(|stack| stack.progress());
+        held.or_else(|| self.items.borrow().get(key).and_then(|known| known.stack))
+    }
+
+    /// The stacks read, to read again when changes were missed.
+    pub(super) fn stack_keys(&self) -> Vec<ItemKey> {
+        self.stacks.borrow().keys().cloned().collect()
+    }
+
+    /// Takes what `stacks` hold, as read now, and says it where they are shown; whether something
+    /// changed.
+    pub(super) fn set_stacks(&self, stacks: Vec<(ItemKey, Stack)>, cx: &mut App) -> bool {
+        let mut changed = Vec::new();
+        {
+            let mut held = self.stacks.borrow_mut();
+            for (key, stack) in stacks {
+                if held.get(&key).is_none_or(|known| **known != stack) {
+                    held.insert(key.clone(), Rc::new(stack));
+                    changed.push(key);
+                }
+            }
+        }
+        for key in &changed {
+            let entity = self.items.borrow().get(key).map(|known| known.entity.clone());
+            if let Some(entity) = entity {
+                entity.update(cx, |snapshot, cx| {
+                    *snapshot = self.with_progress(snapshot.clone(), None);
+                    cx.notify();
+                });
+            }
+        }
+        !changed.is_empty()
     }
 
     /// Asks for `key`, not held, unless it was lately or no source of its kind is configured.
@@ -199,11 +282,13 @@ impl LiveItems {
                 else {
                     continue;
                 };
+                let snapshot = self.with_progress(snapshot, item.stack);
                 match map.get_mut(&item.key) {
                     // The inbox's row is what shows it.
                     Some(known) if known.in_inbox => {}
                     Some(known) => {
                         known.url = web_url(&item.url);
+                        known.stack = item.stack;
                         if *known.entity.read(cx) != snapshot {
                             changed.push((known.entity.clone(), snapshot));
                         }
@@ -221,6 +306,7 @@ impl LiveItems {
                                 group: Group::Done,
                                 search,
                                 url: web_url(&item.url),
+                                stack: item.stack,
                             },
                         );
                     }
@@ -293,6 +379,8 @@ impl LiveItems {
                             group,
                             search,
                             url: row.url.clone(),
+                            // No feed lists stacks.
+                            stack: None,
                         },
                     );
                 }
@@ -349,6 +437,20 @@ impl LiveItems {
             detail: None,
             progress: None,
         })
+    }
+
+    /// `snapshot` of a stack, saying how far it is: as what it holds says, else `progress`, as it
+    /// said itself; as it is for any other item.
+    fn with_progress(&self, snapshot: ItemSnapshot, progress: Option<StackProgress>) -> ItemSnapshot {
+        let stacks = self.stacks.borrow();
+        let held = stacks.get(&snapshot.key);
+        let progress = held.map(|stack| stack.progress()).or(progress);
+        ItemSnapshot {
+            words: progress.map(stacks::words),
+            detail: held.map(|stack| stacks::detail(stack)),
+            progress: held.map(|stack| stacks::bar(stack)),
+            ..snapshot
+        }
     }
 }
 

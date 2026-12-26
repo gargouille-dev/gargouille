@@ -16,7 +16,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Div, Stateful, div};
 use gpui_kit::{App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window};
 
-use crate::state::Bridge;
+use crate::state::{Bridge, stacks};
 use crate::text;
 
 /// What the agent reads where a conversation starts: `items`, each chip `{chips}-{item}`.
@@ -42,12 +42,15 @@ where
     let engine = bridge.engine();
     let chips = items.iter().map(|key| {
         let reference = engine.reference(key);
-        ContextChip::new(ElementId::Name(format!("{chips}-{key}").into()), reference.clone())
-            .leading(crate::parts::item::mark_of(bridge, key, cx))
-            .on_remove(
-                rust_i18n::t!("start.leave_out", item = reference).into_owned(),
-                remove(key.clone()),
-            )
+        let chip = ContextChip::new(ElementId::Name(format!("{chips}-{key}").into()), reference.clone());
+        let chip = match bridge.live().progress(key) {
+            Some(progress) => chip.words(stacks::words(progress)),
+            None => chip,
+        };
+        chip.leading(crate::parts::item::mark_of(bridge, key, cx)).on_remove(
+            rust_i18n::t!("start.leave_out", item = reference).into_owned(),
+            remove(key.clone()),
+        )
     });
     let composer = composer.attachments(fold_labels(), chips);
     ConversationStart::new(id, label, composer)

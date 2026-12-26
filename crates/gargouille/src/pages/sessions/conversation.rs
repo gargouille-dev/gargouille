@@ -413,7 +413,13 @@ fn given(seq: i64, links: &[(SharedString, SharedString)], cx: &mut App) -> impl
                 })
                 .and_then(|(_, key)| gargouille_ui::live::snapshot(&key, cx));
             match known {
-                Some(item) => chip.leading(ItemMark::new(item.item_type, item.state, item.source)),
+                Some(item) => {
+                    let chip = chip.leading(ItemMark::new(item.item_type, item.state, item.source));
+                    match item.words {
+                        Some(words) => chip.words(words),
+                        None => chip,
+                    }
+                }
                 None => chip,
             }
         })

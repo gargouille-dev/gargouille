@@ -45,6 +45,13 @@ Read this to work on the Agents place, a session's tab, the composer and its att
   shows it there when the margin lists its item, else in the item's tab
   ([live text](live-text.md)).
 
+- **A stack of changes in a margin** is one row, how far it is and its checks' worst state on it.
+  Its changes have no row, linked or offered on their own too (`listed_in`, `Known::holds`), but
+  the tab's own item. Chosen, it shows what it holds under the list (`StackBody`); one of its
+  changes chosen there, or clicked in the conversation, takes that place, the stack's row still the
+  one chosen. Over a change, the shell draws a `StackStrip`, not its panel: the panel is another
+  one for each change, and the keyboard's focus stays on the strip. It shows over any change of a
+  stack, linked or not, as the change's details say (`Section::InStack`)
 - **What a session's row says** (its config options, commands, usage, background list) changes
   without an entry: its `Changed::Transcript` has no `from_seq`, and an open session reads its
   row alone (`Window::Last(0)`). Each read of an open session whose background list names tool

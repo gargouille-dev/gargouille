@@ -21,6 +21,7 @@ mod providers;
 mod read_at;
 mod review;
 mod sessions;
+pub(crate) mod stacks;
 mod views;
 
 pub(crate) use self::agents::{AgentCheck, AgentsStore, Unwritten};
