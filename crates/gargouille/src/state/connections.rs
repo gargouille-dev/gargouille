@@ -308,15 +308,16 @@ impl ConnectionsStore {
         cx.notify();
     }
 
-    /// Asks who each connection with a token signs in as, once per engine: what shows the login
-    /// and whether it can act asks for it.
-    pub(crate) fn check_once(&mut self, cx: &mut Context<Self>) {
+    /// Asks who each connection with a token (or `only` this one) signs in as, once per engine: what
+    /// shows the login and whether it can act asks for it.
+    pub(crate) fn check_once(&mut self, only: Option<&str>, cx: &mut Context<Self>) {
         if self.bridge.is_none() {
             return;
         }
         let unasked: Vec<String> = self
             .all()
             .iter()
+            .filter(|connection| only.is_none_or(|only| only == connection.id))
             .filter(|connection| connection.auth == Auth::Token && !self.checks.contains_key(&connection.id))
             .map(|connection| connection.id.clone())
             .collect();
@@ -729,6 +730,26 @@ mod tests {
             assert!(connections.add("s3cret", cx).await.is_err());
             assert_eq!(connections.kept(), [before.map(str::to_owned), None]);
         }
+    }
+
+    #[gpui_kit::test]
+    async fn only_the_connection_shown_is_asked_who_it_signs_in_as(cx: &mut TestAppContext) {
+        let connections = Fixture::new("only", cx);
+        connections.add("read", cx).await.unwrap();
+        let other = NewConnection {
+            id: "other".into(),
+            ..connection()
+        };
+        let added = connections
+            .store
+            .update(cx, |store, cx| store.add(other, Some("read".into()), cx));
+        added.await.unwrap();
+        let bridge = cx.update(|cx| Bridge::new(engine(&connections.folder, &connections.vault), cx));
+        connections.store.update(cx, |store, cx| {
+            store.set_engine(Some(bridge), cx);
+            store.check_once(Some("forge"), cx);
+            assert!(store.check_of("forge").is_some() && store.check_of("other").is_none());
+        });
     }
 
     #[gpui_kit::test]

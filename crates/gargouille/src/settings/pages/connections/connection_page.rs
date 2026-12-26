@@ -71,11 +71,11 @@ impl ConnectionPage {
         found: Entity<FoundState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        connections.update(cx, ConnectionsStore::check_once);
+        connections.update(cx, |connections, cx| connections.check_once(Some(&id), cx));
         Self {
-            _changes: cx.observe(&connections, |_, connections, cx| {
+            _changes: cx.observe(&connections, |page, connections, cx| {
                 // Another engine was not asked yet.
-                connections.update(cx, ConnectionsStore::check_once);
+                connections.update(cx, |connections, cx| connections.check_once(Some(&page.id), cx));
                 cx.notify();
             }),
             id,

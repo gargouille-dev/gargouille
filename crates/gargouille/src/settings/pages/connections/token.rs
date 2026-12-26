@@ -156,12 +156,17 @@ fn token_dialog(connections: &Entity<ConnectionsStore>, id: &str, usage: TokenUs
     let title: SharedString = rust_i18n::t!(title, connection = host).into_owned().into();
     let save = text(save);
     let opened = form.clone();
-    let dialog = open_dialog(window, cx, move |_, _| {
+    let dialog = open_dialog(window, cx, move |_, cx| {
         let (body, submit) = (form.clone(), form.clone());
+        let save = if form.read(cx).saving.is_some() {
+            text("settings.token.saving")
+        } else {
+            save.clone()
+        };
         Dialog::new(title.clone())
             .body(move |_, cx| render_token_form(&body, cx))
             .action(text("dialog.cancel"), false, |_, _, _| {})
-            .checked_action(save.clone(), true, move |_, window, cx| {
+            .checked_action(save, true, move |_, window, cx| {
                 submit_token(&submit, window, cx);
                 false
             })
