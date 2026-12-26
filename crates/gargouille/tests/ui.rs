@@ -5452,6 +5452,10 @@ fn quitting_lets_go_of_the_engine_so_it_drains(cx: &mut TestAppContext) {
 
     cx.dispatch_action(window, Quit);
     cx.run_until_parked();
+    assert!(
+        engine.upgrade().is_none(),
+        "the window lets go of the engine without waiting to be closed"
+    );
     // Quitting closes the window, as the platform does.
     cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
