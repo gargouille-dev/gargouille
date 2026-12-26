@@ -84,7 +84,7 @@ fn worked(r: &gargouille_store::Reader<'_>, key: SessionKey, hosts: &home::Hosts
     Ok(Worked {
         about,
         linked,
-        said: said::since_prompt(r, key)?,
+        said: said::since_prompt(r, key, None)?,
         home: home::read_in(r, key, hosts)?,
     })
 }

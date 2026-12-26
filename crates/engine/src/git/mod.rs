@@ -40,8 +40,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use gargouille_model::agent::{
     LinkFound, LinkState, ListedRepository, LocalClone, OpenChange, PushOptions, Pushed, RepositoryChoice,
-    RepositoryList, SessionKey, SessionLink, Snapshot, SnapshotPoint, UnsavedWork, Update, Worktree, WorktreeAt,
-    WorktreeRequest,
+    RepositoryList, SessionKey, SessionLink, Snapshot, SnapshotPoint, UnsavedWork, Update, Window, Worktree,
+    WorktreeAt, WorktreeRequest,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use gargouille_source::{Auth, ChangeRequest, ConnectionConfig, GitAccess, Secrets as _, SourceKind, TokenUse};
@@ -99,6 +99,9 @@ pub(crate) struct Worktrees {
     next: AtomicU64,
     /// The clones on this machine, as last found.
     clones: clones::Clones,
+    /// Held by a test: what the ends of turns do in the background waits.
+    #[cfg(test)]
+    ends: tokio::sync::RwLock<()>,
 }
 
 impl std::fmt::Debug for Worktrees {
@@ -121,6 +124,8 @@ impl Worktrees {
             background: Arc::default(),
             next: AtomicU64::new(0),
             clones: clones::Clones::new(options.clone_roots),
+            #[cfg(test)]
+            ends: tokio::sync::RwLock::const_new(()),
         }
     }
 
@@ -153,6 +158,13 @@ impl Worktrees {
 
     fn worktrees(&self) -> PathBuf {
         self.root.join("worktrees")
+    }
+
+    /// What the ends of turns do in the background waits until the guard is dropped, as a slow
+    /// snapshot would make it.
+    #[cfg(test)]
+    pub(crate) async fn hold_ends(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.ends.write().await
     }
 
     /// Background snapshots wait until released (tests).
@@ -389,10 +401,11 @@ pub(crate) async fn follow_up_ended(shared: &Arc<Shared>, key: SessionKey) {
             return;
         }
     }
+    let end = last_entry(shared, key).await;
     let held = shared.git.lock(key).lock_owned().await;
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
-        offer_links(&shared, key, held).await;
+        offer_links(&shared, key, end, held).await;
     });
 }
 
@@ -402,9 +415,14 @@ pub(crate) async fn follow_up_ended(shared: &Arc<Shared>, key: SessionKey) {
 pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn) {
     // Background work ending from now on is snapshotted after this one.
     turn.turning.end();
+    // Before the git work, however long it takes: the agent may go on meanwhile, and what it does
+    // then is offered when that ends.
+    let end = last_entry(shared, key).await;
     let held = shared.git.lock(key).lock_owned().await;
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
+        #[cfg(test)]
+        let _ = shared.git.ends.read().await;
         // Still its worktree: a session deleted meanwhile is left alone (its clone too).
         let worktree = match &turn.worktree {
             Some(worktree) => worktree_of(&shared, key).await.filter(|stored| stored == worktree),
@@ -416,24 +434,41 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
                 tracing::warn!(%key, "cannot snapshot the worktree: {error}");
             }
         }
-        offer_links(&shared, key, held).await;
+        offer_links(&shared, key, end, held).await;
     });
 }
 
-/// Offers for linking what session `key`'s agent named since the user's last message: the pull or
+/// The last entry of session `key`'s transcript: where the work that just ended ends. `None` when
+/// there is none, or it cannot be read, logged.
+async fn last_entry(shared: &Shared, key: SessionKey) -> Option<i64> {
+    let last = shared
+        .store(move |store| store.read(|r| r.transcript_window(key, Window::Last(1))))
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%key, "cannot read where the agent's work ends: {error}");
+            None
+        })?;
+    Some(last.entries.last()?.seq)
+}
+
+/// Offers for linking what session `key`'s agent named since the user's last message, up to entry
+/// `end` ([`last_entry`]; nothing without one): the pull or
 /// merge requests in its tool calls, the items in its last message. `held` is the session's lock,
 /// released before the items not stored are read from their source: the next prompt does not wait
 /// for a forge.
-async fn offer_links(shared: &Shared, key: SessionKey, held: tokio::sync::OwnedMutexGuard<()>) {
+async fn offer_links(shared: &Shared, key: SessionKey, end: Option<i64>, held: tokio::sync::OwnedMutexGuard<()>) {
+    let Some(end) = end else { return };
     // What the session knows already uses up none of these few.
     let mut known = known_links(shared, key).await;
-    let mut found = links::in_tool_calls(shared, key, &known).await.unwrap_or_else(|error| {
-        tracing::warn!(%key, "cannot read the turn's tool calls: {error}");
-        Vec::new()
-    });
+    let mut found = links::in_tool_calls(shared, key, end, &known)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%key, "cannot read the turn's tool calls: {error}");
+            Vec::new()
+        });
     // Offered already: not read from its source to tell what it is.
     known.extend(found.iter().cloned());
-    let named = links::in_last_message(shared, key, &known)
+    let named = links::in_last_message(shared, key, end, &known)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(%key, "cannot read the agent's last message: {error}");

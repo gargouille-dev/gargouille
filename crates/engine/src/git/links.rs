@@ -20,10 +20,16 @@ const OFFERED: usize = 10;
 /// (`gh pr list`, a log).
 const NAMED_BY_WORK: usize = 3;
 
-/// The pull and merge requests the tool calls of session `key`'s last turn worked on, in order:
+/// The pull and merge requests the tool calls of session `key` worked on since the user's last
+/// message, up to entry `end`, in order:
 /// what one call gives a tool or prints when it names a few (a listing of many, a text written,
 /// is not work on them, #884), none of those `known` already; [`OFFERED`] at most.
-pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey, known: &HashSet<ItemKey>) -> Result<Vec<ItemKey>> {
+pub(crate) async fn in_tool_calls(
+    shared: &Shared,
+    key: SessionKey,
+    end: i64,
+    known: &HashSet<ItemKey>,
+) -> Result<Vec<ItemKey>> {
     let hosts = shared.connection_hosts().collect();
     let (home, texts) = shared
         .store(move |store| {
@@ -36,7 +42,7 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey, known: &Hash
                 };
                 // Each tool call's input, and its output's texts.
                 let mut texts = Vec::new();
-                for entry in &turn.entries {
+                for entry in turn.entries.iter().take_while(|entry| entry.seq <= end) {
                     if !matches!(entry.entry, Entry::ToolCall(_)) {
                         continue;
                     }
@@ -115,14 +121,19 @@ pub(crate) struct Named {
 }
 
 /// The items, of any kind, session `key`'s agent names in the last message it sent since the
-/// user's: none when it names more than [`NAMED_BY_WORK`], nor any `known` already. Reads the
+/// user's, up to entry `end`: none when it names more than [`NAMED_BY_WORK`], nor any `known` already. Reads the
 /// store only.
-pub(crate) async fn in_last_message(shared: &Shared, key: SessionKey, known: &HashSet<ItemKey>) -> Result<Named> {
+pub(crate) async fn in_last_message(
+    shared: &Shared,
+    key: SessionKey,
+    end: i64,
+    known: &HashSet<ItemKey>,
+) -> Result<Named> {
     let hosts = shared.connection_hosts().collect();
     let (home, last) = shared
         .store(move |store| {
             store.read(|r| {
-                let last = said::since_prompt(r, key)?.into_iter().next();
+                let last = said::since_prompt(r, key, Some(end))?.into_iter().next();
                 Ok((home::read_in(r, key, &hosts)?, last))
             })
         })
