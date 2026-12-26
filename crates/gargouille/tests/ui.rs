@@ -17950,19 +17950,48 @@ fn a_comment_not_among_those_read_is_said_once_the_item_is_read_again(cx: &mut T
     assert!(!shown(cx, window, MISSING));
 }
 
+/// The copy kept has the comment, its source not anymore: the read the item is opened with says so,
+/// no other is sent.
 #[gpui_kit::test]
-fn a_comment_pointed_at_that_goes_is_said_to_be_gone(cx: &mut TestAppContext) {
+fn a_comment_its_source_no_longer_has_is_said_to_be_gone_by_the_read_opening_the_item(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.details.lock().unwrap() = Some(discussed(long_discussion()));
+    let (window, workspace, _) = talk_about(cx, &dir, &fake, None, &link_at(1, "issuecomment-101"));
+    futures::executor::block_on(engine(cx, &workspace).refresh_details(key(1))).unwrap();
+    *fake.details.lock().unwrap() = Some(discussed(long_discussion().split_off(1)));
+    let (read, held) = futures::channel::oneshot::channel();
+    *fake.held_details.lock().unwrap() = Some(held);
+    let reads = fake.details_read.load(Ordering::SeqCst);
+    click_chip(cx, window, "acme/widget#1", 0);
+    wait_until(cx, window, |window, _| says(window, "The end of 101"));
+    read.send(()).unwrap();
+    wait_until(cx, window, |window, _| at_the_top(window, MISSING));
+    assert!(!says_now(cx, window, "The end of 101"));
+    assert_eq!(fake.details_read.load(Ordering::SeqCst), reads + 1, "read once");
+}
+
+/// Found once, it is the user's: that it goes later (deleted, or older than the latest ones) is
+/// not told out of nowhere, nor looked for.
+#[gpui_kit::test]
+fn a_comment_found_then_gone_is_not_looked_for_again(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.details.lock().unwrap() = Some(discussed(long_discussion()));
     let (window, workspace, _) = talk_about(cx, &dir, &fake, Some(1), &link_at(1, "issuecomment-101"));
     wait_until(cx, window, |window, _| window.try_find("comment-0").is_some());
     click_chip(cx, window, "acme/widget#1", 0);
     assert!(says_now(cx, window, "The end of 101"));
-    // The copy kept had it; its source doesn't anymore.
     *fake.details.lock().unwrap() = Some(discussed(long_discussion().split_off(1)));
     futures::executor::block_on(engine(cx, &workspace).refresh_details(key(1))).unwrap();
-    wait_until(cx, window, |window, _| at_the_top(window, MISSING));
-    assert!(!says_now(cx, window, "The end of 101"));
+    let reads = fake.details_read.load(Ordering::SeqCst);
+    wait_until(cx, window, |window, _| !says(window, "The end of 101"));
+    for _ in 0..20 {
+        cx.run_until_parked();
+    }
+    assert!(!shown(cx, window, MISSING));
+    assert_eq!(fake.details_read.load(Ordering::SeqCst), reads);
+    // Followed again, it is looked for again.
+    click_chip(cx, window, "acme/widget#1", 0);
+    wait_until(cx, window, |window, _| window.try_find(MISSING).is_some());
 }
 
 #[gpui_kit::test]

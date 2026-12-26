@@ -671,7 +671,7 @@ item.pointed.review:
 item.pointed.comment_missing:
   en: "The comment you followed a link to isn't among the latest ones read here. It may be older, or deleted."
 item.pointed.review_missing:
-  en: "The review you followed a link to isn't among the latest ones read here. It may be older, or deleted."
+  en: "The review you followed a link to isn't in the conversation read here. It may say nothing but its verdict, or be older, or deleted."
 item.pointed.comment_failed:
   en: "The comment you followed a link to couldn't be looked for: %{error}"
 item.pointed.review_failed:

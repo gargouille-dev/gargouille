@@ -54,7 +54,10 @@ Read this to work on live item chips and references in text, Markdown images, or
   - one said since the discussion was read (held back otherwise) shows, with those that came
     with it;
   - one the item does not have is looked for by reading the item again; only then is it said not
-    to be there, or that it could not be looked for, with the link to open in the browser.
+    to be there, or that it could not be looked for, with the link to open in the browser. Found
+    in the item as its source has it, it is the user's: nothing is said nor read when it goes.
+    A review that says nothing but its verdict has no entry in the conversation (its event and the
+    Reviews section say it), which the words allow for.
 
   Links to a file, a commit or a comment on the code open the item alone.
 

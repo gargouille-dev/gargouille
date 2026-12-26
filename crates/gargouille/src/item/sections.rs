@@ -1660,6 +1660,7 @@ mod tests {
             at: Timestamp(1),
             avatar: None,
             review: None,
+            on_code: false,
         };
         let folds = Folds {
             kept: &[CommentFold {

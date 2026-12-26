@@ -44,10 +44,14 @@ struct PointedComment {
     search: Search,
 }
 
-/// Where looking for a comment the item, as shown, does not have is.
+/// Where looking for the comment is.
 enum Search {
-    /// Not needed: the item as shown has it.
-    NotAsked,
+    /// Not begun: the link was just followed.
+    Followed,
+    /// The copy kept of the item has it; the read opening the item, still on its way, may not.
+    Kept,
+    /// The item, as read from its source, has it, or did: it is the user's from then on.
+    Found,
     /// The item is being read from its source.
     Reading(#[expect(dead_code, reason = "held: dropped, its answer is")] Task<()>),
     /// The item was read since the link was followed: its conversation does not have it. Where a
@@ -111,7 +115,7 @@ impl ItemPanel {
                 id: id.clone(),
                 review,
                 highlight: Highlight::new(),
-                search: Search::NotAsked,
+                search: Search::Followed,
             })
         });
         if let Some(comment) = &comment {
@@ -127,22 +131,25 @@ impl ItemPanel {
 
     /// After the item shown changed: the comment pointed at is drawn even when it came while the
     /// discussion was read, with those that came with it; when the item does not have it, it is
-    /// looked for at its source, once.
+    /// looked for at its source, once. Found there, it is not looked for anymore, though it goes.
     pub(super) fn find_pointed(&mut self, cx: &Context<Self>) {
         let Some(pointed) = &self.pointed.comment else { return };
-        match self.said_at(&pointed.id) {
-            Some(at) => {
+        let fresh = self.model.read(cx).fresh();
+        let search = match (self.said_at(&pointed.id), &pointed.search) {
+            (_, Search::Found) => return,
+            (Some(at), _) => {
                 if self.comments_seen.is_some_and(|seen| at > seen) {
                     self.comments_seen = Some(self.newest_comment());
                 }
+                if fresh { Search::Found } else { Search::Kept }
             }
-            None if matches!(pointed.search, Search::NotAsked) => {
-                let search = Search::Reading(self.read_for_pointed(cx));
-                if let Some(pointed) = &mut self.pointed.comment {
-                    pointed.search = search;
-                }
-            }
-            None => {}
+            (None, Search::Followed) => Search::Reading(self.read_for_pointed(cx)),
+            // The read opening the item is over, and did not have it.
+            (None, Search::Kept) if fresh => Search::Read,
+            (None, Search::Kept | Search::Reading(_) | Search::Read | Search::Failed(_)) => return,
+        };
+        if let Some(pointed) = &mut self.pointed.comment {
+            pointed.search = search;
         }
     }
 
@@ -205,7 +212,9 @@ impl ItemPanel {
         };
         let kind = if pointed.review { "review" } else { "comment" };
         let hint = match &pointed.search {
-            Search::NotAsked | Search::Reading(_) => return header.into_any_element(),
+            Search::Followed | Search::Kept | Search::Found | Search::Reading(_) => {
+                return header.into_any_element();
+            }
             Search::Read => Hint::new("item-pointed-missing", text(&format!("item.pointed.{kind}_missing"))),
             Search::Failed(why) => Hint::new(
                 "item-pointed-missing",
