@@ -45,6 +45,7 @@ const LAYERS: &[Layer] = &[
             "tray",
             "diagnostics",
             "update",
+            "source_kinds",
         ],
         apart: false,
     },
