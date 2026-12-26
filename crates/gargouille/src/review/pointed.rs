@@ -91,6 +91,12 @@ impl ReviewPage {
                 return;
             }
         };
+        // Read again when it could not be, or it would only be looked for in what is shown.
+        if let Place::Commit(sha) = &place
+            && let Some(range) = self.commit_alone(sha, cx)
+        {
+            self.model.update(cx, |model, cx| model.cover(range, cx));
+        }
         self.pointed.followed = Some(Followed {
             link: link.clone(),
             place,
@@ -119,9 +125,13 @@ impl ReviewPage {
                     self.model.update(cx, |model, cx| model.cover(range, cx));
                     return;
                 }
-                Some(_) if matches!(self.model.read(cx).changes(), ChangesRead::Reading) => return,
-                // It failed: gone since the commits were read, or out of reach.
-                Some(_) => read,
+                Some(_) => match self.model.read(cx).changes() {
+                    ChangesRead::Read(_) => true,
+                    // Gone since the commits were read.
+                    ChangesRead::Failed { gone: true, .. } => false,
+                    // Out of reach: the page says why, and looks again once retried.
+                    ChangesRead::Reading | ChangesRead::Failed { gone: false, .. } => return,
+                },
                 None => false,
             },
             Place::File(_) | Place::Comment { .. } => {

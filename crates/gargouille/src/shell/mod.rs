@@ -957,9 +957,9 @@ impl Shell {
     }
 
     /// Whether what the link of `to` points at is its review's to show: the files, a commit, a
-    /// comment on the code. One that may be on the code or not is the conversation's to find first
-    /// (its panel gives it to the review otherwise, [`OnTheCode`]), but when both are read already
-    /// and only the review has it. What is no change has no review.
+    /// comment on the code. One that may be on the code or not is so when the conversation or the
+    /// review read already says it; otherwise it is the conversation's to find first (its panel
+    /// gives it to the review then, [`OnTheCode`]). What is no change has no review.
     fn is_on_the_code(&self, to: &Destination, cx: &App) -> bool {
         let Some(target) = to.link.as_ref().and_then(|link| link.target.as_ref()) else {
             return false;
@@ -975,8 +975,9 @@ impl Shell {
             | LinkTarget::Commits => true,
             LinkTarget::Comment(id) => {
                 let model = self.bridge.read(cx).item_model(&to.item);
-                let said = model.and_then(|model| crate::item::has_comment(model.read(cx).view()?, id));
-                said == Some(false) && self.review(&to.item).is_some_and(|page| page.read(cx).has_comment(id))
+                model
+                    .and_then(|model| crate::item::is_on_code(model.read(cx).view()?, id))
+                    .unwrap_or_else(|| self.review(&to.item).is_some_and(|page| page.read(cx).has_comment(id)))
             }
             LinkTarget::Review(_) => false,
         }

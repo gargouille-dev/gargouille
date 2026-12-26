@@ -18716,6 +18716,38 @@ fn a_review_that_failed_to_load_is_read_again_by_a_link_and_a_retry_still_leads_
     assert_eq!(ranges_read(&fake).last(), Some(&commit_alone(HEAD_COMMIT)));
 }
 
+/// A known commit out of reach (offline, the forge down) is not one the change lost: it is what is
+/// read again, not the whole change.
+#[gpui_kit::test]
+fn a_commit_that_could_not_be_read_is_the_one_read_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let links = [page_link("files#r401"), page_link("commits/2222222")];
+    let (window, workspace) = talk_of_review(cx, &dir, &fake, &links);
+    click_chip(cx, window, "acme/widget#1", 0);
+    wait_until(cx, window, |window, _| in_the_change(window, &thread_comment("t1", 0)));
+    let reads = ranges_read(&fake).len();
+    let since = |fake: &Arc<Fake>| ranges_read(fake).split_off(reads);
+    let head = commit_alone(HEAD_COMMIT);
+
+    fake.refuse_changes.store(true, Ordering::SeqCst);
+    follow(cx, window, &workspace, 1);
+    wait_until(cx, window, |window, _| window.try_find("review-failed").is_some());
+    assert_eq!(since(&fake), std::slice::from_ref(&head), "the commit alone, once");
+    assert!(!shown(cx, window, REVIEW_MISSING));
+
+    // The link again reads it again.
+    follow(cx, window, &workspace, 1);
+    wait_until(cx, window, |window, _| window.try_find("review-failed").is_some());
+    assert_eq!(since(&fake), [head.clone(), head.clone()]);
+
+    // So does the page's own button, and it leads there.
+    fake.refuse_changes.store(false, Ordering::SeqCst);
+    click(cx, window, "review-retry");
+    wait_until(cx, window, |window, _| window.try_find("review-changes").is_some());
+    assert_eq!(since(&fake), [head.clone(), head.clone(), head]);
+    assert!(!shown(cx, window, REVIEW_MISSING));
+}
+
 #[gpui_kit::test]
 fn the_user_choosing_commits_or_leaving_is_not_brought_back_by_a_link_still_looked_for(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -18904,6 +18936,40 @@ fn a_comment_that_may_be_on_the_code_is_found_in_the_conversation_or_in_the_revi
     follow(cx, window, &workspace, 2);
     wait_until(cx, window, |window, _| window.try_find(REVIEW_MISSING).is_some());
     assert!(tabs_open(cx, window).last().unwrap().1);
+}
+
+/// GitLab keeps the comments on the code in the conversation too, and says which they are: a link
+/// to one leads to its line, read already or not.
+#[gpui_kit::test]
+fn a_comment_on_the_code_in_the_conversation_too_opens_the_review_at_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut said = long_discussion();
+    said.push(gargouille_model::Comment {
+        on_code: true,
+        ..comment_saying("401", "Why `u8`?", 6000)
+    });
+    *fake.details.lock().unwrap() = Some(discussed(said));
+    let note = |id: &str| format!("https://example.com/acme/widget/pull/1#note_{id}");
+    let (window, workspace) = talk_of_review(cx, &dir, &fake, &[note("401"), note("101")]);
+    let in_the_code = thread_comment("t1", 0);
+
+    // The item not read yet: its panel finds out, and gives it to the review.
+    click_chip(cx, window, "acme/widget#1", 0);
+    wait_until(cx, window, |window, _| {
+        in_the_change(window, &in_the_code) && tinted(window, &in_the_code)
+    });
+    assert_eq!(tabs_open(cx, window).last(), Some(&(REVIEW_TAB.to_owned(), true)));
+
+    // Another one of the conversation is still shown there.
+    follow(cx, window, &workspace, 1);
+    wait_until(cx, window, |window, _| at_the_top(window, "comment-0"));
+
+    // Read, its review closed: straight to it, the item asked nothing.
+    with_shell(cx, window, &workspace, |shell, window, cx| shell.close(2, window, cx));
+    let details = fake.details_read.load(Ordering::SeqCst);
+    follow(cx, window, &workspace, 0);
+    wait_until(cx, window, |window, _| in_the_change(window, &in_the_code));
+    assert_eq!(fake.details_read.load(Ordering::SeqCst), details);
 }
 
 /// The user went elsewhere while the conversation was read: no tab opens over what they do. The

@@ -61,8 +61,8 @@ enum Search {
     Failed(SharedString),
 }
 
-/// The comment this link points at is not in the item's conversation, and may be on the code
-/// (`SourceKind::may_be_on_code`): its review is to be opened there.
+/// The comment this link points at is on the code, as the item's conversation says of it, or may be
+/// (`SourceKind::may_be_on_code`) and is not in that conversation: its review is to be opened there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnTheCode(pub ItemLink);
 
@@ -191,16 +191,20 @@ impl ItemPanel {
         })
     }
 
-    /// Hands the comment pointed at to the item's review, once its conversation is known not to
-    /// have it and it may be on the code: while the panel is on screen only, or as it comes back
-    /// there, never over what the user went to. It is no longer this panel's.
+    /// Hands the comment pointed at to the item's review, once its conversation says it is on the
+    /// code, or is known not to have it and it may be there: while the panel is on screen only, or
+    /// as it comes back there, never over what the user went to. It is no longer this panel's.
     pub(super) fn hand_to_review(&mut self, cx: &mut Context<Self>) {
         let on_the_code = self.watch.is_some()
             && self.pointed.comment.as_ref().is_some_and(|pointed| {
-                matches!(pointed.search, Search::Read)
-                    && matches!(pointed.link.key.item(), ItemRef::Change(_))
-                    && self.said_at(&pointed.id).is_none()
-                    && self.bridge.read(cx).engine().may_be_on_code(&pointed.link)
+                let view = self.model.read(cx).view();
+                matches!(pointed.link.key.item(), ItemRef::Change(_))
+                    && view
+                        .and_then(|view| super::is_on_code(view, &pointed.id))
+                        .unwrap_or_else(|| {
+                            matches!(pointed.search, Search::Read)
+                                && self.bridge.read(cx).engine().may_be_on_code(&pointed.link)
+                        })
             });
         if on_the_code && let Some(pointed) = self.pointed.comment.take() {
             cx.emit(OnTheCode(pointed.link));

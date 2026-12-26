@@ -1270,7 +1270,7 @@ impl Render for ReviewPage {
         }
         let changes = self.model.read(cx).changes().clone();
         let body = match (changes, self.changes.clone()) {
-            (ChangesRead::Failed(why), _) => {
+            (ChangesRead::Failed { why, .. }, _) => {
                 let model = self.model.clone();
                 div()
                     .p(Space::Md)

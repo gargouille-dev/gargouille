@@ -80,14 +80,19 @@ pub fn links(view: &ItemView) -> Vec<(gargouille_model::ItemKey, SharedString)> 
         .collect()
 }
 
-/// Whether the conversation of `view` has the comment `id`; `None` until its details are read.
+/// Whether the comment `id` of the conversation of `view` is on the code; `None` when the
+/// conversation does not have it, or was not read yet.
 #[must_use]
-pub fn has_comment(view: &ItemView, id: &str) -> Option<bool> {
-    let sections = view.sections.as_ref()?;
-    Some(sections.iter().any(|section| match section {
-        Section::Discussion(discussion) => discussion.comments.iter().any(|comment| comment.id == id),
-        _ => false,
-    }))
+pub fn is_on_code(view: &ItemView, id: &str) -> Option<bool> {
+    let mut sections = view.sections.iter().flatten();
+    sections.find_map(|section| match section {
+        Section::Discussion(discussion) => discussion
+            .comments
+            .iter()
+            .find(|comment| comment.id == id)
+            .map(|comment| comment.on_code),
+        _ => None,
+    })
 }
 
 /// Things to ask about `view` before a conversation starts, as the translation keys of their
@@ -919,7 +924,7 @@ impl ItemPanel {
     }
 
     /// Maps the item, as it is now, to what its components take.
-    fn reshow(&mut self, cx: &Context<Self>) {
+    fn reshow(&mut self, cx: &mut Context<Self>) {
         let engine = self.bridge.read(cx).engine();
         let view = self.model.read(cx).view();
         self.shown = view.map(|view| Shown::new(view, &self.pointed, engine, Timestamp::now()));
@@ -928,6 +933,7 @@ impl ItemPanel {
             self.comments_seen = Some(self.newest_comment());
         }
         self.find_pointed(cx);
+        self.hand_to_review(cx);
     }
 
     /// When its newest comment was said; the earliest time when nobody said anything.

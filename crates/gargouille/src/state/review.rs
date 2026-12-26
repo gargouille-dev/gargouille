@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use gargouille_engine::Engine;
+use gargouille_engine::{Engine, Error};
 use gargouille_model::{ChangeCommit, ChangeRange, ChangedFile, Changes, ItemKey, ReviewDraft, line_in_patch};
+use gargouille_source::Error as SourceError;
 use gpui_kit::{AppContext as _, Context, SharedString, Task};
 
 /// A change's changes, with what each file shows.
@@ -97,8 +98,14 @@ pub enum ChangesRead {
     Reading,
     /// Read.
     Read(Arc<ReviewFiles>),
-    /// Why they could not be read.
-    Failed(SharedString),
+    /// They could not be read.
+    Failed {
+        /// Why, in the source's words.
+        why: SharedString,
+        /// The source does not have them (a commit the change lost to a later push), rather than
+        /// being out of reach: read again, they would not be there either.
+        gone: bool,
+    },
 }
 
 /// A pull or merge request's review: shared by every view of it, kept current by the bridge.
@@ -208,7 +215,7 @@ impl ReviewModel {
     /// Covers `range`, as [`set_range`](Self::set_range) does; over the same range, reads its
     /// changes again when they could not be read.
     pub fn cover(&mut self, range: ChangeRange, cx: &mut Context<Self>) {
-        if self.range == range && matches!(self.changes, ChangesRead::Failed(_)) {
+        if self.range == range && matches!(self.changes, ChangesRead::Failed { .. }) {
             self.read_changes(cx);
         } else {
             self.set_range(range, cx);
@@ -236,7 +243,10 @@ impl ReviewModel {
                     let files = cx.background_spawn(async move { ReviewFiles::new(changes) }).await;
                     ChangesRead::Read(Arc::new(files))
                 }
-                Err(error) => ChangesRead::Failed(error.to_string().into()),
+                Err(error) => ChangesRead::Failed {
+                    why: error.to_string().into(),
+                    gone: matches!(error, Error::Source(SourceError::NotFound)),
+                },
             };
             let _ = model.update(cx, |model, cx| {
                 if let ChangesRead::Read(files) = &read {

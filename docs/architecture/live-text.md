@@ -76,17 +76,20 @@ Read this to work on live item chips and references in text, Markdown images, or
   - What the review as shown does not have is looked for by reading it again, whole; only then is
     it said not to be there, over the changes, with the link to open in the browser
     (`pointed::not_here`, the item panel's note too). A review that could not be read says that
-    instead, and still leads there once read again.
+    instead, and still leads there once read again: a commit out of reach is read again itself,
+    only one its source no longer has (`ChangesRead::Failed`, `gone`) is looked for in the whole
+    change.
   - Found once, it is the user's: nothing moves again by itself, and the review asked for alone, or
     other commits chosen, points at nothing. The review takes the keys, unless the user went
     elsewhere while it was read.
 
 - **A link that may be to a comment on the code** (GitLab's `#note_…` on a merge request, as its
   kind says: `SourceKind::may_be_on_code`, the app knows no kind by name) is looked for in the
-  conversation first, which costs no review read; when it is not there, the panel gives it to the
-  shell (`item::OnTheCode`), which opens the review at it. Only while the panel is on screen, or as
-  it comes back there: no tab opens over what the user went to. When both are read already and
-  only the review has it, the review opens at once. Its words stay "(comment)".
+  conversation first, which costs no review read. When it is there on the code (GitLab keeps those
+  in both, `Comment::on_code`), or is not there, the panel gives it to the shell
+  (`item::OnTheCode`), which opens the review at it. Only while the panel is on screen, or as it
+  comes back there: no tab opens over what the user went to. When the conversation or the review,
+  read already, says it is on the code, the review opens at once. Its words stay "(comment)".
 
 - **A bare reference (`#12`, `!45`) is never guessed** (#1012). It is read in the text's home, a
   repository (`Container`): the item's for an item's texts; for a session, the only repository it
