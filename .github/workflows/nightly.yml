@@ -1,5 +1,5 @@
 # What is too slow to wait for on every pull request, run on main every night and on demand:
-# Windows and macOS, the packaged apps, the update end-to-end test, cargo-deny and
+# Windows and macOS, the packaged apps (the RPM included), the update end-to-end test, cargo-deny and
 # the link check. A failure opens (or comments on) one issue labelled `nightly-failure`.
 # ci.yml keeps the fast Linux checks. docs/testing/levels.md
 name: Nightly
@@ -106,6 +106,36 @@ jobs:
       - name: The packaged app installs, starts and opens its window
         run: cargo xtask smoke --packaged --profile ci
 
+  # Built as COPR builds a release, but published nowhere (docs/packaging.md).
+  rpm:
+    name: rpm (fedora-${{ matrix.fedora }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Those of .packit.yaml.
+        fedora: [44, 45]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    env:
+      IMAGE: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the RPM
+        run: |
+          mkdir "$RUNNER_TEMP/rpm"
+          podman run --rm -v "$PWD:/src" -v "$RUNNER_TEMP/rpm:/rpm" -w /src "$IMAGE" sh -exc '
+            dnf upgrade -y -q
+            dnf install -y -q make dnf5-plugins
+            make -f .copr/Makefile srpm outdir=/tmp/srpm
+            dnf builddep -y -q /tmp/srpm/gargouille-*.src.rpm
+            rpmbuild --rebuild --define "_rpmdir /rpm" /tmp/srpm/gargouille-*.src.rpm'
+      - name: It installs on a clean Fedora, starts and opens its window
+        run: podman run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/rpm:/rpm:ro" "$IMAGE" sh -c 'bash /src/rpm/check.sh /rpm/x86_64/gargouille-*.rpm'
+
   update:
     name: update (${{ matrix.os }})
     strategy:
@@ -159,7 +189,7 @@ jobs:
 
   report:
     name: report
-    needs: [test, release-channel, smoke, update, deny, links]
+    needs: [test, release-channel, smoke, rpm, update, deny, links]
     # A job GitHub cancelled (macOS runners, #285) is not a failure of ours; a run on another
     # branch (workflow_dispatch --ref) is its author's to read.
     if: failure() && github.ref == 'refs/heads/main'

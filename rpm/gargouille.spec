@@ -62,6 +62,7 @@ cargo build --release --locked --offline --package gargouille --no-default-featu
 install -Dpm755 target/release/gargouille %{buildroot}%{_bindir}/gargouille
 install -Dpm644 linux/%{app_id}.metainfo.xml %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
 install -Dpm644 assets/icon/%{app_id}.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/%{app_id}.png
+install -Dpm644 rpm/gargouille.repo %{buildroot}%{_sysconfdir}/yum.repos.d/gargouille.repo
 desktop-file-install --dir=%{buildroot}%{_datadir}/applications linux/%{app_id}.desktop
 
 %check
@@ -73,6 +74,8 @@ test "$(%{buildroot}%{_bindir}/gargouille --version)" = "gargouille %{version}"
 %files
 %license LICENSE NOTICE
 %{_bindir}/gargouille
+# The file the user added the repository with: an update can then change it, unless they edited it.
+%config(noreplace) %{_sysconfdir}/yum.repos.d/gargouille.repo
 %{_datadir}/applications/%{app_id}.desktop
 %{_datadir}/icons/hicolor/512x512/apps/%{app_id}.png
 %{_metainfodir}/%{app_id}.metainfo.xml

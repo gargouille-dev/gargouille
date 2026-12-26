@@ -9,7 +9,9 @@ pub enum Install {
     MacApp,
     /// Installed by the Windows (NSIS) installer: the app runs the new installer.
     WindowsInstaller,
-    /// Anything else, the RPM and `cargo run` included: the app does not update it.
+    /// The RPM: `dnf` updates it.
+    Rpm,
+    /// Anything else, `cargo run` included: nobody updates it.
     Other,
 }
 
@@ -33,6 +35,12 @@ impl Install {
     pub fn updates_itself(self) -> bool {
         matches!(self, Self::MacApp | Self::WindowsInstaller)
     }
+
+    /// The command that updates it, when a package manager does.
+    #[must_use]
+    pub fn update_command(self) -> Option<&'static str> {
+        matches!(self, Self::Rpm).then_some("sudo dnf upgrade gargouille")
+    }
 }
 
 /// What [`Install::detect`] looks at.
@@ -48,9 +56,17 @@ fn classify(observed: &Observed<'_>) -> Install {
         Install::MacApp
     } else if cfg!(windows) && observed.uninstaller {
         Install::WindowsInstaller
+    } else if cfg!(target_os = "linux") && observed.exe.is_some_and(in_usr_bin) {
+        Install::Rpm
     } else {
         Install::Other
     }
+}
+
+/// Directly in `/usr/bin`, where only the RPM puts it. The file's name is left out: Linux adds
+/// ` (deleted)` to it once `dnf` has replaced the running app.
+fn in_usr_bin(exe: &Path) -> bool {
+    exe.parent() == Some(Path::new("/usr/bin"))
 }
 
 /// `…/Name.app/Contents/MacOS/binary`.
@@ -103,6 +119,24 @@ mod tests {
     }
 
     #[test]
+    fn a_binary_in_usr_bin_is_the_rpm() {
+        let expected = if cfg!(target_os = "linux") {
+            Install::Rpm
+        } else {
+            Install::Other
+        };
+        assert_eq!(classify(&observed("/usr/bin/gargouille")), expected);
+        assert_eq!(
+            classify(&observed("/usr/bin/gargouille (deleted)")),
+            expected,
+            "dnf replaced the running app"
+        );
+        for elsewhere in ["/home/me/.local/bin/gargouille", "/usr/local/bin/gargouille"] {
+            assert_eq!(classify(&observed(elsewhere)), Install::Other);
+        }
+    }
+
+    #[test]
     fn a_cargo_build_is_other() {
         assert_eq!(
             classify(&observed("/src/gargouille/target/debug/gargouille")),
@@ -114,7 +148,16 @@ mod tests {
     fn only_packages_the_app_installs_update_themselves() {
         assert!(Install::MacApp.updates_itself());
         assert!(Install::WindowsInstaller.updates_itself());
+        assert!(!Install::Rpm.updates_itself());
         assert!(!Install::Other.updates_itself());
+    }
+
+    #[test]
+    fn only_the_rpm_is_updated_by_a_command() {
+        assert_eq!(Install::Rpm.update_command(), Some("sudo dnf upgrade gargouille"));
+        for install in [Install::MacApp, Install::WindowsInstaller, Install::Other] {
+            assert_eq!(install.update_command(), None);
+        }
     }
 
     #[test]

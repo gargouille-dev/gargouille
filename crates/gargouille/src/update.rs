@@ -20,8 +20,11 @@ pub fn run(yes: bool, info: bool) -> Result<()> {
         println!("updater {}", if cfg!(feature = "self-update") { "on" } else { "off" });
         return Ok(());
     }
+    if let Some(command) = install.update_command() {
+        bail!("dnf updates this installation: {command}");
+    }
     if !cfg!(feature = "self-update") {
-        bail!("this build has no updater: the package manager that installed it updates it");
+        bail!("this build has no updater");
     }
     if !install.updates_itself() {
         bail!("this installation ({install:?}) does not update itself");
