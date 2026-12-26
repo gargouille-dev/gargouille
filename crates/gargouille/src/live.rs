@@ -14,6 +14,7 @@ use gargouille_ui::Menu;
 use gargouille_ui::live::{Directory, ItemDirectory, ItemSnapshot, References};
 use gpui_kit::{AnyWindowHandle, App, Entity, WeakEntity, Window};
 
+use crate::common::links::web_url;
 use crate::item_menu::{ActiveConversation, ItemMenu};
 use crate::shell::Shell;
 use crate::state::LiveItems;
@@ -56,7 +57,7 @@ impl ItemDirectory for AppDirectory {
     }
 
     /// A click on the item where it is named: shown in the active tab's margin when it lists it,
-    /// otherwise in its tab ([`Shell::show_item`]).
+    /// otherwise in its tab ([`Shell::show_item`]), whatever its link points at in it.
     fn open(&self, key: &ItemKey, _link: Option<&ItemLink>, window: &mut Window, cx: &mut App) {
         let _ = self
             .shell
@@ -64,9 +65,14 @@ impl ItemDirectory for AppDirectory {
     }
 
     /// Its menu wherever it is named: "Open" (its tab) always, the inbox's moves when the inbox
-    /// holds it (one only linked, or a view's, is in none), as a margin's row has it.
-    fn menu(&self, key: &ItemKey, _link: Option<&ItemLink>, window: &mut Window, cx: &mut App) -> Menu {
+    /// holds it (one only linked, or a view's, is in none), as a margin's row has it. Named by a
+    /// link, that link is what is copied and opened in the browser, never the item's page instead.
+    fn menu(&self, key: &ItemKey, link: Option<&ItemLink>, window: &mut Window, cx: &mut App) -> Menu {
         let (shell, open) = (self.shell.clone(), key.clone());
+        let url = match link {
+            Some(link) => web_url(&link.url),
+            None => self.live.web_url(key),
+        };
         ItemMenu::new(&self.engine, key.clone(), move |window, cx| {
             open_in(&shell, &open, window, cx);
         })
@@ -75,7 +81,7 @@ impl ItemDirectory for AppDirectory {
             self.live.place(key).is_some_and(|(_, done)| done),
             self.live.agent_sorted(),
         )
-        .url(self.live.web_url(key))
+        .url(url)
         .build(window, cx)
     }
 

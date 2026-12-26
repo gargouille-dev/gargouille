@@ -24,6 +24,7 @@ pub use link::{ItemLink, LinkTarget};
 pub use review::{
     ChangeCommit, ChangeRange, ChangedFile, Changes, FileStatus, FilesLeftOut, MAX_PATCH, MAX_PATCHES, NewReviewDraft,
     ReviewComment, ReviewDraft, ReviewThread, bound_patches, count_lines, is_commit_id, line_in_patch, patch_excerpt,
+    short_commit_id,
 };
 pub use section::{
     ApprovalRule, ApprovalRuleKind, Branch, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment,

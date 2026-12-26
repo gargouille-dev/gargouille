@@ -210,13 +210,15 @@ impl SourceKind for FakeKind {
         })
     }
 
-    /// `https://example.com/acme/widget/pull/<n>`.
+    /// `https://example.com/acme/widget/pull/<n>`, and what GitHub's links have after the number.
     fn parse_link(&self, text: &str) -> Option<ItemLink> {
         let url = text.trim();
-        let number = url.strip_prefix("https://example.com/acme/widget/pull/")?;
+        let tail = url.strip_prefix("https://example.com/acme/widget/pull/")?;
+        let number = tail.split(['/', '?', '#']).next()?;
+        let as_github = format!("https://github.com/acme/widget/pull/{tail}");
         Some(ItemLink {
             key: key(number.parse().ok()?),
-            target: None,
+            target: gargouille_github::GitHub.parse_link(&as_github)?.target,
             url: url.to_owned(),
         })
     }
@@ -4016,9 +4018,24 @@ fn sorted_by_the_agent_the_row_menu_names_the_agents_groups(cx: &mut TestAppCont
     };
     assert_eq!(
         menu_of(cx, 1),
-        ["Open", "Copy link", "Move to For your information", "Mark done"]
+        [
+            "Open",
+            "Open in the browser",
+            "Copy link",
+            "Move to For your information",
+            "Mark done"
+        ]
     );
-    assert_eq!(menu_of(cx, 4), ["Open", "Copy link", "Move to Needs you", "Mark done"]);
+    assert_eq!(
+        menu_of(cx, 4),
+        [
+            "Open",
+            "Open in the browser",
+            "Copy link",
+            "Move to Needs you",
+            "Mark done"
+        ]
+    );
 }
 
 #[gpui_kit::test]
@@ -5211,7 +5228,10 @@ fn an_item_moves_between_needs_me_later_and_done_from_its_menu_and_keys(cx: &mut
             .collect();
         !items.is_empty()
     });
-    assert_eq!(items, ["Open", "Copy link", "Move to Later", "Mark done"]);
+    assert_eq!(
+        items,
+        ["Open", "Open in the browser", "Copy link", "Move to Later", "Mark done"]
+    );
     cx.update_window(window, |_, window, cx| {
         let id = window.find_by_label("Move to Later").path().last().unwrap().clone();
         window.click(id, cx);
@@ -17349,6 +17369,150 @@ fn an_item_menu_links_the_item_to_the_session_and_then_unlinks_it(cx: &mut TestA
     );
 }
 
+/// A session whose first message is `message`, about the items 1 (its page known) and 2 (its page
+/// is no web page), once their chips show.
+fn open_with_message(
+    cx: &mut TestAppContext,
+    dir: &TempDir,
+    message: &str,
+) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>, SessionKey) {
+    let fake = Arc::new(Fake::default());
+    let mut no_page = entry(2, Reason::Author);
+    no_page.item.url = "javascript:alert(1)".into();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), no_page];
+    write_agents(dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
+    send(cx, window, &workspace, session, message);
+    (window, workspace, session)
+}
+
+/// The text in the clipboard.
+fn copied(cx: &mut TestAppContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+/// Links to a pull request's comment, file and commit are three chips of one item (#1088): each
+/// says what it points at, and its menu copies and opens that very link, as written.
+#[gpui_kit::test]
+fn a_chip_says_what_its_link_points_at_and_its_menu_copies_and_opens_that_link(cx: &mut TestAppContext) {
+    const PULL: &str = "https://example.com/acme/widget/pull/1";
+    let comment = format!("{PULL}?a=%2F&b=_x_*y*#issuecomment-8011390040");
+    let file = format!("{PULL}/changes#diff-ee9a522875130ee90f582125b5d502af3618bac9fadcba47adec9d15be247914");
+    let commit = format!("{PULL}/changes/809ed391ac23c075a5859476c0593c63feeb0bca");
+    let anchor = format!("{PULL}#some-anchor");
+    let dir = TempDir::new();
+    let message = format!("See {comment} on {file} since {commit}");
+    let (window, workspace, session) = open_with_message(cx, &dir, &message);
+
+    for (named, link) in [
+        ("acme/widget#1 (comment)", &comment),
+        ("acme/widget#1 (file)", &file),
+        ("acme/widget#1 (commit 809ed39)", &commit),
+    ] {
+        wait_until(cx, window, |window, _| chip_of(window, named).is_some());
+        choose_in_chip_menu(cx, window, named, "Copy link");
+        assert_eq!(copied(cx).as_deref(), Some(link.as_str()), "{named}");
+        choose_in_chip_menu(cx, window, named, "Open in the browser");
+        assert_eq!(cx.opened_url().as_deref(), Some(link.as_str()), "{named}");
+    }
+
+    // What the source does not recognise is the item, and still its own link.
+    send(cx, window, &workspace, session, &format!("And {anchor}"));
+    wait_until(cx, window, |window, _| chip_of(window, "acme/widget#1").is_some());
+    choose_in_chip_menu(cx, window, "acme/widget#1", "Copy link");
+    assert_eq!(copied(cx), Some(anchor));
+}
+
+/// From the keyboard: Shift+F10 on the chip, then the menu's own keys.
+#[gpui_kit::test]
+fn the_keyboard_copies_and_opens_a_chips_link(cx: &mut TestAppContext) {
+    let link = "https://example.com/acme/widget/pull/1#discussion_r5016078994";
+    let dir = TempDir::new();
+    let (window, _, _) = open_with_message(cx, &dir, &format!("See {link}"));
+    let named = "acme/widget#1 (code comment)";
+    wait_until(cx, window, |window, _| chip_of(window, named).is_some());
+    let chip = cx
+        .update_window(window, |_, window, _| chip_of(window, named).unwrap().1)
+        .unwrap();
+    let choose = |cx: &mut TestAppContext, keys: &str| {
+        tab_to(cx, window, &chip);
+        cx.simulate_keystrokes(window, "shift-f10");
+        wait_until(cx, window, |window, _| !open_menu(window).is_empty());
+        cx.simulate_keystrokes(window, keys);
+        wait_until(cx, window, |window, _| open_menu(window).is_empty());
+    };
+    choose(cx, "down down enter");
+    assert_eq!(cx.opened_url().as_deref(), Some(link));
+    choose(cx, "down down down enter");
+    assert_eq!(copied(cx).as_deref(), Some(link));
+}
+
+/// An item whose page is not known has nothing to copy nor to open; a link to it has its own.
+#[gpui_kit::test]
+fn a_link_is_copied_and_opened_when_its_items_page_is_not_known(cx: &mut TestAppContext) {
+    let link = "https://example.com/acme/widget/pull/2/commits";
+    let dir = TempDir::new();
+    let (window, _, _) = open_with_message(cx, &dir, &format!("See {link}"));
+    click(cx, window, "place-inbox");
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(row_id(2), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| !open_menu(window).is_empty());
+    let row = cx.update_window(window, |_, window, _| open_menu(window)).unwrap();
+    assert!(
+        row.iter()
+            .all(|item| item != "Open in the browser" && item != "Copy link"),
+        "{row:?}"
+    );
+    close_menu(cx, window);
+
+    let named = "acme/widget#2 (commits)";
+    wait_until(cx, window, |window, _| chip_of(window, named).is_some());
+    choose_in_chip_menu(cx, window, named, "Open in the browser");
+    assert_eq!(cx.opened_url().as_deref(), Some(link));
+    choose_in_chip_menu(cx, window, named, "Copy link");
+    assert_eq!(copied(cx).as_deref(), Some(link));
+}
+
+/// An item named by a reference has no link of its own: its menu, as a row's, has its page.
+#[gpui_kit::test]
+fn an_item_named_without_a_link_copies_and_opens_its_page(cx: &mut TestAppContext) {
+    use gargouille_model::agent::{SessionAbout, StartOptions};
+
+    let page = "https://example.com/acme/widget/pull/2";
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    let session = futures::executor::block_on(engine(cx, &workspace).start_session(
+        "fake".into(),
+        dir.0.clone(),
+        StartOptions {
+            about: Some(SessionAbout::Item(key(1))),
+            ..StartOptions::default()
+        },
+    ))
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| shell.open_session(session, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    send(cx, window, &workspace, session, "Look at #2");
+    wait_until(cx, window, |window, _| chip_of(window, "acme/widget#2").is_some());
+    choose_in_chip_menu(cx, window, "acme/widget#2", "Open in the browser");
+    assert_eq!(cx.opened_url().as_deref(), Some(page));
+    choose_in_chip_menu(cx, window, "acme/widget#2", "Copy link");
+    assert_eq!(copied(cx).as_deref(), Some(page));
+}
+
 /// The chip of `reference` drawn in the conversation's element `entry` (`session-plan-3`), if any.
 fn chip_in(window: &Window, entry: &str, reference: &str) -> bool {
     let prefix = format!("{reference}, ");
@@ -17475,6 +17639,7 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
             open_menu(window),
             [
                 "Open",
+                "Open in the browser",
                 "Copy link",
                 "Link to this session",
                 "Move to Needs me",
@@ -22041,7 +22206,7 @@ fn a_view_row_of_an_item_no_event_brings_offers_no_inbox_move(cx: &mut TestAppCo
     wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
     assert_eq!(
         menu_of(cx, 1),
-        ["Open", "Copy link", "Move to Later", "Mark done"],
+        ["Open", "Open in the browser", "Copy link", "Move to Later", "Mark done"],
         "in the inbox through its notification"
     );
 
@@ -22050,7 +22215,7 @@ fn a_view_row_of_an_item_no_event_brings_offers_no_inbox_move(cx: &mut TestAppCo
     wait_until(cx, window, |window, _| window.try_find(view_row(10)).is_some());
     assert_eq!(
         menu_of(cx, 10),
-        ["Open", "Copy link", "Mark done"],
+        ["Open", "Open in the browser", "Copy link", "Mark done"],
         "only on the board: in no inbox group"
     );
 }

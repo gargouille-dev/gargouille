@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc;
 
 use gargouille_engine::{Engine, Found, ReferenceContext};
-use gargouille_model::{Container, Item, ItemKey, ItemState, ItemType, SourceIdentity};
-use gargouille_ui::live::{ItemSnapshot, ReferenceResolver};
+use gargouille_model::{Container, Item, ItemKey, ItemState, ItemType, LinkTarget, SourceIdentity, short_commit_id};
+use gargouille_ui::live::{ItemSnapshot, ReferenceResolver, ShownLink};
 use gpui_kit::{App, AppContext as _, Entity, SharedString};
 
 use super::{GROUPS, Group, Row};
@@ -363,8 +363,31 @@ impl ReferenceResolver for LiveItems {
         likeliest(found, |key| items.contains_key(key))
     }
 
+    /// Reads the link alone, neither the store nor the items known.
+    fn link(&self, url: &str) -> Option<ShownLink> {
+        let link = self.engine.link(url)?;
+        let words = link.target.as_ref().map(target_words);
+        Some(ShownLink { link, words })
+    }
+
     fn revision(&self) -> u64 {
         self.revision.get()
+    }
+}
+
+/// What a link points at in its item, in the user's words, as they follow the item's reference:
+/// "(comment)".
+fn target_words(target: &LinkTarget) -> SharedString {
+    match target {
+        LinkTarget::Comment(_) => text("link.comment"),
+        LinkTarget::CodeComment(_) => text("link.code_comment"),
+        LinkTarget::Review(_) => text("link.review"),
+        LinkTarget::Files => text("link.files"),
+        LinkTarget::File(_) => text("link.file"),
+        LinkTarget::Commit(sha) => rust_i18n::t!("link.commit", sha = short_commit_id(sha))
+            .into_owned()
+            .into(),
+        LinkTarget::Commits => text("link.commits"),
     }
 }
 
@@ -440,6 +463,26 @@ mod tests {
             ),
             []
         );
+    }
+
+    #[test]
+    fn a_link_says_what_it_points_at_in_brackets() {
+        let id = || "8011390040".to_owned();
+        for (target, words) in [
+            (LinkTarget::Comment(id()), "(comment)"),
+            (LinkTarget::CodeComment(id()), "(code comment)"),
+            (LinkTarget::Review(id()), "(review)"),
+            (LinkTarget::Files, "(files)"),
+            (LinkTarget::File("ee9a5228".into()), "(file)"),
+            (
+                LinkTarget::Commit("809ed391ac23c075a5859476c0593c63feeb0bca".into()),
+                "(commit 809ed39)",
+            ),
+            (LinkTarget::Commit("809ed39".into()), "(commit 809ed39)"),
+            (LinkTarget::Commits, "(commits)"),
+        ] {
+            assert_eq!(target_words(&target), words, "{target:?}");
+        }
     }
 
     #[test]

@@ -64,7 +64,7 @@ impl ChangeCommit {
     /// Its short id, as git shows it: the first seven characters.
     #[must_use]
     pub fn short_sha(&self) -> &str {
-        self.sha.get(..7).unwrap_or(&self.sha)
+        short_commit_id(&self.sha)
     }
 }
 
@@ -409,6 +409,12 @@ pub struct NewReviewDraft {
     pub line: u32,
     /// What the user wrote.
     pub body: String,
+}
+
+/// `sha` as git shows it short: its first seven characters.
+#[must_use]
+pub fn short_commit_id(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
 }
 
 /// Whether `sha`, from a source or the user's pick, names a commit and nothing else: 7 to 64 hex
