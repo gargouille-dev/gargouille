@@ -521,6 +521,7 @@ pub struct Comment {
     folded: bool,
     on_fold: Option<(SharedString, SharedString, FoldHandler)>,
     excerpt: Option<SharedString>,
+    highlight: Option<(crate::Highlight, SharedString)>,
 }
 
 /// What folding or unfolding a [`Comment`] does, given whether it is now folded.
@@ -543,6 +544,7 @@ impl Comment {
             folded: false,
             on_fold: None,
             excerpt: None,
+            highlight: None,
         }
     }
 
@@ -575,6 +577,17 @@ impl Comment {
     #[must_use]
     pub fn excerpt(mut self, excerpt: impl Into<SharedString>) -> Self {
         self.excerpt = Some(excerpt.into());
+        self
+    }
+
+    /// Shows it as the one pointed at (a link to it followed), folded or open: a quiet tint behind
+    /// it, for a moment, reaching a little around it so that it moves nothing. `description` says
+    /// it to assistive technology, translated ("The comment the link leads to"), after its
+    /// author's name: for as long as its owner points at it, tint or not. Another
+    /// [`Highlight`](crate::Highlight) plays the tint again.
+    #[must_use]
+    pub fn highlighted(mut self, highlight: &crate::Highlight, description: impl Into<SharedString>) -> Self {
+        self.highlight = Some((highlight.clone(), description.into()));
         self
     }
 
@@ -673,16 +686,22 @@ impl RenderOnce for Comment {
         });
         let (id, author) = (self.id.clone(), self.author.clone());
         let (body, footer) = (self.body.take(), self.footer.take());
+        let (highlight, description) = self.highlight.take().unzip();
+        let highlight = highlight.and_then(|highlight| highlight.under(&id, window, cx));
         let head = self.head(&group, focused, window, cx);
         (div()
             .id(id)
             .test_support()
             .role(Role::Comment)
             .aria_label(author)
+            // gpui has no `aria-current` to set, and AccessKit gives it to Windows only: words say it
+            // everywhere.
+            .when_some(description, StatefulInteractiveElement::aria_description)
             .group(group)
             .when_some(within, |comment, within| comment.track_focus(&within))
             .flex()
             .gap(if small { Space::Sm } else { Space::Md })
+            .children(highlight)
             // A small avatar sits on the first line of the name, not above it.
             .child(
                 div()

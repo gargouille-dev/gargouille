@@ -286,6 +286,9 @@ pub struct Surfaces {
     pub agent: Hsla,
     /// The border of what an agent wrote.
     pub agent_border: Hsla,
+    /// Behind what was just pointed at, on an island ([`Highlight`](crate::Highlight)): quieter
+    /// than a selection, so what is on it reads as on the island.
+    pub pointed: Hsla,
 }
 
 impl Global for Surfaces {}
@@ -315,6 +318,7 @@ impl Surfaces {
             inline: pick(0x21_23_26, 0xF7_F8_F9),
             agent: pick(0x26_1E_3C, 0xED_E8_FD),
             agent_border: pick(0x4A_38_7B, 0xA8_94_F6),
+            pointed: pick(0x20_25_2F, 0xF0_F4_FD),
         }
     }
 }

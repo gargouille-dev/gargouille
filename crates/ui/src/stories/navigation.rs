@@ -103,6 +103,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: document_margin_item,
         },
         Story {
+            component: "Document",
+            name: "document-margin-comment",
+            size: size(rems(90.), rems(32.)),
+            render: document_margin_comment,
+        },
+        Story {
             component: "DocumentHead",
             name: "document-head",
             size: size(rems(52.), rems(7.)),
@@ -1021,6 +1027,56 @@ fn document_margin_item(_: &mut Window, _: &mut App) -> AnyElement {
                 .child(Label::secondary(
                     "The item links nothing: the margin starts with the item itself.",
                 )),
+        )
+        .into_any_element()
+}
+
+/// A page whose margin was brought to a comment, taller than it is: its first line at the top, under
+/// the linked items, what is over it scrolled away. Nothing around the comment is cut.
+fn document_margin_comment(window: &mut Window, cx: &mut App) -> AnyElement {
+    let pointed = window.use_keyed_state("margin-comment", cx, |_, _| {
+        let scroll = crate::RegionScroll::new();
+        scroll.reveal("at-long");
+        (scroll, crate::Highlight::new())
+    });
+    let (scroll, highlight) = pointed.read(cx).clone();
+    let comment = |id: &'static str, author: &'static str, body: &'static str| {
+        crate::Comment::new(id, author)
+            .size(ControlSize::Sm)
+            .time(RelativeTime::new(format!("{id}-time"), "14h", "9 December 2026, 21:10"))
+            .body(crate::Markdown::new(format!("{id}-body"), body))
+    };
+    let linked = crate::LinkedItems::new("at-linked", "Linked").item(
+        crate::LinkedItem::new(
+            "at-own",
+            ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
+            "acme/widget#42",
+            "Add a cache in front of the notifications reader",
+        )
+        .relation("needs")
+        .selected(true),
+    );
+    let long = comment("at-long", "Ada Lovelace", super::items::LONG_COMMENT)
+        .highlighted(&highlight, "The comment the link leads to");
+    crate::Document::new("at", "acme/infra!88")
+        .margin_scroll(&scroll)
+        .margin(
+            "Linked to acme/infra!88",
+            div().px(Space::Xs).child(linked),
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::Md)
+                .child(comment("at-first", "Grace Hopper", super::items::LONG_COMMENT))
+                .child(scroll.target("at-long", long))
+                .child(comment("at-last", "Grace Hopper", "Merging once the checks pass.")),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .pt(Space::Lg)
+                .child(Label::new("The findings are in a comment of acme/widget#42.")),
         )
         .into_any_element()
 }

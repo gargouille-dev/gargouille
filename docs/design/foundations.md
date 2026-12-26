@@ -49,7 +49,7 @@ the next. The status bar and the window's own toolbars sit on the canvas, withou
 colours are the Islands Dark and Light themes' (intellij-community, Apache-2.0): a canvas lighter
 than the islands in dark, darker in light; selection and the chosen tab in a tinted blue; one
 accent blue. `gargouille_ui::theme` sets them on gpui-kit's theme roles, and keeps the canvas and
-island colours gpui-kit has no role for (`ActiveSurfaces`).
+island colours gpui-kit has no role for (`ActiveSurfaces`), with the tint of what was pointed at.
 
 Colours are the theme's roles, in background and foreground pairs (`primary`,
 `primary_foreground`; `muted`, `muted_foreground`; …). A colour Gargouille adds is a theme role
@@ -71,6 +71,7 @@ running, a `Skeleton`'s shimmer, a menu or a select opening, a `Sheet`, a `Dialo
 `Notification`, a tooltip), Base's springs and transitions, and scroll bounce. With it on, each
 shows its end state from its first frame and asks for no other: a spinner holds still, named as
 when it turns. The one exception is a text caret's blink, which follows the theme's
-`cursor_blink`. The kit adds no motion of its own: a new animation goes through gpui's element
+`cursor_blink`. A `Highlight`'s tint, which ends in nothing, shows as long without motion, then
+goes in one step. The kit adds no motion of its own: a new animation goes through gpui's element
 too. The `-moving` stories are drawn with motion on (`stories::moving`), beside their still
 twins.

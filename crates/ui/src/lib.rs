@@ -33,9 +33,9 @@ pub use assets::Assets;
 pub use card::Card;
 pub use display::{
     Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, ChangeCounts, Cut, DescriptionList, Diff, DiffStat, Empty,
-    Hint, HoverAction, Icon, IconSize, IconTone, ImageLoad, ImageLoader, ImageThumbnail, Item, ItemGroup, ItemSize,
-    ItemVariant, KeyValueItem, Label, Markdown, Progress, SecretLabels, SecretValue, Separator, Skeleton, Spinner, Tag,
-    TagVariant, TextImage, change, line_changes, patch_rows, unified_patch,
+    Highlight, Hint, HoverAction, Icon, IconSize, IconTone, ImageLoad, ImageLoader, ImageThumbnail, Item, ItemGroup,
+    ItemSize, ItemVariant, KeyValueItem, Label, Markdown, Progress, SecretLabels, SecretValue, Separator, Skeleton,
+    Spinner, Tag, TagVariant, TextImage, change, line_changes, patch_rows, unified_patch,
 };
 pub use forms::typeahead;
 pub use forms::{
@@ -67,9 +67,9 @@ pub use items::{
 };
 pub use navigation::{
     AppFrame, Breadcrumb, Choice, ChosenChange, Collapsible, Document, DocumentHead, Found, FoundPage, FoundState,
-    GroupedList, ListBox, ListGroup, ListOption, ListScroll, OptionFocus, PanelHeader, Rail, RailItem, Resizable,
-    SelectionBar, SidePanel, SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant,
-    TitleBar, TitleBarMode, Toolbar, Tree, TreeEvent, TreeRow, TreeState, ViewSwitch, WindowControlLabels,
+    GroupedList, ListBox, ListGroup, ListOption, ListScroll, OptionFocus, PanelHeader, Rail, RailItem, RegionScroll,
+    Resizable, SelectionBar, SidePanel, SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar,
+    TabVariant, TitleBar, TitleBarMode, Toolbar, Tree, TreeEvent, TreeRow, TreeState, ViewSwitch, WindowControlLabels,
 };
 pub use overlays::{
     AlertDialog, CommandPalette, ContextMenu, Dialog, DialogHandle, DropdownMenu, FocusCommandPalette, HoverCard,
