@@ -23,16 +23,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use gargouille_llm::{ApiKey, KnownProvider, SignIn, account};
+use gargouille_llm::{ApiKey, KnownProvider, SignIn};
 use gargouille_source::http::{Method, Request};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
+use super::Registry;
 use crate::handle::{Answer, Handle};
-use crate::providers;
-use crate::{Error, Result, Shared};
+use crate::{Error, Result};
 
 /// How long the user has to sign in and approve.
 const WAIT: Duration = Duration::from_mins(10);
@@ -109,7 +109,7 @@ fn authorize_url(authorize: &str, port: u16, pkce: &Pkce) -> String {
 }
 
 /// Starts a sign-in to the known provider `id`: listens, and says which page to open.
-pub(crate) async fn start(shared: Arc<Shared>, id: String) -> Result<SignInStarted> {
+pub(super) async fn start(registry: Arc<Registry>, id: String) -> Result<SignInStarted> {
     let known = KnownProvider::by_id(&id).ok_or_else(|| sign_in(format!("{id:?} is not a provider known by name")))?;
     let Some(SignIn::KeyByPkce {
         authorize,
@@ -135,8 +135,8 @@ pub(crate) async fn start(shared: Arc<Shared>, id: String) -> Result<SignInStart
         // provider, or at the provider only).
         let finished = async {
             let code = came.map_err(|_| sign_in("the browser did not come back in time"))??;
-            let key = exchange(&shared, known, exchange_path, &code, &pkce.verifier).await?;
-            providers::store_signed_in(Arc::clone(&shared), known, key).await
+            let key = exchange(&registry, known, exchange_path, &code, &pkce.verifier).await?;
+            registry.store_signed_in(known, key).await
         }
         .await;
         answer.send(finished);
@@ -305,12 +305,18 @@ async fn callback(listeners: &Listeners, name: &str, state: &str) -> Result<Stri
 }
 
 /// Exchanges `code` for a key, proving with `verifier` that this app asked for it.
-async fn exchange(shared: &Shared, known: &KnownProvider, path: &str, code: &str, verifier: &str) -> Result<ApiKey> {
+async fn exchange(
+    registry: &Registry,
+    known: &KnownProvider,
+    path: &str,
+    code: &str,
+    verifier: &str,
+) -> Result<ApiKey> {
     #[derive(Deserialize)]
     struct Exchanged {
         key: String,
     }
-    let transport = shared.llm.connect(known.url, None)?;
+    let transport = registry.llm.connect(known.url, None)?;
     let name = known.name;
     let request = Request::new(Method::Post, path).json(serde_json::json!({
         "code": code,
@@ -332,10 +338,10 @@ async fn exchange(shared: &Shared, known: &KnownProvider, path: &str, code: &str
 
 /// The page where the user manages the key provider `id` signed in for (to revoke it); `None`
 /// when its key was not signed in for, or is gone. The key's hash is in it, never the key.
-pub(crate) async fn key_page(shared: &Shared, id: &str) -> Result<Option<String>> {
-    let config = providers::config(shared).await?;
-    let provider = config
-        .provider(id)
+pub(super) async fn key_page(registry: &Registry, id: &str) -> Result<Option<String>> {
+    let (provider, key) = registry
+        .configured(id)
+        .await?
         .ok_or_else(|| Error::UnknownProvider(id.to_owned()))?;
     let Some(SignIn::KeyByPkce { key_page, .. }) = provider
         .sign_in
@@ -345,7 +351,7 @@ pub(crate) async fn key_page(shared: &Shared, id: &str) -> Result<Option<String>
     else {
         return Ok(None);
     };
-    let Some(key) = providers::given(shared.tokens.get(&account(id)).await?.map(ApiKey::from)) else {
+    let Some(key) = key else {
         return Ok(None);
     };
     let mut page = key_page.to_owned();

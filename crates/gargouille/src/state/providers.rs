@@ -6,12 +6,11 @@
 //! It knows no window: what goes wrong is what a change returns, for its caller to say.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use futures::channel::oneshot;
 use gargouille_engine::{
-    ApiForm, ApiKey, ConfiguredProvider, Engine, Handle, KeyChange, KnownProvider, ModelChoice, Models, NewProvider,
-    ProviderTest, Role,
+    ApiForm, ApiKey, ConfiguredProvider, Handle, KeyChange, KnownProvider, ModelChoice, Models, NewProvider,
+    ProviderTest, Providers, Role,
 };
 use gpui_kit::{Context, Entity, SharedString, Task};
 
@@ -60,8 +59,8 @@ struct Queued {
 pub struct ProvidersStore {
     /// The coding agents: those through a provider are asked again once it changed.
     agents: Entity<AgentsStore>,
-    /// The running engine, when it started.
-    engine: Option<Arc<Engine>>,
+    /// The running engine's providers, when it started.
+    running: Option<Providers>,
     /// The providers, as the running engine read them, or why it could not; `None` until it
     /// answered.
     providers: Option<Result<Vec<ConfiguredProvider>, SharedString>>,
@@ -113,7 +112,7 @@ impl ProvidersStore {
     pub(crate) fn new(agents: Entity<AgentsStore>) -> Self {
         Self {
             agents,
-            engine: None,
+            running: None,
             providers: None,
             listing: None,
             checks: HashMap::new(),
@@ -129,9 +128,9 @@ impl ProvidersStore {
 
     /// The engine started, or stopped: what was asked of the last one goes with it (a removal or a
     /// sign-in it did not finish says nothing).
-    pub(crate) fn set_engine(&mut self, engine: Option<Arc<Engine>>, cx: &mut Context<Self>) {
+    pub(crate) fn set_engine(&mut self, running: Option<Providers>, cx: &mut Context<Self>) {
         *self = Self {
-            engine,
+            running,
             ..Self::new(self.agents.clone())
         };
         cx.notify();
@@ -141,7 +140,7 @@ impl ProvidersStore {
 
     /// Whether an engine runs: without one, nothing is known of the providers.
     pub(crate) fn has_engine(&self) -> bool {
-        self.engine.is_some()
+        self.running.is_some()
     }
 
     /// The providers as the running engine read them, or why they could not be; `None` until it
@@ -238,8 +237,8 @@ impl ProvidersStore {
     /// Asks the running engine for the providers again; each one not tested yet with this engine
     /// is tested once they are listed.
     fn list(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = &self.engine else { return };
-        let (call, models) = (engine.providers(), engine.models());
+        let Some(running) = &self.running else { return };
+        let (call, models) = (running.list(), running.models());
         self.listing = Some(cx.spawn(async move |store, cx| {
             let listed = call.await.map_err(|error| SharedString::from(error.to_string()));
             let models = models.await;
@@ -268,13 +267,13 @@ impl ProvidersStore {
     /// Tests provider `id` with its stored key: the "Test connection". The forms it found are
     /// recorded by the engine.
     pub(crate) fn check(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(engine) = &self.engine else {
+        let Some(running) = &self.running else {
             let failed = ProviderCheck::Failed(no_engine());
             self.checks.insert(id.to_owned(), failed);
             cx.notify();
             return;
         };
-        let call = engine.test_provider(id.to_owned());
+        let call = running.test(id.to_owned());
         let key = id.to_owned();
         let task = cx.spawn(async move |store, cx| {
             let outcome = call.await;
@@ -305,13 +304,13 @@ impl ProvidersStore {
     /// Asks the running engine to test provider `id` as it is saved, for a form that shows what it
     /// finds: the forms it found are recorded. None without an engine.
     pub(crate) fn test_saved(&self, id: &str) -> Option<Handle<ProviderTest>> {
-        self.engine.as_ref().map(|engine| engine.test_provider(id.to_owned()))
+        self.running.as_ref().map(|running| running.test(id.to_owned()))
     }
 
     /// Asks the running engine to test a provider that is not saved, at `url` with `key`: nothing
     /// is stored. None without an engine.
     pub(crate) fn test_new(&self, url: String, key: Option<ApiKey>) -> Option<Handle<ProviderTest>> {
-        self.engine.as_ref().map(|engine| engine.test_new_provider(url, key))
+        self.running.as_ref().map(|running| running.test_new(url, key))
     }
 
     // Changing them.
@@ -328,10 +327,10 @@ impl ProvidersStore {
         cx: &mut Context<Self>,
     ) -> Changing {
         self.save(
-            async move |engine| {
+            async move |running| {
                 // The ids taken as the file is now: another may have come since it was listed.
-                let taken: Vec<String> = engine
-                    .providers()
+                let taken: Vec<String> = running
+                    .list()
                     .await?
                     .into_iter()
                     .map(|listed| listed.provider.id)
@@ -343,7 +342,7 @@ impl ProvidersStore {
                     url,
                     forms,
                 };
-                engine.add_provider(provider, key).await?;
+                running.add(provider, key).await?;
                 Ok(id)
             },
             test,
@@ -361,9 +360,9 @@ impl ProvidersStore {
         cx: &mut Context<Self>,
     ) -> Changing {
         self.save(
-            async move |engine| {
+            async move |running| {
                 let id = provider.id.clone();
-                engine.edit_provider(provider, key).await?;
+                running.edit(provider, key).await?;
                 Ok(id)
             },
             test,
@@ -374,16 +373,16 @@ impl ProvidersStore {
     /// Saves a provider with `write`, which says its id, then reads them again.
     fn save(
         &mut self,
-        write: impl AsyncFnOnce(Arc<Engine>) -> gargouille_engine::Result<String> + 'static,
+        write: impl AsyncFnOnce(Providers) -> gargouille_engine::Result<String> + 'static,
         test: Option<ProviderTest>,
         cx: &mut Context<Self>,
     ) -> Changing {
-        let Some(engine) = self.engine.clone() else {
+        let Some(running) = self.running.clone() else {
             return at_once(Err(no_engine()));
         };
         self.turns.take(
             async move |store: Entity<Self>, cx| {
-                let id = write(engine).await.map_err(|error| error.to_string())?;
+                let id = write(running).await.map_err(|error| error.to_string())?;
                 store.update(cx, |store, cx| store.saved(&id, test, cx));
                 Ok(())
             },
@@ -412,13 +411,13 @@ impl ProvidersStore {
     /// Removes provider `id`, and its key. The agents through it are asked again: they reach no
     /// model any more.
     pub(crate) fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Changing {
-        let Some(engine) = self.engine.clone() else {
+        let Some(running) = self.running.clone() else {
             return at_once(Err(no_engine()));
         };
         let id = id.to_owned();
         self.turns.take(
             async move |store: Entity<Self>, cx| {
-                let removed = engine.remove_provider(id.clone()).await;
+                let removed = running.remove(id.clone()).await;
                 store.update(cx, |store, cx| {
                     if removed.is_ok() {
                         store.checks.remove(&id);
@@ -438,10 +437,10 @@ impl ProvidersStore {
     /// Opens the page where the user manages (revokes) the key provider `id` signed in for. It
     /// changes nothing: it waits for no change.
     pub(crate) fn manage_key(&mut self, id: &str, cx: &mut Context<Self>) -> Changing {
-        let Some(engine) = &self.engine else {
+        let Some(running) = &self.running else {
             return at_once(Err(no_engine()));
         };
-        let call = engine.provider_key_page(id.to_owned());
+        let call = running.key_page(id.to_owned());
         let (answer, answered) = oneshot::channel();
         self.opening_key_page = Some(cx.spawn(async move |store, cx| {
             let page = call.await;
@@ -462,7 +461,7 @@ impl ProvidersStore {
     /// One write at a time: a choice made while one is written waits for it, the last one
     /// only, so that the file ends with the last choice.
     pub(crate) fn choose_model(&mut self, choice: Option<ModelChoice>, cx: &mut Context<Self>) -> Changing {
-        let Some(engine) = self.engine.clone() else {
+        let Some(running) = self.running.clone() else {
             return at_once(Err(no_engine()));
         };
         if same_model(self.own_model(), choice.as_ref()) {
@@ -473,20 +472,14 @@ impl ProvidersStore {
             self.queued = Some(Queued { choice, answer });
             cx.notify();
         } else {
-            self.write_model(engine, choice, answer, cx);
+            self.write_model(running, choice, answer, cx);
         }
         // One that another choice took the place of says nothing.
         unless_lost(answered, Ok(()))
     }
 
-    fn write_model(
-        &mut self,
-        engine: Arc<Engine>,
-        choice: Option<ModelChoice>,
-        answer: Answer,
-        cx: &mut Context<Self>,
-    ) {
-        let call = engine.set_model(None, choice.clone());
+    fn write_model(&mut self, running: Providers, choice: Option<ModelChoice>, answer: Answer, cx: &mut Context<Self>) {
+        let call = running.set_model(None, choice.clone());
         let chosen = choice.clone();
         let task = cx.spawn(async move |store, cx| {
             let written = call.await;
@@ -498,7 +491,7 @@ impl ProvidersStore {
                 store.choosing = None;
                 match store.queued.take() {
                     Some(next) if !same_model(next.choice.as_ref(), store.models.default.as_ref()) => {
-                        store.write_model(engine, next.choice, next.answer, cx);
+                        store.write_model(running, next.choice, next.answer, cx);
                     }
                     _ => store.list(cx),
                 }
@@ -516,8 +509,8 @@ impl ProvidersStore {
     /// page, and the key it gives once the user approved is stored as a provider's. A sign-in
     /// already under way is replaced (its listener closes).
     pub(crate) fn sign_in(&mut self, known: &'static KnownProvider, cx: &mut Context<Self>) {
-        let Some(engine) = &self.engine else { return };
-        let start = engine.sign_in_provider(known.id.to_owned());
+        let Some(running) = &self.running else { return };
+        let start = running.sign_in(known.id.to_owned());
         let task = cx.spawn(async move |store, cx| {
             let signed_in = async {
                 let sign_in = start.await?;
@@ -560,6 +553,7 @@ impl ProvidersStore {
 mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use gargouille_platform::{ProgramPath, Programs};
     use gpui_kit::{AppContext as _, TestAppContext};
@@ -574,6 +568,8 @@ mod tests {
     struct Fixture {
         folder: PathBuf,
         store: Entity<ProvidersStore>,
+        /// What the store does not keep running.
+        _engine: Arc<gargouille_engine::Engine>,
     }
 
     impl Drop for Fixture {
@@ -595,8 +591,12 @@ mod tests {
             let agents = cx.new(|cx| AgentsStore::new(file, keychain, programs, cx));
             let store = cx.new(|_| ProvidersStore::new(agents));
             let engine = engine(&folder, &vault);
-            store.update(cx, |store, cx| store.set_engine(Some(engine), cx));
-            Self { folder, store }
+            store.update(cx, |store, cx| store.set_engine(Some(engine.providers()), cx));
+            Self {
+                folder,
+                store,
+                _engine: engine,
+            }
         }
 
         /// Adds a provider called `name`, which a test found nothing for.

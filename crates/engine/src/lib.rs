@@ -25,9 +25,7 @@
 //! ([`Engine::session_links`]).
 //!
 //! The LLM providers are in `providers.toml` ([`ProvidersConfig`]), their keys in the keychain:
-//! listed ([`Engine::providers`]), added, edited, removed, and tested per API form
-//! ([`Engine::test_provider`], [`Engine::test_new_provider`] for one not saved yet). Gargouille's
-//! own model calls go to the model `providers.toml` gives each role ([`Engine::complete`]), every
+//! [`Engine::providers`] lists, changes and tests them ([`Providers`]). Gargouille's own model calls go to the model `providers.toml` gives each role ([`Engine::complete`]), every
 //! attempt recorded with its cost ([`Engine::llm_spend`]).
 //!
 //! Every call returns a [`Handle`]: the work runs on the engine's runtime, and the handle can be
@@ -55,7 +53,6 @@ mod providers;
 mod review;
 mod round;
 mod search;
-mod sign_in;
 mod sources_file;
 mod sync;
 mod tokens;
@@ -114,10 +111,9 @@ pub use inbox::{InboxList, InboxQuery, InboxRow, ItemView};
 pub use live::DetailsWatch;
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
 pub use palette::{PALETTE_ITEMS, PALETTE_RECENT, PaletteItem, PaletteMatch, PaletteResults};
-pub use providers::{ConfiguredProvider, KeyChange};
+pub use providers::{ConfiguredProvider, KeyChange, Providers, SignInStarted};
 pub use round::{Round, RoundQuery, SessionWindow};
 pub use search::{Filter as SearchFilter, Is as SearchIs, Search, Term as SearchTerm};
-pub use sign_in::SignInStarted;
 pub use sources_file::{NewConnection, NewFeed, SourcesFile};
 pub use tokens::{TokenStore, account};
 /// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.
@@ -511,22 +507,16 @@ pub(crate) struct Shared {
     default_views: HashMap<String, &'static gargouille_source::DefaultView>,
     /// The agents, replaced whole when `agents.toml` changes ([`Engine::set_agents`]): a running
     /// session keeps what it started with.
-    agents: RwLock<Arc<AgentsConfig>>,
+    agents: Arc<RwLock<Arc<AgentsConfig>>>,
     /// Where agents' programs are looked up, and the `PATH` they start with.
     programs: Programs,
     /// Each agent's secrets' revision, bumped when one of their values is written: a session
     /// started before uses the old value.
     secret_revisions: std::sync::Mutex<HashMap<String, u64>>,
-    /// `providers.toml`.
-    providers: PathBuf,
-    /// How providers are reached when tested.
-    llm: Arc<dyn Connect>,
-    /// Where tokens are read and providers' keys written.
+    /// The LLM providers: `providers.toml` and their keys.
+    providers: Arc<providers::Registry>,
+    /// Where tokens are read.
     tokens: Arc<dyn TokenStore>,
-    /// Held while `providers.toml` and the keychain change together.
-    providers_lock: tokio::sync::Mutex<()>,
-    /// Each provider's revision, bumped by every change to it.
-    provider_revisions: std::sync::Mutex<HashMap<String, u64>>,
     connectors: RwLock<HashMap<String, Arc<dyn Connector>>>,
     changes: broadcast::Sender<Commit>,
     notifications: broadcast::Sender<Notification>,
@@ -778,18 +768,22 @@ impl Engine {
         }
         let mut sources = options.sources;
         let default_views = sources.add_default_views(&options.kinds);
+        let agents = Arc::new(RwLock::new(Arc::new(options.agents)));
+        let (providers, models_changed) = providers::Registry::new(
+            options.providers,
+            Arc::clone(&options.tokens),
+            options.llm,
+            agents::through_provider(Arc::clone(&agents)),
+        );
         let shared = Arc::new(Shared {
             store,
             sources,
             default_views,
-            agents: RwLock::new(Arc::new(options.agents)),
+            agents,
             programs: options.programs,
             secret_revisions: std::sync::Mutex::default(),
-            providers: options.providers,
-            llm: options.llm,
+            providers: Arc::new(providers),
             tokens: Arc::clone(&options.tokens),
-            providers_lock: tokio::sync::Mutex::new(()),
-            provider_revisions: std::sync::Mutex::new(HashMap::new()),
             connectors: RwLock::new(HashMap::new()),
             logins: details::Logins::default(),
             live: Arc::default(),
@@ -828,6 +822,7 @@ impl Engine {
         runtime.spawn(agents::delete_left_starting(Arc::clone(&shared)));
         runtime.spawn(sync::start(Arc::clone(&shared), options.kinds, options.tokens));
         runtime.spawn(avatars::run_lists(Arc::clone(&shared)));
+        runtime.spawn(briefs::follow_models(Arc::clone(&shared), models_changed));
         // The images of a connection removed go with it.
         let tidied = Arc::clone(&shared);
         runtime.spawn(async move {
@@ -1537,73 +1532,11 @@ impl Engine {
         self.shared.status.subscribe()
     }
 
-    /// The LLM providers of `providers.toml`, in its order, and whether each one's key is in the
-    /// keychain. Read anew at each call.
-    pub fn providers(&self) -> Handle<Vec<ConfiguredProvider>> {
-        self.spawn(|shared| Box::pin(async move { providers::list(&shared).await }))
-    }
-
-    /// Adds `provider` to `providers.toml` (its URL stored without `/v1`), its `key` in the
-    /// keychain (none, or an empty one: the provider takes none). Nothing changes when it is
-    /// refused (its id taken, its URL not a provider's…).
-    pub fn add_provider(&self, provider: NewProvider, key: Option<ApiKey>) -> Handle<()> {
-        self.spawn(move |shared| Box::pin(providers::add(shared, provider, key)))
-    }
-
-    /// Changes provider `provider.id`'s name, URL and forms where it is in `providers.toml` (the
-    /// user's comments stay), and its key as `key` says. [`Error::UnknownProvider`] when there is
-    /// none.
-    pub fn edit_provider(&self, provider: NewProvider, key: KeyChange) -> Handle<()> {
-        self.spawn(move |shared| Box::pin(providers::edit(shared, provider, key)))
-    }
-
-    /// Removes provider `id` from `providers.toml`, and its key from the keychain.
-    /// [`Error::UnknownProvider`] when there is none.
-    pub fn remove_provider(&self, id: String) -> Handle<()> {
-        self.spawn(move |shared| Box::pin(providers::remove(shared, id)))
-    }
-
-    /// Tests provider `id` with its stored key: its models in each API form. The forms it got an
-    /// answer for are recorded in `providers.toml` (one it could not reach stays as it was).
-    /// [`Error::UnknownProvider`] when there is none.
-    pub fn test_provider(&self, id: String) -> Handle<ProviderTest> {
-        self.spawn(move |shared| Box::pin(providers::test(shared, id)))
-    }
-
-    /// Tests a provider that is not in `providers.toml` (yet): at `url` (with or without `/v1`),
-    /// with `key`. Nothing is stored or logged.
-    pub fn test_new_provider(&self, url: String, key: Option<ApiKey>) -> Handle<ProviderTest> {
-        self.spawn(move |shared| Box::pin(providers::test_new(shared, url, key)))
-    }
-
-    /// Starts a sign-in to the provider known by name `known` ([`KnownProvider`]) in the user's
-    /// browser: the page to open, and the provider its key is stored for once they approved.
-    /// Nothing leaves this machine but to that provider: the browser comes back to a listener on
-    /// the loopback interface, closed when the sign-in ends or is given up
-    /// ([`SignInStarted::done`] dropped). [`Error::SignIn`] when `known` has no sign-in.
-    pub fn sign_in_provider(&self, known: String) -> Handle<SignInStarted> {
-        self.spawn(move |shared| Box::pin(sign_in::start(shared, known)))
-    }
-
-    /// The page where the user manages (revokes) the key provider `id` signed in for; `None` when
-    /// its key was typed, or is gone. Removing a provider never revokes its key: only its owner
-    /// can, on that page.
-    pub fn provider_key_page(&self, id: String) -> Handle<Option<String>> {
-        self.spawn(move |shared| Box::pin(async move { sign_in::key_page(&shared, &id).await }))
-    }
-
-    /// The models of Gargouille's own calls, as `providers.toml`'s `[models]` says. Read anew at
-    /// each call.
-    pub fn models(&self) -> Handle<Models> {
-        self.spawn(move |shared| Box::pin(async move { Ok(providers::config(&shared).await?.models) }))
-    }
-
-    /// Sets the model of `role`'s calls (none: the default, which every role without its own
-    /// takes) in `providers.toml`'s `[models]` to `choice`, or removes it (none); the rest of the
-    /// file stays. Briefs follow at once: a round runs, and a [`Changed::Models`] change is
-    /// published. [`Error::UnknownProvider`] when `choice`'s provider is not in the file.
-    pub fn set_model(&self, role: Option<Role>, choice: Option<ModelChoice>) -> Handle<()> {
-        self.spawn(move |shared| Box::pin(providers::set_model(shared, role, choice)))
+    /// The LLM providers of `providers.toml`: listed, changed, tested, signed in to, and the models
+    /// chosen among theirs.
+    #[must_use]
+    pub fn providers(&self) -> Providers {
+        Providers::new(Arc::clone(&self.shared.providers), self.runtime().handle().clone())
     }
 
     /// The model `role`'s calls go to (its own, or the default of `providers.toml`'s `[models]`);

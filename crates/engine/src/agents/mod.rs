@@ -82,7 +82,7 @@ pub(crate) use events::Telling;
 pub use file::{AgentsFile, NewAgent};
 pub use review::MAX_REVIEW_COMMENTS_BYTES;
 pub use route::agent_route;
-pub(crate) use route::users as provider_users;
+pub(crate) use route::through_provider;
 pub(crate) use transcript::Queue;
 
 use crate::{Error, Result, Shared};

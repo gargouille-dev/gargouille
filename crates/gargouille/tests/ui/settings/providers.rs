@@ -418,7 +418,7 @@ fn removing_a_provider_counts_the_model_still_being_written(cx: &mut TestAppCont
 
     // Another change holds providers.toml (its key's removal waits): the model chosen waits
     // behind it, and is written before a removal asked now.
-    let edit = engine(cx, &workspace).edit_provider(
+    let edit = engine(cx, &workspace).providers().edit(
         gargouille_engine::NewProvider {
             id: "acme".into(),
             name: "Acme gateway".into(),
@@ -473,14 +473,14 @@ fn a_model_chosen_sorts_the_inbox_by_the_agent_without_a_restart(cx: &mut TestAp
         form: None,
         max_tokens: None,
     };
-    futures::executor::block_on(engine.set_model(None, Some(local))).unwrap();
+    futures::executor::block_on(engine.providers().set_model(None, Some(local))).unwrap();
     // Sorted by the agent: its Dismissed group drawn, counting two.
     wait_until(cx, window, |window, _| {
         window.try_find(handled.clone()).is_some() && groups_in(window, &["dismissed"])[0].2 == "2"
     });
     assert_eq!(engine_of(cx, &workspace), started, "the same engine");
 
-    futures::executor::block_on(engine.set_model(None, None)).unwrap();
+    futures::executor::block_on(engine.providers().set_model(None, None)).unwrap();
     wait_until(cx, window, |window, _| window.try_find(handled.clone()).is_none());
 }
 
