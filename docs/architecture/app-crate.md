@@ -10,7 +10,7 @@ Each module is in a layer and imports only from those below it, `cargo xtask che
 
 | Layer | Its modules |
 |---|---|
-| app | `lib.rs`, `keymap`, `background`, `workspace`, `live`, `tray`, `diagnostics`, `update` |
+| app | `lib.rs`, `keymap`, `background`, `workspace`, `live`, `tray`, `diagnostics`, `update`, `source_kinds` |
 | shell | `shell`, `status` |
 | pages | `settings`, `views`, `sessions`, `review`, `inbox` |
 | parts | `item`, `item_list`, `item_menu`, `images`, `tell`, `pointed` |
@@ -24,7 +24,8 @@ Within a layer the order counts too: `xtask/src/layers.rs` lists the modules top
 
 
 - `common` (what knows nothing of the app's state nor of its pages: `words`, the UI's strings, times and sizes in words; `links`, what a click may open; `threads`, what the UI thread does not wait on; `files`, writing a file whole).
-- `setup` (files, keychain, source kinds).
+- `source_kinds` (the forges this build knows, the one place that names them; the app gives them to `setup`).
+- `setup` (files, keychain, and the source kinds it is given).
 - `workspace` (the main window's content: the frame of the engine that runs, or why none does, the settings over it, how the user left the window; it keeps the settings' stores, whatever the engine).
 - `background` (what runs, window or not: the engine (`state`'s `EngineRunner`, which the window follows too), the system notifications and their clicks, the main window opened and closed, quitting; closing the window keeps Gargouille running or quits as `notifications.toml` says, the first close asks; quitting while agents work asks first; another Gargouille started asks this one to open its window; the tray icon, its menu following the inbox and the sessions).
 - `notifications` (`notifications.toml`: what closing the window does, the tray icon, starting at login).
