@@ -1,6 +1,6 @@
-//! A page of the settings: the connections, one connection (its account and feeds), the AI
-//! providers (in `providers_page`), the appearance (in `appearance_page`), or the notifications (in
-//! `notifications_page`). The agents' pages are views of their own (`pages`).
+//! A page of the settings: the connections, one connection (its account and feeds), the
+//! appearance (in `appearance_page`), or the notifications (in `notifications_page`). The others are
+//! views of their own (`pages`).
 
 use std::rc::Rc;
 
@@ -34,8 +34,6 @@ pub struct SettingsPageView {
     _settings: Subscription,
     /// The Notifications page follows its settings, a pause, what the desktop allows.
     _notices: Option<Subscription>,
-    /// The AI providers' page: the select of the briefs' model.
-    pub(super) model_select: Option<super::providers_page::ModelSelect>,
     /// The Appearance page: its selects.
     pub(super) appearance: Option<super::appearance_page::AppearanceSelects>,
 }
@@ -64,8 +62,6 @@ impl SettingsPageView {
             .then(|| SharedNotifications::global(cx))
             .flatten()
             .map(|notices| cx.observe(&notices, |_, _, cx| cx.notify()));
-        let model_select = (page == SettingsPage::Section(Section::Providers))
-            .then(|| super::providers_page::ModelSelect::new(&settings.read(cx).providers.clone(), window, cx));
         let appearance = (page == SettingsPage::Section(Section::Appearance))
             .then(|| super::appearance_page::AppearanceSelects::new(&settings, window, cx));
         Self {
@@ -75,7 +71,6 @@ impl SettingsPageView {
             found,
             _settings: observe,
             _notices: notices,
-            model_select,
             appearance,
         }
     }
@@ -691,9 +686,10 @@ impl Render for SettingsPageView {
         let content = match &self.page {
             SettingsPage::Section(Section::Connections) => self.connections(settings, cx),
             SettingsPage::Connection(id) => self.connection(settings, id, cx),
-            SettingsPage::Section(Section::Providers) => self.providers(settings, cx),
             // Views of their own (`SettingsDialog`).
-            SettingsPage::Section(Section::Agents) | SettingsPage::Agent(_) => div().into_any_element(),
+            SettingsPage::Section(Section::Providers | Section::Agents) | SettingsPage::Agent(_) => {
+                div().into_any_element()
+            }
             SettingsPage::Section(Section::Notifications) => super::notifications_page::notifications(&self.found, cx),
             SettingsPage::Section(Section::Appearance) => self.appearance.as_ref().map_or_else(
                 || div().into_any_element(),

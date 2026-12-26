@@ -2,12 +2,14 @@
 //! label and a rule over its rows on one muted surface; and the lines their rows are made of. Built
 //! from `gargouille-ui` components; one the catalogue lacks is here until it has it.
 
+use gargouille_engine::ApiForm;
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{Radius, Space, Typography, TypographyExt as _, Width};
 use gargouille_ui::{Alert, AlertVariant, FoundPage, FoundState, Item, ItemGroup, ItemVariant, Label, Separator};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, ElementId, Entity, Role, SharedString, TestSupportExt as _, div};
 
+use crate::text;
 use crate::toml_file::{Refused, TomlFile};
 
 /// An element id made of a name and a connection's or a feed's id.
@@ -26,6 +28,14 @@ pub(super) fn problem_line(id: ElementId, line: SharedString, cx: &App) -> Label
         .id(id)
         .typography(Typography::Sm)
         .text_color(cx.colors().danger)
+}
+
+/// An API form's name: "OpenAI API".
+pub(super) fn form_name(form: ApiForm) -> SharedString {
+    text(match form {
+        ApiForm::OpenAi => "settings.provider.form.openai",
+        ApiForm::Anthropic => "settings.provider.form.anthropic",
+    })
 }
 
 /// What fills the room of a page: the page, or what stands for it (gone, unreadable).

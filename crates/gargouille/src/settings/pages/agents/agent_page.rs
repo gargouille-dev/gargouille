@@ -16,8 +16,7 @@ use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscr
 use super::dialogs::confirm_remove_agent;
 use super::start::{Start, StartEditor, start_section};
 use super::words::{models_line, own_sign_in, program, prompts, sessions};
-use crate::settings::components::{column, eid, form_section, frame, page, problem_line, surface};
-use crate::settings::providers::form_name;
+use crate::settings::components::{column, eid, form_name, form_section, frame, page, problem_line, surface};
 use crate::settings::setting::Setting;
 use crate::state::{AgentCheck, AgentsStore, ProviderCheck, ProvidersStore};
 use crate::tell::told;
