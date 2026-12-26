@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gargouille_engine::{Engine, Origin};
+use gargouille_engine::Origin;
 use gargouille_model::agent::SessionKey;
 use gargouille_model::{Care, ItemKey};
 use gargouille_platform::instance::Instance;
@@ -28,7 +28,7 @@ use crate::common::threads::on_its_thread;
 use crate::notifications::{NotificationSettings, OnClose};
 use crate::shared_notifications::SharedNotifications;
 use crate::shell::{Place, Shell};
-use crate::state::{Ask, Bridge, Interrupt};
+use crate::state::{Ask, Bridge, EngineRunner, Interrupt};
 use crate::tray::{self, TrayAction};
 use crate::{Setup, Workspace, text};
 
@@ -46,8 +46,11 @@ pub struct Background {
     setup: Arc<Setup>,
     /// `notifications.toml`, a pause, what the desktop allows.
     notices: Entity<SharedNotifications>,
-    /// The engine, or why it could not start.
-    engine: Result<Running, SharedString>,
+    /// The engine, started again when its files change.
+    runner: Entity<EngineRunner>,
+    /// Following the engine that runs: what interrupts the user, and what the tray's menu says
+    /// (the inbox, the sessions, the status).
+    follows_bridge: Vec<Subscription>,
     /// The main window, while it is open.
     window: Option<(AnyWindowHandle, WeakEntity<Workspace>)>,
     /// Opening the main window: shared by everything waiting for it.
@@ -60,18 +63,13 @@ pub struct Background {
     work: Vec<Task<()>>,
     /// Looking for another Gargouille's request to open the window.
     instance: Option<Task<()>>,
-    /// The last engine started, to tell whether it is gone when the next one starts.
-    last_engine: std::sync::Weak<Engine>,
-    /// Restarting the engine: the old one let go of, waiting for it to be dropped.
-    restarting: Option<Task<()>>,
-    /// How many engines started while the one before still ran (on the same database).
-    overlaps: usize,
     /// The close or quit prompt last asked, open or not.
     prompt: DialogHandle,
     /// Quitting: what runs lets go, nothing opens again.
     quitting: bool,
     _quit: Subscription,
     _follows_notices: Subscription,
+    _follows_runner: Subscription,
     _window_closed: Subscription,
 }
 
@@ -79,23 +77,9 @@ impl std::fmt::Debug for Background {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Background")
             .field("window", &self.window.as_ref().map(|(handle, _)| handle.window_id()))
-            .field("running", &self.engine.is_ok())
             .finish_non_exhaustive()
     }
 }
-
-/// The engine running, and what follows it.
-struct Running {
-    engine: Arc<Engine>,
-    bridge: Entity<Bridge>,
-    _interrupts: Subscription,
-    /// The tray's menu follows the inbox, the sessions and the status.
-    _tray: Vec<Subscription>,
-}
-
-/// How long a restart waits at most for the old engine to be dropped before it starts the next
-/// one over it.
-const RESTART_GIVES_UP: Duration = Duration::from_secs(5);
 
 /// Gargouille's tray icon: whether there is to be one, and the one there is.
 #[derive(Default)]
@@ -143,6 +127,8 @@ impl Background {
             let notices = SharedNotifications::install(setup.notifications.clone(), Arc::clone(&setup.desktop), cx);
             // The tray icon comes and goes with its setting, and its menu says a pause.
             let follows_notices = cx.observe(&notices, |this: &mut Self, _, cx| this.notices_changed(cx));
+            let runner = cx.new(|cx| EngineRunner::new(Arc::clone(&setup), cx));
+            let follows_runner = cx.observe(&runner, |this: &mut Self, _, cx| this.engine_changed(cx));
             let window_closed = cx.on_window_closed({
                 let this: WeakEntity<Self> = cx.weak_entity();
                 move |cx, id| {
@@ -152,16 +138,14 @@ impl Background {
             let mut background = Self {
                 setup,
                 notices,
-                engine: Err(SharedString::default()),
+                runner,
+                follows_bridge: Vec::new(),
                 window: None,
                 opening: None,
                 told: Vec::new(),
                 tray: TrayIcon::default(),
                 work: Vec::new(),
                 instance: None,
-                last_engine: std::sync::Weak::new(),
-                restarting: None,
-                overlaps: 0,
                 prompt: DialogHandle::default(),
                 quitting: false,
                 // However the app quits (the menu, the system, logging out), what runs lets go of
@@ -171,9 +155,10 @@ impl Background {
                     async {}
                 }),
                 _follows_notices: follows_notices,
+                _follows_runner: follows_runner,
                 _window_closed: window_closed,
             };
-            background.start_engine(cx);
+            background.engine_changed(cx);
             background.update_tray(cx);
             background
         });
@@ -187,114 +172,32 @@ impl Background {
         cx.try_global::<Installed>().map(|global| global.0.clone())
     }
 
-    /// Lets go of the engine and what follows it (the bridge); it stops once its last holder
-    /// (the window's views) lets go too.
-    pub fn stop_engine(&mut self, cx: &mut Context<Self>) {
-        self.engine = Err(SharedString::default());
-        cx.notify();
-    }
-
-    /// Starts the engine on the setup's files; call [`Background::stop_engine`] first, and let the
-    /// views go, so that two engines do not run on one database ([`Background::restart_engine`]
-    /// waits for that, then starts it).
-    pub fn start_engine(&mut self, cx: &mut Context<Self>) {
-        self.engine = Err(SharedString::default());
-        if self.last_engine.upgrade().is_some() {
-            tracing::warn!("an engine starts while the one before still runs");
-            self.overlaps += 1;
-        }
-        self.engine = match self.setup.start_engine() {
-            Ok(engine) => {
-                self.last_engine = Arc::downgrade(&engine);
-                let bridge = Bridge::new(Arc::clone(&engine), cx);
-                let interrupts = cx.subscribe(&bridge, |this, bridge, interrupt, cx| this.tell(&bridge, interrupt, cx));
+    /// The engine was let go of, or the next one started: what interrupts the user and the tray's
+    /// menu follow the one that runs.
+    fn engine_changed(&mut self, cx: &mut Context<Self>) {
+        self.follows_bridge = match self.runner.read(cx).bridge().cloned() {
+            Some(bridge) => {
                 let (inbox, sessions, status) = {
                     let read = bridge.read(cx);
                     (read.inbox().clone(), read.sessions().clone(), read.status().clone())
                 };
-                let tray = vec![
+                vec![
+                    cx.subscribe(&bridge, |this, bridge, interrupt, cx| this.tell(&bridge, interrupt, cx)),
                     cx.observe(&bridge, |this, _, cx| this.refresh_tray(cx)),
                     cx.observe(&inbox, |this, _, cx| this.refresh_tray(cx)),
                     cx.observe(&sessions, |this, _, cx| this.refresh_tray(cx)),
                     cx.observe(&status, |this, _, cx| this.refresh_tray(cx)),
-                ];
-                Ok(Running {
-                    engine,
-                    bridge,
-                    _interrupts: interrupts,
-                    _tray: tray,
-                })
+                ]
             }
-            Err(error) => {
-                tracing::error!("cannot start the engine: {error:#}");
-                Err(format!("{error:#}").into())
-            }
+            None => Vec::new(),
         };
         self.refresh_tray(cx);
-        cx.notify();
     }
 
-    /// The engine and its bridge, or why the engine could not start.
-    ///
-    /// # Errors
-    ///
-    /// Why the engine could not start.
-    pub fn running(&self) -> Result<(Arc<Engine>, Entity<Bridge>), SharedString> {
-        match &self.engine {
-            Ok(running) => Ok((Arc::clone(&running.engine), running.bridge.clone())),
-            Err(error) => Err(error.clone()),
-        }
-    }
-
-    /// The running engine, if it started and Gargouille is not quitting.
+    /// The engine: whether it runs, restarts, or why it could not start.
     #[must_use]
-    pub fn engine(&self) -> Option<&Arc<Engine>> {
-        self.engine.as_ref().ok().map(|running| &running.engine)
-    }
-
-    /// Resolves once the last engine started is dropped, every holder having let go of it (at
-    /// once when none runs); it holds nothing of the engine.
-    fn engine_released(&self) -> impl std::future::Future<Output = ()> + use<> {
-        let released = self.last_engine.upgrade().map(|engine| engine.released());
-        async move {
-            if let Some(released) = released {
-                released.await;
-            }
-        }
-    }
-
-    /// Starts the engine again on what the files say now: the running one let go of, the next
-    /// starts once it is dropped (whatever held it: the window's views, the bridge, a call in
-    /// flight), so that two never run on one database. Waiting is the app's, not a window's:
-    /// it goes on with no window. After 5 s the next starts anyway, over the old
-    /// one ([`Background::started_over_a_running_engine`] counts it, the window says so).
-    pub fn restart_engine(&mut self, cx: &mut Context<Self>) {
-        self.stop_engine(cx);
-        let released = self.engine_released();
-        self.restarting = Some(cx.spawn(async move |this, cx| {
-            let given_up = cx.background_executor().timer(RESTART_GIVES_UP);
-            futures::future::select(std::pin::pin!(released), given_up).await;
-            let _ = this.update(cx, |this, cx| {
-                this.restarting = None;
-                if !this.quitting {
-                    this.start_engine(cx);
-                }
-            });
-        }));
-        cx.notify();
-    }
-
-    /// Whether the engine is restarting: the old one let go of, the next not started yet.
-    #[must_use]
-    pub fn restarting(&self) -> bool {
-        self.restarting.is_some()
-    }
-
-    /// How many engines started while the one before still ran: none, when restarts let go of
-    /// the old one first.
-    #[must_use]
-    pub fn started_over_a_running_engine(&self) -> usize {
-        self.overlaps
+    pub fn runner(&self) -> &Entity<EngineRunner> {
+        &self.runner
     }
 
     /// The main window, while it is open.
@@ -377,8 +280,8 @@ impl Background {
     fn refresh_tray(&mut self, cx: &mut Context<Self>) {
         let paused = self.notices.read(cx).is_paused();
         let Some(host) = &mut self.tray.host else { return };
-        let (menu, actions) = match &self.engine {
-            Ok(running) => tray::menu(running.bridge.read(cx), &running.engine, paused, cx),
+        let (menu, actions) = match self.runner.read(cx).running() {
+            Ok((engine, bridge)) => tray::menu(bridge.read(cx), &engine, paused, cx),
             // No engine: what happened, Open and Quit; nothing of the last one's.
             Err(_) => tray::fallback(&text("engine.failed")),
         };
@@ -395,7 +298,7 @@ impl Background {
             Some(id) => self.tray.host.as_ref().and_then(|host| host.actions.get(id).cloned()),
         };
         let Some(action) = action else { return };
-        let engine = self.engine().cloned();
+        let engine = self.runner.read(cx).engine().cloned();
         match action {
             TrayAction::Open => cx.defer(Self::open_window),
             TrayAction::Inbox => {
@@ -558,7 +461,8 @@ impl Background {
             cx.activate(true);
         }
         let setup = Arc::clone(&this.read(cx).setup);
-        let window = crate::open_workspace_window(setup, cx);
+        let runner = this.read(cx).runner.clone();
+        let window = crate::open_workspace_window(setup, runner, Self::should_close, cx);
         let weak = this.downgrade();
         let opened = cx.spawn(async move |cx| {
             let opened = window.await.map_err(|error| SharedString::from(format!("{error:#}")));
@@ -618,9 +522,10 @@ impl Background {
     /// The sessions whose agent works now: their titles.
     #[must_use]
     pub fn working(&self, cx: &App) -> Vec<SharedString> {
-        let Ok(running) = &self.engine else { return Vec::new() };
-        running
-            .bridge
+        let Some(bridge) = self.runner.read(cx).bridge() else {
+            return Vec::new();
+        };
+        bridge
             .read(cx)
             .sessions()
             .read(cx)
@@ -679,7 +584,8 @@ impl Background {
     /// Gargouille started would find, and of the work in flight; nothing opens again.
     fn let_go(&mut self, cx: &mut Context<Self>) {
         self.quitting = true;
-        self.engine = Err(text("background.quitting"));
+        self.runner
+            .update(cx, |runner, cx| runner.close(text("background.quitting"), cx));
         crate::live::install(None, cx);
         crate::images::install(None, cx);
         self.instance = None;
