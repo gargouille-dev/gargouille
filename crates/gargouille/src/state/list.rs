@@ -12,7 +12,7 @@ use super::facts;
 use super::read_at::ReadAt;
 use crate::common::links::web_url;
 use crate::common::words::{full_time, short_time};
-use crate::ui_state::BriefsOffDismissed;
+use crate::config::ui_state::BriefsOffDismissed;
 
 /// One row of a list, ready to draw: strings converted once, here, not in `render`.
 #[derive(Debug, Clone, PartialEq)]
