@@ -88,7 +88,7 @@ fn main() -> ExitCode {
             tracing::error!("cannot start: {error:#}");
             std::process::exit(1);
         };
-        let opening = match gargouille::init(cx).and_then(|()| gargouille::Setup::detect()) {
+        let opening = match gargouille::init(cx).and_then(|()| gargouille::Setup::detect(gargouille::source_kinds())) {
             Ok(setup) => gargouille::start(std::sync::Arc::new(setup), instance, cli.login, cx),
             Err(error) => fail(error),
         };
