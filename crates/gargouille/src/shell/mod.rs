@@ -23,7 +23,7 @@ mod window_chrome;
 use std::sync::Arc;
 
 use gargouille_model::agent::{FirstMessage, FirstReview, SessionAbout, SessionKey, StartOptions};
-use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity, Timestamp};
+use gargouille_model::{ItemKey, ItemLink, ItemState, ItemType, SourceIdentity, Timestamp};
 use std::rc::Rc;
 
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
@@ -118,6 +118,30 @@ impl Place {
 struct Page {
     /// The linked item shown under the margin's list, when it is not the tab's own.
     chosen: Option<Chosen>,
+}
+
+/// Where the user asks to go: an item, at what the link naming it points at when one does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Destination {
+    /// The item.
+    pub item: ItemKey,
+    /// The link followed; `None` for the item itself.
+    pub link: Option<ItemLink>,
+}
+
+impl From<ItemKey> for Destination {
+    fn from(item: ItemKey) -> Self {
+        Self { item, link: None }
+    }
+}
+
+impl From<ItemLink> for Destination {
+    fn from(link: ItemLink) -> Self {
+        Self {
+            item: link.key.clone(),
+            link: Some(link),
+        }
+    }
 }
 
 /// A linked item chosen in a tab's margin.
@@ -708,16 +732,16 @@ impl Shell {
         }
     }
 
-    /// Opens `key` in a tab (or brings its tab forward) and gives the focus of its composer,
+    /// Opens `to` in a tab (or brings its tab forward) and gives the focus of its composer,
     /// where its conversation starts or its conversation's, for the opener to hand it the keys
     /// (the palette, as it closes: [`SearchListState::dismiss_to`](gargouille_ui::SearchListState::dismiss_to)).
     pub(crate) fn open_item_for_keys(
         &mut self,
-        key: &ItemKey,
+        to: Destination,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<FocusHandle> {
-        self.open_item(key.clone(), window, cx);
+        self.open_item(to, window, cx);
         // In front now: its own tab, or the tab of the session that covers it.
         let composer = match self.tabs.active()? {
             OpenTab::Item(tab) => match &tab.conversation {
@@ -971,20 +995,22 @@ impl Shell {
         input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
     }
 
-    /// Opens `key` where it leads: an item a session covers without being about it (started
+    /// Opens `to` where it leads: an item a session covers without being about it (started
     /// with it among others, linked to it) leads to that session, the latest, where it shows,
     /// the item chosen in its margin (#947); otherwise its tab ([`Shell::open_item_tab`]). Its
-    /// tab showing a conversation already, that tab.
-    pub fn open_item(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
-        let talking = self.item_tab(&key).is_some_and(|tab| tab.conversation.is_some());
-        let covering = if talking { None } else { self.covering(&key, cx) };
+    /// tab showing a conversation already, that tab. Wherever that is, its panel shows what its
+    /// link points at.
+    pub fn open_item(&mut self, to: impl Into<Destination>, window: &mut Window, cx: &mut Context<Self>) {
+        let to = to.into();
+        let talking = self.item_tab(&to.item).is_some_and(|tab| tab.conversation.is_some());
+        let covering = if talking { None } else { self.covering(&to.item, cx) };
         let Some(session) = covering else {
-            self.open_item_tab(key, window, cx);
+            self.open_item_tab(to, window, cx);
             return;
         };
-        self.opened_lately(&key, cx);
+        self.opened_lately(&to.item, cx);
         self.show_session(session, window, cx);
-        self.choose(&key, window, cx);
+        self.choose(to, window, cx);
     }
 
     /// Keeps `key` as opened lately, first among the palette's items with nothing typed
@@ -995,19 +1021,20 @@ impl Shell {
         }
     }
 
-    /// Opens `key` in its own tab, or brings its tab forward when it is open: what asks for its
+    /// Opens `to` in its own tab, or brings its tab forward when it is open: what asks for its
     /// tab (its menu's "Open", its row's tab in a margin). Its conversation shows in the
     /// reading column: the latest session about it, or where one starts. It is kept as opened
     /// lately.
-    pub fn open_item_tab(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
-        self.opened_lately(&key, cx);
-        if let Some(index) = self.tabs.find(|tab| tab.item() == Some(&key)) {
+    pub fn open_item_tab(&mut self, to: impl Into<Destination>, window: &mut Window, cx: &mut Context<Self>) {
+        let to = to.into();
+        self.opened_lately(&to.item, cx);
+        if let Some(index) = self.tabs.find(|tab| tab.item() == Some(&to.item)) {
             self.activate(index, window, cx);
-            // The item itself shows again, not a linked one chosen in its margin.
-            self.choose(&key, window, cx);
-            return;
+        } else {
+            self.load_item(to.item.clone(), window, cx);
         }
-        self.load_item(key, window, cx);
+        // The item itself, not a linked one chosen in its margin before.
+        self.choose(to, window, cx);
     }
 
     /// The kind and state of `key`, as the inbox says, when it lists it.
@@ -1653,9 +1680,10 @@ impl Shell {
         }
     }
 
-    /// Shows linked item `key` under the active tab's margin list; its own item shows again
-    /// when it is the one chosen.
-    fn choose(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows linked item `to` under the active tab's margin list, at what its link points at; the
+    /// tab's own item shows again when it is the one chosen.
+    fn choose(&mut self, to: impl Into<Destination>, window: &mut Window, cx: &mut Context<Self>) {
+        let Destination { item: key, link } = to.into();
         let own = match self.tabs.active() {
             Some(OpenTab::Item(tab)) => Some(tab.key.clone()),
             Some(OpenTab::Session(tab)) => tab.home.as_ref().map(|(home, _)| home.clone()),
@@ -1667,34 +1695,36 @@ impl Shell {
             .and_then(OpenTab::page_mut)
             .and_then(|page| page.chosen.as_ref().map(|chosen| chosen.key.clone()));
         // Chosen again: it stays.
-        if shown.as_ref() == Some(key) {
-            return;
+        if shown.as_ref() != Some(&key) {
+            let chosen = if own.as_ref() == Some(&key) {
+                None
+            } else {
+                let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
+                let panel = self.item_panel(model, Placement::Alone, window, cx);
+                Some(Chosen { key, panel })
+            };
+            if let Some(page) = self.tabs.active_mut().and_then(OpenTab::page_mut) {
+                page.chosen = chosen;
+            }
+            // A session's tab: the inbox selects the item chosen.
+            self.follow_active(cx);
         }
-        let chosen = if own.as_ref() == Some(key) {
-            None
-        } else {
-            let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
-            let panel = self.item_panel(model, Placement::Alone, window, cx);
-            Some(Chosen {
-                key: key.clone(),
-                panel,
-            })
-        };
-        if let Some(page) = self.tabs.active_mut().and_then(OpenTab::page_mut) {
-            page.chosen = chosen;
+        // The panel shown now is its own: it keeps what is pointed at in it, and forgets it when
+        // the item alone is asked for.
+        if let Some((panel, _)) = self.panels().into_iter().find(|(_, shown)| *shown) {
+            panel.update(cx, |panel, cx| panel.point_at(link.as_ref(), cx));
         }
-        // A session's tab: the inbox selects the item chosen.
-        self.follow_active(cx);
     }
 
-    /// Shows `key` where it was clicked (a chip in a conversation, a reference): in the active
+    /// Shows `to` where it was clicked (a chip in a conversation, a reference): in the active
     /// tab's margin when its list holds it, as drawn ([`listed_in`]), chosen there; otherwise in
     /// its own tab. Its menu's "Open" always opens its tab.
-    pub fn show_item(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
-        if self.margin_lists(&key, cx) {
-            self.choose(&key, window, cx);
+    pub fn show_item(&mut self, to: impl Into<Destination>, window: &mut Window, cx: &mut Context<Self>) {
+        let to = to.into();
+        if self.margin_lists(&to.item, cx) {
+            self.choose(to, window, cx);
         } else {
-            self.open_item(key, window, cx);
+            self.open_item(to, window, cx);
         }
     }
 
@@ -2499,7 +2529,7 @@ impl Shell {
             let (choosing, opening) = (cx.entity().downgrade(), cx.entity().downgrade());
             (
                 Rc::new(move |key, window, cx| {
-                    let _ = choosing.update(cx, |shell, cx| shell.choose(key, window, cx));
+                    let _ = choosing.update(cx, |shell, cx| shell.choose(key.clone(), window, cx));
                 }),
                 Rc::new(move |key, window, cx| {
                     let _ = opening.update(cx, |shell, cx| shell.open_item_tab(key.clone(), window, cx));
@@ -2551,6 +2581,10 @@ impl Shell {
         if let Some(panel) = &panel {
             panel.update(cx, |panel, cx| panel.set_named_above(named_above, cx));
         }
+        let document = match &panel {
+            Some(panel) => document.margin_scroll(panel.read(cx).scroll()),
+            None => document,
+        };
         let item = div()
             .flex()
             .flex_col()

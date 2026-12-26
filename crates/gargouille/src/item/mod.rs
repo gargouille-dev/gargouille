@@ -8,6 +8,7 @@
 
 mod actions;
 mod events;
+mod pointed;
 mod sections;
 
 use futures::FutureExt as _;
@@ -35,7 +36,7 @@ use crate::state::{Bridge, ItemModel, LiveQuery, briefs_off_shown};
 use crate::ui_state::BriefsOffDismissed;
 use actions::{ActionShown, Place};
 pub use events::EventShown;
-use sections::{Extras, FactValue, Part, TimeShown};
+use sections::{Extras, FactValue, Folds, Part, TimeShown};
 
 /// The user chose an item where it is named, in a list or a conversation, to open in its tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,6 +265,8 @@ pub struct ItemPanel {
     _dismissed: Subscription,
     /// The order its discussion reads in, as `settings.toml` says.
     order: DiscussionOrder,
+    /// What links pointed at in it.
+    pointed: pointed::Pointed,
     /// `settings.toml`, where the discussion's order is kept.
     _settings: Option<Subscription>,
 }
@@ -430,7 +433,7 @@ impl BriefShown {
 }
 
 impl Shown {
-    fn new(view: &ItemView, engine: &Engine, now: Timestamp) -> Self {
+    fn new(view: &ItemView, pointed: &pointed::Pointed, engine: &Engine, now: Timestamp) -> Self {
         let item = &view.row.item;
         let sections = view.sections.as_deref().unwrap_or_default();
         let reference = engine.reference(&item.key);
@@ -441,7 +444,12 @@ impl Shown {
             name: &name,
         };
         let actions = actions::shown(&view.actions, sections, &context);
-        let mut parts = sections::parts(sections, &item.key, &view.folds, engine, &view.avatars, now);
+        let folds = Folds {
+            kept: &view.folds,
+            opened: &pointed.opened,
+            whole: pointed.whole.as_deref(),
+        };
+        let mut parts = sections::parts(sections, &item.key, folds, engine, &view.avatars, now);
         menus(&mut parts, &view.actions, sections, &reference);
         let status: Option<SharedString> = sections
             .iter()
@@ -720,6 +728,7 @@ impl ItemPanel {
             _rules_only: rules_only,
             _dismissed: dismissed,
             order,
+            pointed: pointed::Pointed::default(),
             _settings: settings,
         };
         panel.reshow(cx);
@@ -902,11 +911,12 @@ impl ItemPanel {
     fn reshow(&mut self, cx: &Context<Self>) {
         let engine = self.bridge.read(cx).engine();
         let view = self.model.read(cx).view();
-        self.shown = view.map(|view| Shown::new(view, engine, Timestamp::now()));
+        self.shown = view.map(|view| Shown::new(view, &self.pointed, engine, Timestamp::now()));
         // Read from its source since it opened: what it shows now is what the user saw.
         if self.comments_seen.is_none() && self.model.read(cx).fresh() && self.shown.is_some() {
             self.comments_seen = Some(self.newest_comment());
         }
+        self.find_pointed(cx);
     }
 
     /// When its newest comment was said; the earliest time when nobody said anything.
@@ -1622,6 +1632,8 @@ impl ItemPanel {
             writing: self.writing.is_some(),
             images: sections::ItemImages::of(&shown.parts, order, seen),
             fold: Some(Self::fold_handler(cx)),
+            mark: self.mark(),
+            discussion: Some(self.discussion_section(cx)),
             ..Extras::default()
         };
         for action in &shown.actions {
@@ -1731,21 +1743,45 @@ impl ItemPanel {
         )
     }
 
-    /// Keeps a comment folded or opened through the engine: the item, read again, draws it so.
+    /// Whether the discussion is open, and what folds or opens it.
+    fn discussion_section(&self, cx: &Context<Self>) -> (bool, sections::SectionHandler) {
+        let panel = cx.entity().downgrade();
+        (
+            !self.pointed.discussion_folded,
+            std::rc::Rc::new(move |open, _: &mut Window, cx: &mut App| {
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.pointed.discussion_folded = !open;
+                    cx.notify();
+                });
+            }),
+        )
+    }
+
+    /// Keeps a comment folded or opened through the engine: the item, read again, draws it so,
+    /// and one a link opened follows that choice from then on.
     fn fold_handler(cx: &mut Context<Self>) -> sections::FoldHandler {
         let panel = cx.entity().downgrade();
         std::rc::Rc::new(move |fold: CommentFold, _: &mut Window, cx: &mut gpui_kit::App| {
             let _ = panel.update(cx, |panel, cx| {
                 let key = panel.model.read(cx).key().clone();
+                let folded = fold.folded.then(|| fold.comment.clone());
                 let call = panel.bridge.read(cx).engine().set_comment_folded(key, fold);
+                let bridge = panel.bridge.downgrade();
                 #[allow(
                     clippy::disallowed_methods,
                     reason = "one-shot engine call; a failure is logged, the comment stays as it was"
                 )]
-                cx.spawn(async move |_, _| {
+                cx.spawn(async move |panel, cx| {
                     if let Err(error) = call.await {
                         tracing::warn!("cannot keep a comment folded or opened: {error}");
+                        return;
                     }
+                    let Some(folded) = folded else { return };
+                    // What was kept is shown first: it goes from open to folded at once.
+                    if let Ok(settled) = bridge.update(cx, |bridge, _| bridge.settled()) {
+                        let _ = settled.await;
+                    }
+                    let _ = panel.update(cx, |panel, cx| panel.release_opened(&folded, cx));
                 })
                 .detach();
             });
@@ -1944,11 +1980,10 @@ impl Render for ItemPanel {
                 if self.reference_left_out() {
                     header = header.without_reference();
                 }
-                match self.on_reference.clone() {
-                    Some(handler) => header.on_reference(move |_, window, cx| handler(&key, window, cx)),
-                    None => header,
+                if let Some(handler) = self.on_reference.clone() {
+                    header = header.on_reference(move |_, window, cx| handler(&key, window, cx));
                 }
-                .into_any_element()
+                self.with_missing(header, cx)
             }
             Some(shown) if self.shows == Shows::PreviewBody => self.render_preview_body(&shown, cx),
             Some(shown) if self.shows == Shows::PreviewHead => self
@@ -1972,16 +2007,20 @@ impl Render for ItemPanel {
                         extras.order,
                         None,
                         Some(editor),
-                        sections::DiscussionActions::default(),
+                        sections::DiscussionActions {
+                            section: extras.discussion.as_ref(),
+                            ..sections::DiscussionActions::default()
+                        },
                         None,
                         |_| None,
                     )
                 });
+                let header = self.render_header(&shown, actions, more, review, cx);
                 div()
                     .flex()
                     .flex_col()
                     .gap(Space::Lg)
-                    .child(self.render_header(&shown, actions, more, review, cx))
+                    .child(self.with_missing(header, cx))
                     .children(
                         self.error
                             .clone()

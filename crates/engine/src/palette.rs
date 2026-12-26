@@ -3,13 +3,13 @@
 //! (`gargouille_store`'s `item_search`), and a search at a source when the user asks for it.
 //!
 //! The store part is a round's ([`RoundQuery::palette`]): what it finds is of one state of the
-//! store. It never reads a source: a link to an item not stored is named
+//! store. It never reads a source: a link to an item not stored is given alone
 //! ([`PaletteResults::link`]) and read when the user opens it; a search at a source runs only when
 //! asked ([`forge_search`]).
 
 use std::collections::HashSet;
 
-use gargouille_model::{Item, ItemKey, Revision};
+use gargouille_model::{Item, ItemKey, ItemLink, Revision};
 use gargouille_source::Lookup;
 use gargouille_store::{SearchField, Snippet, TextHit};
 
@@ -30,9 +30,10 @@ pub struct PaletteResults {
     /// The items found, the best first: a reference typed or a link pasted, then free text's
     /// matches, ranked.
     pub items: Vec<PaletteItem>,
-    /// A link pasted to an item not stored: nothing was read, the palette offers to open it
-    /// ([`crate::Engine::fetch_item`] reads it when the user chooses it).
-    pub link: Option<ItemKey>,
+    /// The link pasted, with what it points at in its item. When that item is stored, it is the
+    /// one in [`items`](Self::items); when it is not, nothing was read: the palette offers to open
+    /// it ([`crate::Engine::fetch_item`] reads it when the user chooses it).
+    pub link: Option<ItemLink>,
 }
 
 /// An item the palette found, and how.
@@ -67,8 +68,8 @@ pub enum PaletteMatch {
 pub(crate) enum Asked {
     /// Nothing to search.
     Nothing,
-    /// A link to this item, as a source kind reads it.
-    Link(ItemKey),
+    /// A link to an item, as a source kind reads it.
+    Link(ItemLink),
     /// A text: its words are searched, and when it may be a reference, the stored items numbered
     /// `number` are its candidates.
     Text {
@@ -89,7 +90,7 @@ impl Asked {
         }
         let one_word = !text.contains(char::is_whitespace);
         if one_word && let Some(link) = gargouille_source::parse_link(&shared.kinds, text) {
-            return Self::Link(link.key);
+            return Self::Link(link);
         }
         let tail = text
             .char_indices()
@@ -126,8 +127,8 @@ impl Stored {
                 recent: r.items_opened_lately(PALETTE_RECENT)?,
                 ..Self::default()
             }),
-            Asked::Link(key) => Ok(Self {
-                link: r.item(key)?,
+            Asked::Link(link) => Ok(Self {
+                link: r.item(&link.key)?,
                 ..Self::default()
             }),
             Asked::Text { text, number } => {
@@ -152,7 +153,7 @@ impl Stored {
     /// is the text), then the index's matches.
     pub(crate) fn results(self, shared: &Shared, asked: &Asked, revision: Revision) -> PaletteResults {
         let link = match asked {
-            Asked::Link(key) if self.link.is_none() => Some(key.clone()),
+            Asked::Link(link) => Some(link.clone()),
             _ => None,
         };
         let mut items: Vec<PaletteItem> = self

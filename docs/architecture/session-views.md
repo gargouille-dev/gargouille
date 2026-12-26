@@ -40,6 +40,11 @@ Read this to work on the Agents place, a session's tab, the composer and its att
   A message's attachments show as chips under it (an image's thumbnail read with
   `engine.prompt_content`), after a restart too.
 
+- **A session's margin** shows one item at a time, each with its own panel and scroll place: the
+  linked items on top, the chosen one under them. A link to a comment clicked in the conversation
+  shows it there when the margin lists its item, else in the item's tab
+  ([live text](live-text.md)).
+
 - **What a session's row says** (its config options, commands, usage, background list) changes
   without an entry: its `Changed::Transcript` has no `from_seq`, and an open session reads its
   row alone (`Window::Last(0)`). Each read of an open session whose background list names tool

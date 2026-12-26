@@ -16,7 +16,7 @@ use gpui_kit::{AnyWindowHandle, App, Entity, WeakEntity, Window};
 
 use crate::common::links::web_url;
 use crate::item_menu::{ActiveConversation, ItemMenu};
-use crate::shell::Shell;
+use crate::shell::{Destination, Shell};
 use crate::state::LiveItems;
 
 /// The items of the app's engine: one entity each, made by the bridge ([`LiveItems`]); a click
@@ -44,9 +44,9 @@ impl AppDirectory {
     }
 }
 
-/// Opens `key` in `shell`'s tab, its own ([`Shell::open_item_tab`]): its menu's "Open".
-fn open_in(shell: &WeakEntity<Shell>, key: &ItemKey, window: &mut Window, cx: &mut App) {
-    let _ = shell.update(cx, |shell, cx| shell.open_item_tab(key.clone(), window, cx));
+/// Item `key`, at what the `link` naming it points at when one does.
+fn destination(key: &ItemKey, link: Option<&ItemLink>) -> Destination {
+    link.map_or_else(|| key.clone().into(), |link| link.clone().into())
 }
 
 impl ItemDirectory for AppDirectory {
@@ -57,24 +57,25 @@ impl ItemDirectory for AppDirectory {
     }
 
     /// A click on the item where it is named: shown in the active tab's margin when it lists it,
-    /// otherwise in its tab ([`Shell::show_item`]), whatever its link points at in it.
-    fn open(&self, key: &ItemKey, _link: Option<&ItemLink>, window: &mut Window, cx: &mut App) {
-        let _ = self
-            .shell
-            .update(cx, |shell, cx| shell.show_item(key.clone(), window, cx));
+    /// otherwise in its tab ([`Shell::show_item`]), at what its link points at in it.
+    fn open(&self, key: &ItemKey, link: Option<&ItemLink>, window: &mut Window, cx: &mut App) {
+        let to = destination(key, link);
+        let _ = self.shell.update(cx, |shell, cx| shell.show_item(to, window, cx));
     }
 
-    /// Its menu wherever it is named: "Open" (its tab) always, the inbox's moves when the inbox
-    /// holds it (one only linked, or a view's, is in none), as a margin's row has it. Named by a
-    /// link, that link is what is copied and opened in the browser, never the item's page instead.
+    /// Its menu wherever it is named: "Open" (its own tab, [`Shell::open_item_tab`]) always, the
+    /// inbox's moves when the inbox holds it (one only linked, or a view's, is in none), as a
+    /// margin's row has it. Named by a link, that link is what is opened, copied and opened in the
+    /// browser, never the item's page instead.
     fn menu(&self, key: &ItemKey, link: Option<&ItemLink>, window: &mut Window, cx: &mut App) -> Menu {
-        let (shell, open) = (self.shell.clone(), key.clone());
+        let (shell, to) = (self.shell.clone(), destination(key, link));
         let url = match link {
             Some(link) => web_url(&link.url),
             None => self.live.web_url(key),
         };
         ItemMenu::new(&self.engine, key.clone(), move |window, cx| {
-            open_in(&shell, &open, window, cx);
+            let to = to.clone();
+            let _ = shell.update(cx, |shell, cx| shell.open_item_tab(to, window, cx));
         })
         .place(
             self.live.place(key).map(|(group, _)| group),

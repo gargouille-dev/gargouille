@@ -36,6 +36,31 @@ Read this to work on live item chips and references in text, Markdown images, or
   as written and opens it in the browser, even when the item's page is not known; without a link,
   both are about the item's page. Only a web page is offered (`common::links`).
 
+- **A link to a comment or a review opens its item at it** (#1090). Whoever asks the shell for an
+  item gives a `shell::Destination`: the item, and the link followed when there is one, target
+  and all. A click, Enter, the menu's Open and a link pasted in the palette all do, and
+  `Shell::show_item`, `open_item` and `open_item_tab` decide where the item shows as they do
+  without a link; the panel shown there is then told what to point at (`ItemPanel::point_at`).
+  What is pointed at is that panel's own state (`item::pointed`), never stored:
+  - the comment, found by its `Comment::id`, comes to the margin's top on a tint, by the panel's
+    `RegionScroll` (each panel keeps its own place in the margin), at once or when the item's
+    details come; the same link again does it again, and the item asked for alone points at
+    nothing and moves nothing;
+  - it is open and whole, its images with it, while the others stay cut, one pointed at before
+    included (`sections::COMMENT_LINES`: the whole discussion is laid out at once, and
+    untrusted). The
+    folds kept are the user's choice, so following a link writes none; the user folding it does,
+    and it then folds;
+  - one said since the discussion was read (held back otherwise) shows, with those that came
+    with it;
+  - one the item does not have is looked for by reading the item again; only then is it said not
+    to be there, or that it could not be looked for, with the link to open in the browser. Found
+    in the item as its source has it, it is the user's: nothing is said nor read when it goes.
+    A review that says nothing but its verdict has no entry in the conversation (its event and the
+    Reviews section say it), which the words allow for.
+
+  Links to a file, a commit or a comment on the code open the item alone.
+
 - **A bare reference (`#12`, `!45`) is never guessed** (#1012). It is read in the text's home, a
   repository (`Container`): the item's for an item's texts; for a session, the only repository it
   was started with (`agents::home`: its item's, those of the items linked from the start, the one
