@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use gargouille_model::{Care, Item, ItemKey, Timestamp};
 use gargouille_source::{Connector, Error as SourceError, Fetched, Quota, Validator};
 
-use crate::{Error, Result, Shared, inbox, sync};
+use crate::{Error, Result, Shared, inbox, items, stacks, sync};
 
 /// Items of one connection read in a round, at most.
 pub(crate) const MAX_PER_ROUND: usize = 20;
@@ -542,11 +542,24 @@ async fn read_in(shared: &Shared, connector: &dyn Connector, item: &Item) -> Res
             span.record("unchanged", true);
         }
     }
-    let running = checks_running(match &fetched {
+    let said = match &fetched {
         Fetched::Fresh { value, .. } => value,
         Fetched::Unchanged => cached.as_deref().unwrap_or_default(),
-    });
-    let (key, version, now) = (item.key.clone(), item.updated_at, Timestamp::now());
+    };
+    let running = checks_running(said);
+    // Its item first: the details are then stored at the version it has, not stale at once.
+    let version = if stacks::moved(item, said) {
+        items::read(shared, connector, &item.key, None)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::info!(item = %item.key, "cannot read a stack that moved again: {error}");
+                None
+            })
+            .unwrap_or(item.updated_at)
+    } else {
+        item.updated_at
+    };
+    let (key, now) = (item.key.clone(), Timestamp::now());
     let ((), commit) = shared
         .store(move |store| {
             store.write(|w| match fetched {

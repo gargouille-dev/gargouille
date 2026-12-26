@@ -206,8 +206,14 @@ impl SourceKind for FakeKind {
         let mut parts = rest.split(['/', '#', '?']);
         let (owner, repo, kind, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
         let number = number.parse().ok()?;
-        (kind == "pull").then(|| ItemLink {
-            key: ItemKey::change("fake", "example.com", &format!("{owner}/{repo}"), number),
+        let path = format!("{owner}/{repo}");
+        let key = match kind {
+            "pull" => ItemKey::change("fake", "example.com", &path, number),
+            "stack" => ItemKey::stack("fake", "example.com", &path, number),
+            _ => return None,
+        };
+        Some(ItemLink {
+            key,
             target: url
                 .split_once("#comment-")
                 .map(|(_, id)| LinkTarget::Comment(id.to_owned())),
@@ -215,7 +221,7 @@ impl SourceKind for FakeKind {
         })
     }
 
-    /// Its links, and `acme/widget#<n>`: an issue or a pull request, the issue first.
+    /// Its links, and `acme/widget#<n>`: an issue, a pull request or a stack, in that order.
     fn find_references(&self, text: &str, _: &gargouille_source::ReferenceContext) -> Vec<gargouille_source::Found> {
         let mut found = gargouille_source::linked_items(self, text);
         for (at, name) in text.match_indices("acme/widget#") {
@@ -226,7 +232,11 @@ impl SourceKind for FakeKind {
             let Ok(number) = digits.parse() else { continue };
             found.push(gargouille_source::Found {
                 range: at..at + name.len() + digits.len(),
-                candidates: vec![issue(number), key(number)],
+                candidates: vec![
+                    issue(number),
+                    key(number),
+                    ItemKey::stack("fake", "example.com", "acme/widget", number),
+                ],
             });
         }
         found
@@ -3140,6 +3150,7 @@ mod routed;
 mod sessions;
 mod shown;
 mod sign_in;
+mod stacks;
 mod subagents;
 mod views;
 
