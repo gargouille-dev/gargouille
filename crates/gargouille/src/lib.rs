@@ -31,6 +31,7 @@ mod setup;
 pub mod shared_notifications;
 pub mod shared_settings;
 pub mod shell;
+mod source_kinds;
 pub mod state;
 pub mod status;
 mod tell;
@@ -47,6 +48,7 @@ pub use common::actions::{
 };
 pub(crate) use common::words::text;
 pub use setup::{Setup, Vault};
+pub use source_kinds::source_kinds;
 pub use workspace::Workspace;
 
 use crate::background::Background;

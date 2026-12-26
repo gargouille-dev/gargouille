@@ -77,7 +77,7 @@ impl Vault for Memory {
 }
 
 /// The app's files in `folder` and its tokens in `vault`: none of the user's own files, no program
-/// found.
+/// found, no source kind.
 pub(super) fn setup(folder: &Path, vault: &Arc<Memory>) -> Setup {
     let file = |name: &str| folder.join(name);
     Setup {
@@ -92,7 +92,7 @@ pub(super) fn setup(folder: &Path, vault: &Arc<Memory>) -> Setup {
         images: file("images"),
         vault: Arc::clone(vault) as Arc<dyn Vault>,
         programs: Programs::fixed(ProgramPath::new(OsString::new(), None)),
-        ..Setup::detect().unwrap()
+        ..Setup::detect(Vec::new()).unwrap()
     }
 }
 
