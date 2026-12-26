@@ -3,10 +3,11 @@
 //! that touches the inbox, as the inbox's own rows are.
 
 use gargouille_engine::{BoardCard, Engine, InboxRow, ViewId, ViewInfo, ViewRow};
-use gargouille_model::Timestamp;
+use gargouille_model::{Revision, Timestamp};
 use gpui_kit::{Context, SharedString};
 
 use super::Row;
+use super::read_at::ReadAt;
 
 /// The views, as the Views place lists them.
 #[derive(Debug, Default)]
@@ -85,7 +86,7 @@ pub struct ViewModel {
     loaded: bool,
     error: Option<SharedString>,
     /// The store's revision what it keeps was read at.
-    pub(super) read_at: super::ReadAt,
+    read_at: ReadAt,
 }
 
 impl ViewModel {
@@ -95,7 +96,7 @@ impl ViewModel {
             items: Vec::new(),
             loaded: false,
             error: None,
-            read_at: super::ReadAt::default(),
+            read_at: ReadAt::default(),
         }
     }
 
@@ -131,6 +132,27 @@ impl ViewModel {
             self.items = items;
             self.error = None;
             cx.notify();
+        }
+    }
+
+    /// Shows what a read `at` answered, or why it could not be read; nothing when what it shows
+    /// was read more recently.
+    pub(super) fn apply(
+        &mut self,
+        engine: &Engine,
+        at: Revision,
+        read: gargouille_engine::Result<Vec<ViewRow>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.read_at.take(at) {
+            return;
+        }
+        match read {
+            Ok(rows) => {
+                let now = Timestamp::now();
+                self.set(rows.iter().map(|row| ViewItem::new(engine, row, now)).collect(), cx);
+            }
+            Err(error) => self.set_error(error.to_string().into(), cx),
         }
     }
 

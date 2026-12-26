@@ -27,3 +27,18 @@ pub fn explain(error: &Error) -> SharedString {
         error => error.to_string().into(),
     }
 }
+
+/// What went wrong with Gargouille's git, as the user is told: a connection not connected, a
+/// repository it does not reach, git's own words.
+#[must_use]
+pub fn explain_git(error: &Error) -> SharedString {
+    match error {
+        Error::NotConnected(connection) => rust_i18n::t!("git.error.not_connected", connection = connection)
+            .into_owned()
+            .into(),
+        Error::NoWorktree(_) => text("git.error.no_worktree"),
+        Error::GitTooLarge { .. } => text("git.error.too_large"),
+        Error::Git(said) => rust_i18n::t!("git.error.git", said = said).into_owned().into(),
+        error => error.to_string().into(),
+    }
+}
