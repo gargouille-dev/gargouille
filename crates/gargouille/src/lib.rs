@@ -319,7 +319,7 @@ pub struct Workspace {
     providers: Entity<ProvidersStore>,
     /// The settings' dialog, whatever the frame under it.
     settings_dialog: Entity<SettingsDialog>,
-    /// The main window, which `restart` starts again in.
+    /// The main window.
     window: AnyWindowHandle,
     /// Its title bar, and what closing it asks first.
     chrome: Entity<WindowChrome>,
@@ -336,7 +336,7 @@ pub struct Workspace {
     /// How many engines had started over a running one when its frame last started: one more
     /// since is told.
     overlaps: usize,
-    /// The engine restarted: the frame starts again once it runs.
+    /// Following the engine: the frame is of the one that runs.
     _engine: Subscription,
     /// What `ui.toml` is to say once the resizing stops, or the side panel was collapsed or
     /// shown; saved when the workspace goes, if it has not been yet.
@@ -458,22 +458,27 @@ impl Workspace {
             .update(cx, |connections, cx| connections.set_engine(bridge.cloned(), cx));
     }
 
-    /// Starts the engine again on what the files say now, after the settings changed them: once
-    /// the current update is over. The frame lets go of the engine at once and starts again once
-    /// the next engine runs ([`EngineRunner::restart`], which waits for the old one to be
-    /// dropped first).
+    /// Starts the engine again on what the files say now, after the settings changed them
+    /// ([`EngineRunner::restart`]). The frame follows it, as it does however the engine restarts.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
-        let (handle, workspace, runner) = (self.window, cx.entity().downgrade(), self.runner.clone());
-        // Out of this update: letting go of the frame updates the workspace again.
-        cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, _, cx| workspace.update(cx, Workspace::stop));
-            runner.update(cx, EngineRunner::restart);
-        });
+        self.runner.update(cx, EngineRunner::restart);
     }
 
-    /// The engine restarted, or is restarting: a stopped frame starts again once it runs.
+    /// The engine was let go of, or the next one started or could not: the frame lets go of the
+    /// one it shows, which a restart waits for, and starts again once there is something to show.
     fn engine_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.content, Content::Starting) && !self.runner.read(cx).restarting() {
+        let runner = self.runner.read(cx);
+        let shown = match (&self.engine, runner.engine()) {
+            (Some(shown), Some(running)) => Arc::ptr_eq(shown, running),
+            _ => false,
+        };
+        if shown {
+            return;
+        }
+        // Let go of for good, Gargouille quits: nothing failed, so nothing is said.
+        if runner.restarting() || runner.closed() {
+            self.stop(cx);
+        } else {
             self.start(window, cx);
         }
     }

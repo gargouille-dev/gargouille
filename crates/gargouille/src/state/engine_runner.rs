@@ -100,7 +100,11 @@ impl EngineRunner {
     /// flight), so that two never run on one database. Waiting is the app's, not a window's:
     /// it goes on with no window. After 5 s the next starts anyway, over the old
     /// one ([`EngineRunner::started_over_a_running_engine`] counts it, the window says so).
+    /// Nothing once let go of for good ([`EngineRunner::close`]).
     pub fn restart(&mut self, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
         self.running = Err(SharedString::default());
         // The wait holds nothing of the engine.
         let released = self.last.upgrade().map(|engine| engine.released());
@@ -111,10 +115,8 @@ impl EngineRunner {
             }
             let _ = this.update(cx, |this, cx| {
                 this.restarting = None;
-                if !this.closed {
-                    this.start(cx);
-                    cx.notify();
-                }
+                this.start(cx);
+                cx.notify();
             });
         }));
         cx.notify();
@@ -126,6 +128,12 @@ impl EngineRunner {
         self.restarting.is_some()
     }
 
+    /// Whether the engine was let go of for good: none starts again.
+    #[must_use]
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+
     /// How many engines started while the one before still ran: none, when restarts let go of
     /// the old one first.
     #[must_use]
@@ -134,10 +142,125 @@ impl EngineRunner {
     }
 
     /// Lets go of the engine for good, saying `why` from now on: it stops once its last holder
-    /// (the window's views) lets go too, and none starts again.
+    /// (the window's views) lets go too, and none starts again, not even by a restart that waits.
     pub fn close(&mut self, why: SharedString, cx: &mut Context<Self>) {
         self.closed = true;
+        self.restarting = None;
         self.running = Err(why);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::super::fixture::{Memory, setup};
+    use super::*;
+
+    /// A runner, its engine's files in a folder of the test's own, removed with it.
+    struct Fixture {
+        folder: PathBuf,
+        runner: Entity<EngineRunner>,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    impl Fixture {
+        /// `name`: the test's, no other's.
+        fn new(name: &str, cx: &mut TestAppContext) -> Self {
+            // The engine works on threads of its own.
+            cx.executor().allow_parking();
+            let folder = std::env::temp_dir().join(format!("gargouille-runner-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let setup = Arc::new(setup(&folder, &Arc::new(Memory::default())));
+            let runner = cx.new(|cx| EngineRunner::new(setup, cx));
+            cx.run_until_parked();
+            Self { folder, runner }
+        }
+
+        /// The engine that runs, held: a restart waits for it.
+        fn held(&self, cx: &TestAppContext) -> Arc<Engine> {
+            self.runner
+                .read_with(cx, |runner, _| runner.engine().cloned())
+                .expect("an engine runs")
+        }
+
+        fn restart(&self, cx: &mut TestAppContext) {
+            self.runner.update(cx, EngineRunner::restart);
+        }
+
+        fn close(&self, cx: &mut TestAppContext) {
+            self.runner.update(cx, |runner, cx| runner.close("Quitting".into(), cx));
+        }
+
+        /// Nothing runs nor will, and it says why.
+        fn assert_closed(&self, cx: &TestAppContext) {
+            self.runner.read_with(cx, |runner, _| {
+                assert!(runner.closed());
+                assert!(!runner.restarting());
+                assert_eq!(runner.running().err(), Some("Quitting".into()));
+                assert_eq!(runner.started_over_a_running_engine(), 0);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn closing_ends_a_restart_that_waits(cx: &mut TestAppContext) {
+        let fixture = Fixture::new("close-restarting", cx);
+        let held = fixture.held(cx);
+        fixture.restart(cx);
+        cx.run_until_parked();
+        assert!(fixture.runner.read_with(cx, |runner, _| runner.restarting()));
+
+        fixture.close(cx);
+        fixture.assert_closed(cx);
+        // Neither the old one let go of nor the time running out starts another.
+        drop(held);
+        cx.executor().advance_clock(RESTART_GIVES_UP);
+        cx.run_until_parked();
+        fixture.assert_closed(cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_restart_once_closed_does_nothing(cx: &mut TestAppContext) {
+        let fixture = Fixture::new("restart-closed", cx);
+        fixture.close(cx);
+        fixture.restart(cx);
+        fixture.assert_closed(cx);
+        cx.run_until_parked();
+        fixture.assert_closed(cx);
+    }
+
+    #[gpui_kit::test]
+    fn restarts_asked_together_start_one_engine(cx: &mut TestAppContext) {
+        let fixture = Fixture::new("restart-twice", cx);
+        let old = fixture.held(cx);
+        fixture.restart(cx);
+        fixture.restart(cx);
+        cx.run_until_parked();
+        assert!(fixture.runner.read_with(cx, |runner, _| runner.restarting()));
+
+        let gone = Arc::downgrade(&old);
+        drop(old);
+        cx.run_until_parked();
+        assert!(gone.upgrade().is_none());
+        let new = Arc::downgrade(&fixture.held(cx));
+        cx.executor().advance_clock(RESTART_GIVES_UP);
+        cx.run_until_parked();
+        fixture.runner.read_with(cx, |runner, _| {
+            assert!(!runner.restarting());
+            assert_eq!(runner.started_over_a_running_engine(), 0);
+        });
+        assert!(
+            new.upgrade().is_some(),
+            "the one started still runs, no other took its place"
+        );
     }
 }
