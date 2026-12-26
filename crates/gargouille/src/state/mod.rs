@@ -20,6 +20,7 @@ mod agents;
 mod changing;
 mod clones;
 mod connections;
+mod engine_runner;
 mod errors;
 mod facts;
 #[cfg(test)]
@@ -52,6 +53,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEn
 pub(crate) use self::agents::{AgentCheck, AgentsStore, Unwritten};
 pub use self::clones::{ChoicesRead, RepositoryChoices};
 pub(crate) use self::connections::{AccountCheck, ConnectionsStore, EngineFilesChanged, TokenKept};
+pub use self::engine_runner::EngineRunner;
 pub use self::errors::explain;
 pub use self::git::{DiffPair, DiffRead, FileChange};
 pub use self::groups::Group;
