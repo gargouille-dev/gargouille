@@ -11,7 +11,9 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use gargouille_model::{FeedEntry, Item, ItemKey, ItemRef, ItemState, ItemType, Quota, Reason, Timestamp};
+use gargouille_model::{
+    FeedEntry, Item, ItemKey, ItemLink, ItemRef, ItemState, ItemType, LinkTarget, Quota, Reason, Timestamp,
+};
 use gargouille_source::http::{Method, Request};
 use gargouille_source::{Error, FeedState, Poll, PollReport, Result, SourceKind as _};
 use serde::Deserialize;
@@ -403,13 +405,13 @@ async fn cloud_id(connector: &JiraConnector) -> Result<String> {
 /// comes newest first.
 fn add(connector: &JiraConnector, tickets: &mut Vec<Ticket>, notification: Notification) {
     let Some(content) = notification.content else { return };
-    let Some(key) = Jira.parse_link(&content.url) else {
+    let Some(ItemLink { key, target, .. }) = Jira.parse_link(&content.url) else {
         return;
     };
     if key.host() != connector.host {
         return;
     }
-    let comment = content.url.contains("focusedCommentId=");
+    let comment = matches!(target, Some(LinkTarget::Comment(_)));
     let reason = reason(&notification.category, &content.kind, comment);
     let updated = notification.category == "direct" && content.kind == "updated";
     let unread = notification.read_state == "unread";

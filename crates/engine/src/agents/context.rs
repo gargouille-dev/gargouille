@@ -778,6 +778,7 @@ mod tests {
             at: Timestamp(1),
             avatar: None,
             review: Some(gargouille_model::CommentReview { state, on_code }),
+            on_code: false,
         };
         let sections = [Section::Discussion(Discussion {
             comments: vec![
@@ -815,6 +816,7 @@ mod tests {
                 at: Timestamp(n),
                 avatar: None,
                 review: None,
+                on_code: false,
             })
             .collect();
         let sections = [

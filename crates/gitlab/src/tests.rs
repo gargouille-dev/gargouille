@@ -704,6 +704,43 @@ fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
 }
 
 #[test]
+fn a_merge_requests_comments_say_which_are_on_the_code() {
+    let (connector, read, _) = connector();
+    merge_request_routes(&read, Ok(r#"{"rules": []}"#));
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    let discussion = sections.iter().find_map(|section| match section {
+        Section::Discussion(discussion) => Some(discussion),
+        _ => None,
+    });
+    let on_code: Vec<_> = discussion
+        .unwrap()
+        .comments
+        .iter()
+        .map(|comment| (comment.id.as_str(), comment.on_code))
+        .collect();
+    assert_eq!(on_code, [("38", false), ("40", false), ("42", true)]);
+}
+
+/// The review has a thread for a note on a line only: one on a whole file is the conversation's.
+#[test]
+fn a_note_is_on_the_code_when_it_is_on_a_line() {
+    let line = |kind: Option<&str>, position: serde_json::Value| {
+        let position: crate::api::Position = serde_json::from_value(position).unwrap();
+        position
+            .line(kind)
+            .map(|(path, side, line)| (path.to_owned(), side, line))
+    };
+    let on = |old: Option<u32>, new: Option<u32>| serde_json::json!({"old_path": "a.rs", "new_path": "b.rs", "old_line": old, "new_line": new});
+    let diff = Some("DiffNote");
+    assert_eq!(line(diff, on(None, Some(12))), Some(("b.rs".into(), Side::New, 12)));
+    assert_eq!(line(diff, on(Some(9), None)), Some(("b.rs".into(), Side::Old, 9)));
+    assert_eq!(line(diff, on(None, None)), None, "on the whole file");
+    assert_eq!(line(None, on(None, Some(12))), None, "not a note on the code");
+}
+
+#[test]
 fn done_marks_the_todo_done_with_the_write_token() {
     let (connector, _, write) = connector();
     write.on(Method::Post, "/todos/501/mark_as_done", ok("{}", &[]));
@@ -857,12 +894,13 @@ fn a_page_failing_keeps_the_pages_read_before_it() {
 
 #[test]
 fn links_with_gitlabs_dash_are_ours() {
+    let linked = |url| GitLab.parse_link(url).map(|link| link.key);
     assert_eq!(
-        GitLab.parse_link("https://gitlab.example.com/acme/tools/cli/-/merge_requests/12/diffs"),
+        linked("https://gitlab.example.com/acme/tools/cli/-/merge_requests/12/diffs"),
         Some(request(12))
     );
     assert_eq!(
-        GitLab.parse_link("https://GitLab.com/acme/app/-/issues/7#note_1"),
+        linked("https://GitLab.com/acme/app/-/issues/7#note_1"),
         Some(ItemKey::issue("gitlab", "gitlab.com", "acme/app", 7))
     );
     for other in [

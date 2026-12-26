@@ -114,6 +114,7 @@ pub(crate) async fn ticket(connector: &JiraConnector, key: &str) -> Result<Vec<S
             body: text::plain(&comment.body),
             at: time(&comment.created).unwrap_or(Timestamp(0)),
             review: None,
+            on_code: false,
         })
         .collect();
     let skip = comments.len().saturating_sub(COMMENTS);

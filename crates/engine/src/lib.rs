@@ -77,7 +77,7 @@ use gargouille_model::agent::{
     ToolCallContent, Transcript, TranscriptEntry, Window, Workplace,
 };
 use gargouille_model::{
-    Action, Care, ChangeRange, Changes, Item, ItemKey, NewReviewDraft, ReviewDraft, Timestamp, Verdict,
+    Action, Care, ChangeRange, Changes, Item, ItemKey, ItemLink, NewReviewDraft, ReviewDraft, Timestamp, Verdict,
 };
 use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
@@ -905,6 +905,13 @@ impl Engine {
     /// ([`gargouille_source::find_references`]).
     pub fn find_references(&self, text: &str, context: &ReferenceContext) -> Vec<Found> {
         gargouille_source::find_references(&self.shared.kinds, text, context)
+    }
+
+    /// The item `url` links to and what it points at there (a comment, a file…), as its source
+    /// reads it ([`SourceKind::parse_link`]); `None` for a link to no source's item.
+    #[must_use]
+    pub fn link(&self, url: &str) -> Option<ItemLink> {
+        gargouille_source::parse_link(&self.shared.kinds, url)
     }
 
     /// How `key` is written where it is shown and in a text an agent reads (`acme/widget#12`,

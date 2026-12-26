@@ -301,7 +301,8 @@ fn a_page_failing_keeps_the_pages_read_before_it() {
 #[test]
 fn ticket_links_are_ours_on_any_host() {
     assert_eq!(
-        Jira.parse_link("https://Issues.Example.com/browse/OCPBUGS-123?focusedCommentId=1"),
+        Jira.parse_link("https://Issues.Example.com/browse/OCPBUGS-123?focusedCommentId=1")
+            .map(|link| link.key),
         Some(ItemKey::ticket("jira", "issues.example.com", "OCPBUGS-123"))
     );
     for other in [

@@ -11,6 +11,7 @@
 mod config;
 mod error;
 pub mod http;
+mod link;
 mod references;
 #[cfg(any(test, feature = "test-support"))]
 pub mod replay;
@@ -22,11 +23,12 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 pub use gargouille_model::Quota;
 use gargouille_model::{
-    Action, Care, ChangeRange, Changes, FeedEntry, Item, ItemKey, Section, SourceIdentity, Timestamp,
+    Action, Care, ChangeRange, Changes, FeedEntry, Item, ItemKey, ItemLink, Section, SourceIdentity, Timestamp,
 };
 
 pub use config::{Auth, ConnectionConfig, FeedConfig, Secrets, TokenUse};
 pub use error::{Error, Result};
+pub use link::{LinkTail, hex, linked_items, number_id, parse_link};
 pub use references::{
     Found, ReferenceContext, SourceHost, find_references, links, plain_reference, reference, starts_reference,
 };
@@ -76,8 +78,18 @@ pub trait SourceKind: Send + Sync {
         &[]
     }
 
-    /// The item a pasted link or reference names, if it belongs to this kind.
-    fn parse_link(&self, _text: &str) -> Option<ItemKey> {
+    /// The item a link names, if it belongs to this kind, and what it points at there (a
+    /// comment, the files…), read from the link alone. What this kind does not recognise after
+    /// the item, or an id that cannot be one, is no target: the link is still its item's.
+    fn parse_link(&self, _text: &str) -> Option<ItemLink> {
+        None
+    }
+
+    /// The anchor its links give the file at `path` in a change
+    /// ([`LinkTarget::File`](gargouille_model::LinkTarget::File)): what finds, among a change's
+    /// files ([`ChangedFile::path`](gargouille_model::ChangedFile::path)), the one a link points
+    /// at. `None` when its links name no file.
+    fn file_anchor(&self, _path: &str) -> Option<String> {
         None
     }
 
@@ -123,14 +135,7 @@ pub trait SourceKind: Send + Sync {
     /// `KEY-12`) read in `context`. Spans may overlap other kinds'; [`find_references`] merges
     /// them.
     fn find_references(&self, text: &str, _context: &ReferenceContext) -> Vec<Found> {
-        links(text)
-            .filter_map(|(range, link)| {
-                self.parse_link(link).map(|key| Found {
-                    range,
-                    candidates: vec![key],
-                })
-            })
-            .collect()
+        linked_items(self, text)
     }
 }
 

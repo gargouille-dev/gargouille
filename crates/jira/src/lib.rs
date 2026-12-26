@@ -8,6 +8,7 @@
 mod api;
 mod details;
 mod feeds;
+mod links;
 mod notifications;
 mod people;
 #[cfg(test)]
@@ -19,7 +20,7 @@ mod references;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::future::BoxFuture;
-use gargouille_model::{Action, Item, ItemKey, ItemRef, Section, Timestamp};
+use gargouille_model::{Action, Item, ItemKey, ItemLink, ItemRef, Section, Timestamp};
 use gargouille_source::http::{Authorization, Http, Method, Request, Response, Transport};
 use gargouille_source::{
     Account, Auth, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind, FeedState, Fetched, Poll,
@@ -202,13 +203,8 @@ impl SourceKind for Jira {
         )))
     }
 
-    fn parse_link(&self, text: &str) -> Option<ItemKey> {
-        // https://<host>/browse/<KEY-123>, with anything after the key.
-        let rest = text.trim().strip_prefix("https://")?;
-        let (host, path) = rest.split_once('/')?;
-        let (_, key) = path.split_once("browse/")?;
-        let key = key.split(['/', '?', '#']).next()?;
-        is_key(key).then(|| ItemKey::ticket(KIND, &host.to_ascii_lowercase(), key))
+    fn parse_link(&self, text: &str) -> Option<ItemLink> {
+        links::parse(text)
     }
 }
 

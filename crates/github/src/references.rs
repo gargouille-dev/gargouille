@@ -5,7 +5,7 @@
 use std::sync::LazyLock;
 
 use gargouille_model::ItemKey;
-use gargouille_source::{Found, ReferenceContext, SourceKind, links, starts_reference};
+use gargouille_source::{Found, ReferenceContext, SourceKind, linked_items, starts_reference};
 use regex::Regex;
 
 use crate::KIND;
@@ -23,14 +23,7 @@ fn either(host: &str, path: &str, number: u64) -> Vec<ItemKey> {
 }
 
 pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext) -> Vec<Found> {
-    let mut found: Vec<Found> = links(text)
-        .filter_map(|(range, link)| {
-            kind.parse_link(link).map(|key| Found {
-                range,
-                candidates: vec![key],
-            })
-        })
-        .collect();
+    let mut found = linked_items(kind, text);
     for capture in QUALIFIED.captures_iter(text) {
         let whole = capture.get(0).expect("the whole match");
         if !starts_reference(text, whole.start()) {

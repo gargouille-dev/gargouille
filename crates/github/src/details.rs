@@ -317,6 +317,7 @@ async fn comments(transport: &dyn Transport, base: &str, number: u64) -> Result<
             body: comment.body,
             at: Timestamp::parse(&comment.created_at).unwrap_or(Timestamp(0)),
             review: None,
+            on_code: false,
         })
         .collect())
 }
@@ -342,6 +343,12 @@ async fn code_comments(
         |page| page,
     )
     .await
+}
+
+/// The [`Comment::id`] of the review GitHub numbers `id`: apart from a comment's, which may have
+/// the same number.
+pub(crate) fn review_id(id: impl std::fmt::Display) -> String {
+    format!("review-{id}")
 }
 
 /// The conversation of a pull request: its `comments`, and among them, by when they were given,
@@ -377,7 +384,7 @@ fn with_reviews(comments: Vec<Comment>, reviews: &[api::Review], on_code: &[api:
             continue;
         }
         entries.push(Comment {
-            id: format!("review-{}", review.id),
+            id: review_id(review.id),
             author: review
                 .user
                 .as_ref()
@@ -391,6 +398,7 @@ fn with_reviews(comments: Vec<Comment>, reviews: &[api::Review], on_code: &[api:
                 .and_then(Timestamp::parse)
                 .unwrap_or(Timestamp(0)),
             review: Some(CommentReview { state, on_code: all }),
+            on_code: false,
         });
     }
     // Stable: comments said in the same second keep GitHub's order.

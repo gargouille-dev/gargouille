@@ -9,6 +9,7 @@
 mod api;
 mod details;
 mod feeds;
+mod links;
 mod people;
 #[cfg(test)]
 mod tests;
@@ -21,7 +22,9 @@ mod writes;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::future::BoxFuture;
-use gargouille_model::{Action, Care, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Reason, Section};
+use gargouille_model::{
+    Action, Care, CheckStatus, Item, ItemKey, ItemLink, ItemRef, ItemState, ItemType, Reason, Section,
+};
 use gargouille_source::http::{Authorization, Http, Method, Request, Response, Transport};
 use gargouille_source::{
     Account, Auth, ChangeRequest, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind, FeedState,
@@ -205,23 +208,12 @@ impl SourceKind for GitLab {
         })
     }
 
-    fn parse_link(&self, text: &str) -> Option<ItemKey> {
-        // https://<host>/<group>/<project>/-/merge_requests/<iid>, …/-/issues/<iid>. The `/-/`
-        // is GitLab's own, so a self-hosted instance's links are recognised too.
-        let rest = text.trim().strip_prefix("https://")?;
-        let (host, path) = rest.split_once('/')?;
-        let (project, item) = path.split_once("/-/")?;
-        let mut parts = item.split(['/', '#', '?']);
-        let (kind, iid) = (parts.next()?, parts.next()?.parse().ok()?);
-        let host = host.to_ascii_lowercase();
-        if !gargouille_source::is_safe_path(project, 2..=MAX_DEPTH) {
-            return None;
-        }
-        match kind {
-            "merge_requests" => Some(ItemKey::change(KIND, &host, project, iid)),
-            "issues" => Some(ItemKey::issue(KIND, &host, project, iid)),
-            _ => None,
-        }
+    fn parse_link(&self, text: &str) -> Option<ItemLink> {
+        links::parse(text)
+    }
+
+    fn file_anchor(&self, path: &str) -> Option<String> {
+        Some(links::file_anchor(path))
     }
 }
 

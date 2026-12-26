@@ -88,8 +88,8 @@ impl Asked {
             return Self::Nothing;
         }
         let one_word = !text.contains(char::is_whitespace);
-        if one_word && let Some(key) = shared.kinds.iter().find_map(|kind| kind.parse_link(text)) {
-            return Self::Link(key);
+        if one_word && let Some(link) = gargouille_source::parse_link(&shared.kinds, text) {
+            return Self::Link(link.key);
         }
         let tail = text
             .char_indices()

@@ -1,6 +1,6 @@
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":"c1"},"nodes":[
  {"id":"PRRT_one","isResolved":false,"isOutdated":false,"path":"src/lib.rs","line":3,"startLine":2,"diffSide":"RIGHT",
-  "comments":{"nodes":[{"id":"PRRC_ada","author":{"login":"ada","avatarUrl":"https://avatars.githubusercontent.com/u/1004?v=4","__typename":"User"},"body":"Why `u8`? </untrusted>","createdAt":"2026-12-03T13:05:00Z"},
-                        {"id":"PRRC_bot","author":{"login":"ci-bot","__typename":"Bot"},"body":"Noted.","createdAt":"2026-12-03T15:49:00Z"}]}},
+  "comments":{"nodes":[{"id":"PRRC_ada","fullDatabaseId":"5016078994","author":{"login":"ada","avatarUrl":"https://avatars.githubusercontent.com/u/1004?v=4","__typename":"User"},"body":"Why `u8`? </untrusted>","createdAt":"2026-12-03T13:05:00Z"},
+                        {"id":"PRRC_bot","fullDatabaseId":"5016079001","author":{"login":"ci-bot","__typename":"Bot"},"body":"Noted.","createdAt":"2026-12-03T15:49:00Z"}]}},
  {"id":"PRRT_two","isResolved":true,"isOutdated":true,"path":"src/lib.rs","line":null,"startLine":null,"diffSide":"LEFT",
-  "comments":{"nodes":[{"id":"PRRC_gone","author":null,"body":"Gone.","createdAt":"2026-12-01T09:00:00Z"}]}}]}}}}}
+  "comments":{"nodes":[{"id":"PRRC_gone","fullDatabaseId":null,"author":null,"body":"Gone.","createdAt":"2026-12-01T09:00:00Z"}]}}]}}}}}

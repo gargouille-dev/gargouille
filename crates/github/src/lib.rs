@@ -7,6 +7,7 @@
 
 mod api;
 mod details;
+mod links;
 mod me;
 mod notifications;
 mod people;
@@ -24,7 +25,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use gargouille_model::{
-    Action, Care, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Label, Section, Timestamp,
+    Action, Care, CheckStatus, Item, ItemKey, ItemLink, ItemRef, ItemState, ItemType, Label, Section, Timestamp,
 };
 use gargouille_source::http::{Authorization, Http, Method, Request, Response, Transport};
 use gargouille_source::{
@@ -216,34 +217,12 @@ impl SourceKind for GitHub {
         }
     }
 
-    fn parse_link(&self, text: &str) -> Option<ItemKey> {
-        // https://<host>/<owner>/<repo>/pull/<n>, …/issues/<n>, with anything after the number.
-        // Only hosts that are GitHub whatever the configuration: github.com and GitHub Enterprise
-        // Cloud (`*.ghe.com`). A GitLab or Gitea link has the same shape and is not ours.
-        let rest = text.trim().strip_prefix("https://")?;
-        let mut parts = rest.split(['/', '#', '?']);
-        let (host, owner, repo, kind, number) = (
-            parts.next()?,
-            parts.next()?,
-            parts.next()?,
-            parts.next()?,
-            parts.next()?,
-        );
-        let host = host.to_ascii_lowercase();
-        if !is_github_host(&host) || owner.is_empty() || repo.is_empty() {
-            return None;
-        }
-        let host = host.as_str();
-        let number = number.parse().ok()?;
-        let path = format!("{owner}/{repo}");
-        if !gargouille_source::is_safe_path(&path, 2..=2) {
-            return None;
-        }
-        match kind {
-            "pull" => Some(ItemKey::change(KIND, host, &path, number)),
-            "issues" => Some(ItemKey::issue(KIND, host, &path, number)),
-            _ => None,
-        }
+    fn parse_link(&self, text: &str) -> Option<ItemLink> {
+        links::parse(text)
+    }
+
+    fn file_anchor(&self, path: &str) -> Option<String> {
+        Some(links::file_anchor(path))
     }
 }
 

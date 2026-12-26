@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
-use gargouille_model::{Comment, Discussion, Item, ItemKey, ItemType, Reason, Section, Timestamp};
+use gargouille_model::{Comment, Discussion, Item, ItemKey, ItemType, LinkTarget, Reason, Section, Timestamp};
 use gargouille_source::Error as SourceError;
 
 use super::{Script, TempDir, entry, key, poll, start_idle};
@@ -118,6 +118,24 @@ fn a_typed_reference_comes_first_exactly() {
 }
 
 #[test]
+fn a_link_is_read_by_its_source_with_what_it_points_at() {
+    let dir = TempDir::new();
+    let engine = start_idle(&dir, &Arc::new(Script::default()));
+    let url = "https://example.com/acme/widget/pull/9#comment-5";
+
+    let link = engine.link(url).unwrap();
+
+    assert_eq!(link.key, key(9));
+    assert_eq!(link.target, Some(LinkTarget::Comment("5".into())));
+    assert_eq!(link.url, url);
+    assert_eq!(
+        engine.link("https://example.com/acme/widget/pull/9").unwrap().target,
+        None
+    );
+    assert_eq!(engine.link("https://elsewhere.example/acme/widget/pull/9"), None);
+}
+
+#[test]
 fn a_pasted_link_opens_its_item_stored_or_not() {
     let dir = TempDir::new();
     let script = Arc::new(Script::default());
@@ -183,6 +201,7 @@ fn free_text_is_ranked_through_the_index_with_where_it_matched() {
                             at: Timestamp(5),
                             avatar: None,
                             review: None,
+                            on_code: false,
                         }],
                         total: Some(1),
                     }),

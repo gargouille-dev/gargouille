@@ -481,6 +481,10 @@ fn comments(notes: Vec<api::Note>) -> Vec<Comment> {
             body: note.body,
             at: Timestamp::parse(&note.created_at).unwrap_or(Timestamp(0)),
             review: None,
+            on_code: note
+                .position
+                .as_ref()
+                .is_some_and(|position| position.line(note.kind.as_deref()).is_some()),
         })
         .collect();
     comments.reverse();

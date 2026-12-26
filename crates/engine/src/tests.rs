@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use gargouille_model::agent::StartOptions;
-use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp};
+use gargouille_model::{
+    Action, Care, FeedEntry, Item, ItemKey, ItemLink, ItemState, ItemType, LinkTarget, Reason, Section, Timestamp,
+};
 use gargouille_source::{
     Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedLimit, FeedState, Fetched,
     Poll, PollReport, Receipt, Scopes, Secrets, SourceKind, Target, TokenUse,
@@ -187,23 +189,26 @@ impl SourceKind for FakeKind {
         "fake"
     }
 
-    /// `https://example.com/<owner>/<repo>/pull/<n>`, with anything after the number.
-    fn parse_link(&self, text: &str) -> Option<ItemKey> {
-        let rest = text.trim().strip_prefix("https://example.com/")?;
+    /// `https://example.com/<owner>/<repo>/pull/<n>`, with anything after the number: a comment
+    /// there (`#comment-<n>`).
+    fn parse_link(&self, text: &str) -> Option<ItemLink> {
+        let url = text.trim();
+        let rest = url.strip_prefix("https://example.com/")?;
         let mut parts = rest.split(['/', '#', '?']);
         let (owner, repo, kind, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
         let number = number.parse().ok()?;
-        (kind == "pull").then(|| ItemKey::change("fake", "example.com", &format!("{owner}/{repo}"), number))
+        (kind == "pull").then(|| ItemLink {
+            key: ItemKey::change("fake", "example.com", &format!("{owner}/{repo}"), number),
+            target: url
+                .split_once("#comment-")
+                .map(|(_, id)| LinkTarget::Comment(id.to_owned())),
+            url: url.to_owned(),
+        })
     }
 
     /// Its links, and `acme/widget#<n>`: an issue or a pull request, the issue first.
     fn find_references(&self, text: &str, _: &gargouille_source::ReferenceContext) -> Vec<gargouille_source::Found> {
-        let mut found: Vec<_> = gargouille_source::links(text)
-            .filter_map(|(range, link)| {
-                let candidates = vec![self.parse_link(link)?];
-                Some(gargouille_source::Found { range, candidates })
-            })
-            .collect();
+        let mut found = gargouille_source::linked_items(self, text);
         for (at, name) in text.match_indices("acme/widget#") {
             let digits: String = text[at + name.len()..]
                 .chars()
@@ -1852,6 +1857,7 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
                 at: Timestamp(100),
                 avatar: Some("https://avatars.example.com/u/1".into()),
                 review: None,
+                on_code: false,
             }],
             total: Some(1),
         }),

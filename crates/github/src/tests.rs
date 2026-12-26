@@ -5,7 +5,7 @@ use std::sync::Arc;
 use futures::executor::block_on;
 use gargouille_model::{
     Action, Branch, Care, CheckStatus, CommentReview, Discussion, Happened, ItemKey, ItemState, LineComment, Link,
-    MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
+    LinkTarget, MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -1420,16 +1420,14 @@ fn the_account_is_asked_with_the_read_token_only() {
 
 #[test]
 fn only_github_links_are_ours() {
+    let linked = |url| GitHub.parse_link(url).map(|link| link.key);
     assert_eq!(
-        GitHub.parse_link("https://github.com/acme/widget/pull/12/files#diff"),
+        linked("https://github.com/acme/widget/pull/12/files#diff"),
         Some(pull(12))
     );
+    assert_eq!(linked("https://GitHub.com/acme/widget/pull/12"), Some(pull(12)));
     assert_eq!(
-        GitHub.parse_link("https://GitHub.com/acme/widget/pull/12"),
-        Some(pull(12))
-    );
-    assert_eq!(
-        GitHub.parse_link("https://acme.ghe.com/acme/widget/issues/7"),
+        linked("https://acme.ghe.com/acme/widget/issues/7"),
         Some(ItemKey::issue("github", "acme.ghe.com", "acme/widget", 7))
     );
     for other in [
@@ -3961,7 +3959,16 @@ mod review {
             .collect();
         assert_eq!(authors, [("ada", false), ("ci-bot", true)]);
         let ids: Vec<_> = open.comments.iter().map(|comment| comment.id.as_str()).collect();
-        assert_eq!(ids, ["PRRC_ada", "PRRC_bot"], "each known by GitHub's id");
+        assert_eq!(
+            ids,
+            ["5016078994", "5016079001"],
+            "each known by the number its link has"
+        );
+        assert_eq!(gone.comments[0].id, "PRRC_gone", "GitHub gave no number");
+        let link = GitHub
+            .parse_link("https://github.com/acme/widget/pull/12/changes#discussion_r5016078994")
+            .unwrap();
+        assert_eq!(link.target, Some(LinkTarget::CodeComment(open.comments[0].id.clone())));
         assert_eq!(
             open.comments[0].avatar.as_deref(),
             Some("https://avatars.githubusercontent.com/u/1004?v=4")

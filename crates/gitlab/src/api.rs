@@ -1,5 +1,6 @@
 //! The parts of GitLab's REST responses (API v4) we read.
 
+use gargouille_model::Side;
 use serde::{Deserialize, Deserializer};
 
 /// A field GitLab may send as `null` as well as leave out: both mean its default.
@@ -226,6 +227,52 @@ pub(crate) struct Note {
     pub created_at: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub system: bool,
+    /// `DiffNote` on the code; none for a plain one.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    /// Where on the code.
+    pub position: Option<Position>,
+}
+
+/// Where a note on the code is.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Position {
+    pub old_path: Option<String>,
+    pub new_path: Option<String>,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+    pub head_sha: Option<String>,
+    pub line_range: Option<LineRange>,
+}
+
+impl Position {
+    /// The line a note of `kind` starts a thread on: its file, as the changes name it (its new
+    /// path, a renamed file's too, on either side), its side, its number there. `None` for a note
+    /// that is on no line (on a whole file, on an image).
+    pub fn line(&self, kind: Option<&str>) -> Option<(&str, Side, u32)> {
+        if kind != Some("DiffNote") {
+            return None;
+        }
+        let (side, line) = match self.new_line {
+            Some(line) => (Side::New, line),
+            None => (Side::Old, self.old_line?),
+        };
+        let path = self.new_path.as_deref().or(self.old_path.as_deref())?;
+        Some((path, side, line))
+    }
+}
+
+/// The lines a note is on, when several.
+#[derive(Debug, Deserialize)]
+pub(crate) struct LineRange {
+    pub start: Option<LinePoint>,
+}
+
+/// A line, by its number on each side.
+#[derive(Debug, Deserialize)]
+pub(crate) struct LinePoint {
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
 }
 
 /// A change of an item's state (`resource_state_events`).

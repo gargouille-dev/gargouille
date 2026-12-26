@@ -15,7 +15,7 @@ use gargouille_model::agent::{
     PushOptions, RepositoryChoice, SessionDraft, SessionKey, SnapshotPoint, SourceRepository, StartOptions, Workplace,
     WorktreeAt, WorktreeRequest,
 };
-use gargouille_model::{Item, ItemKey, ItemState, ItemType, Timestamp};
+use gargouille_model::{Item, ItemKey, ItemLink, ItemState, ItemType, Timestamp};
 use gargouille_source::{
     Account, ChangeRequest, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedState, GitAccess, Poll, PollReport,
     Secrets, SourceKind,
@@ -85,12 +85,17 @@ impl SourceKind for ForgeKind {
     }
 
     /// `https://forge.test/<owner>/<repo>/pull/<n>`.
-    fn parse_link(&self, text: &str) -> Option<ItemKey> {
-        let rest = text.trim().strip_prefix("https://forge.test/")?;
+    fn parse_link(&self, text: &str) -> Option<ItemLink> {
+        let url = text.trim();
+        let rest = url.strip_prefix("https://forge.test/")?;
         let mut parts = rest.split('/');
         let (owner, repo, kind, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
         let number = number.parse().ok()?;
-        (kind == "pull").then(|| ItemKey::change("forge", "forge.test", &format!("{owner}/{repo}"), number))
+        (kind == "pull").then(|| ItemLink {
+            key: ItemKey::change("forge", "forge.test", &format!("{owner}/{repo}"), number),
+            target: None,
+            url: url.to_owned(),
+        })
     }
 }
 

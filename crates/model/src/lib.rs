@@ -9,6 +9,7 @@ pub mod agent;
 mod feed;
 mod item;
 mod key;
+mod link;
 mod review;
 mod section;
 mod source;
@@ -19,6 +20,7 @@ pub use action::{Action, ItemEvent, LineComment, MergeMethod, Side, UserAction, 
 pub use feed::{FeedEntry, Reason};
 pub use item::{Care, Item, ItemState, ItemType, Label};
 pub use key::{Container, ItemKey, ItemRef, KeyError};
+pub use link::{ItemLink, LinkTarget};
 pub use review::{
     ChangeCommit, ChangeRange, ChangedFile, Changes, FileStatus, FilesLeftOut, MAX_PATCH, MAX_PATCHES, NewReviewDraft,
     ReviewComment, ReviewDraft, ReviewThread, bound_patches, count_lines, is_commit_id, line_in_patch, patch_excerpt,
