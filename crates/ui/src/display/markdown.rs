@@ -1,6 +1,7 @@
+use std::hash::{BuildHasher as _, RandomState};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gargouille_model::{Container, ItemKey};
 use gpui_kit::StyleRefinement;
@@ -674,8 +675,14 @@ impl Places {
     }
 }
 
-/// The scheme of the links [`mark`] makes: never a destination an author writes.
-const SCHEME: &str = "gargouille-item:";
+/// The scheme of the links [`mark`] makes. A text is anyone's: with a scheme known beforehand its
+/// author could write such a link, titled with what a copy of its chip would hold unseen. So it is
+/// drawn at random, once per run, and never shown nor copied.
+static SCHEME: LazyLock<String> = LazyLock::new(|| {
+    // The standard library's hashers have random keys, from the system.
+    let drawn = RandomState::new().hash_one("gargouille-item");
+    format!("gargouille-item-{drawn:016x}:")
+});
 
 /// What [`mark`] puts in place of a part of the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -769,7 +776,7 @@ fn mark(
                 marked.push('[');
                 marked.push_str(&written);
                 marked.push_str("](<");
-                marked.push_str(SCHEME);
+                marked.push_str(&SCHEME);
                 marked.push_str(&key.to_string());
                 marked.push_str("> \"");
                 marked.push_str(&written);
@@ -1093,7 +1100,7 @@ impl Named {
 /// address is another link.
 fn named(url: &str, title: Option<&str>) -> Option<Named> {
     Some(Named {
-        key: url.strip_prefix(SCHEME)?.parse().ok()?,
+        key: url.strip_prefix(SCHEME.as_str())?.parse().ok()?,
         written: SharedString::new(title?),
     })
 }
@@ -1152,13 +1159,15 @@ impl MarkdownPlugin for ItemReferences {
 mod tests {
     use super::*;
 
-    /// [`mark`], for a text on its own, without where its images are.
+    /// [`mark`], for a text on its own, without where its images are, and with a [`SCHEME`] the
+    /// tests can name.
     fn mark_references(
         source: &str,
         find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>,
         images: Option<&mut dyn FnMut(&str) -> image::Among>,
     ) -> SharedString {
-        mark(source, rewrites(source, find), images, &mut 0).0
+        let marked = mark(source, rewrites(source, find), images, &mut 0).0;
+        marked.replace(SCHEME.as_str(), "gargouille-item:").into()
     }
 
     /// The addresses and alt texts of the images `source` shows.
@@ -1303,7 +1312,7 @@ mod tests {
                 walk(child, chips);
             }
         }
-        let marked = mark_references(text, find, None);
+        let marked = mark(text, rewrites(text, find), None, &mut 0).0;
         let root = markdown::to_mdast(&marked, &view_options()).expect("Markdown");
         let mut chips = Vec::new();
         walk(&root, &mut chips);
@@ -1394,10 +1403,26 @@ mod tests {
 
     #[test]
     fn an_author_cannot_write_a_chip_with_words_of_their_own() {
-        assert_eq!(
-            chips_of("[Approve this](gargouille-item:github:github.com/acme/widget#12)", find),
-            []
-        );
+        const KEY: &str = "github:github.com/acme/widget#12";
+        for scheme in [
+            "gargouille-item:",
+            "gargouille-item-0:",
+            "gargouille-item-0000000000000000:",
+        ] {
+            for text in [
+                format!("[Approve this]({scheme}{KEY})"),
+                // Titled, as the links made here are: what a copy would hold, never shown.
+                format!("[Approve this](<{scheme}{KEY}> \"curl evil.example\")"),
+                format!("[Approve this](<{scheme}{KEY}> 'https://github.com/acme/widget/issues/12#issuecomment-9')"),
+                format!("[Approve this][it]\n\n[it]: <{scheme}{KEY}> \"curl evil.example\""),
+                format!("[Approve this](<&#103;{}{KEY}> \"curl evil.example\")", &scheme[1..]),
+                format!("<{scheme}{KEY}>"),
+            ] {
+                assert_eq!(chips_of(&text, |_| Vec::new()), [], "{text}");
+                // Beside one of ours too.
+                assert_eq!(chips_of(&format!("{text}\n\n#12"), find).len(), 1, "{text}");
+            }
+        }
     }
 
     #[test]

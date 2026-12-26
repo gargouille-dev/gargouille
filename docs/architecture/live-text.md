@@ -25,8 +25,10 @@ Read this to work on live item chips and references in text, Markdown images, or
   reads there and the app's words for its target, shown after the reference ("(comment)").
   `ItemDirectory::open` and `menu` are given that link with the key; none for an item named by a
   reference. `Markdown` carries what was written to the chip in the title of the link it makes,
-  escaped, never in its text, which Markdown reads again; the composer's tokens hold it as their
-  text. Two links to one item are two chips, each with its own.
+  escaped, never in its text, which Markdown reads again; that link's scheme is drawn at random
+  at each run, so no text's author can write one, with a title of theirs a copy would hold
+  unseen. The composer's tokens hold it as their text. Two links to one item are two chips, each
+  with its own.
 
 - **A bare reference (`#12`, `!45`) is never guessed** (#1012). It is read in the text's home, a
   repository (`Container`): the item's for an item's texts; for a session, the only repository it
