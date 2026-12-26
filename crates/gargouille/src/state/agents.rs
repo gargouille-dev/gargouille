@@ -16,7 +16,7 @@ use gpui_kit::{App, AsyncApp, Context, Entity, SharedString, Subscription, Task}
 
 use super::Bridge;
 use super::changing::{Changing, Turns};
-use crate::setup::{Vault, off_the_ui};
+use crate::config::setup::{Vault, off_the_ui};
 use crate::text;
 
 /// What an agent said about itself, asked to the running engine: which starts it, then stops it.

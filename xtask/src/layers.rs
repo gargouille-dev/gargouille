@@ -1,12 +1,11 @@
-//! `check-layers`: the app's modules depend on each other in one direction only
+//! `check-layers`: the app's folders are layers, and depend on each other in one direction only
 //! (docs/architecture/app-crate.md).
 //!
-//! [`LAYERS`] lists every module of `crates/gargouille/src`, top to bottom: one imports only from
-//! those after it, so no two depend on each other, even through others. The compiler accepts such
-//! cycles inside a crate; they keep a module from being understood, tested or moved alone.
+//! Each folder of `crates/gargouille/src` is a layer of [`LAYERS`], and each file or folder in it a
+//! module of that layer: where a file is says what it may import. The compiler accepts cycles
+//! inside a crate; they keep a module from being understood, tested or moved alone.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -18,107 +17,54 @@ use crate::ui_check::{code_of, rust_files};
 /// The app's sources.
 const APP: &str = "crates/gargouille/src";
 
-/// The crate root, `lib.rs`: what no module declares nor the root re-exports from one is its own.
-const ROOT: &str = "lib";
-
-/// Some of the app's modules, at one height.
-struct Layer {
-    name: &'static str,
-    /// Top to bottom: one may import those after it, unless they are `apart`.
-    modules: &'static [&'static str],
-    /// None imports another: what two of them need is in a layer below.
-    apart: bool,
+/// What the modules of a layer may import from each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Within {
+    /// Nothing: what two of them need is in a layer below.
+    Apart,
+    /// Each other, but never both ways, even through others.
+    OneWay,
+    /// Anything: the layer is one module, whose files are its own.
+    Whole,
 }
 
-/// The app's modules by layer, top to bottom. A module imports only from those after it, in its
-/// layer or the ones below.
-const LAYERS: &[Layer] = &[
-    // What runs: starting, the windows, the background.
-    Layer {
-        name: "app",
-        modules: &[
-            ROOT,
-            "keymap",
-            "background",
-            "workspace",
-            "live",
-            "tray",
-            "diagnostics",
-            "update",
-            "source_kinds",
-        ],
-        apart: false,
-    },
+/// The app's layers, top to bottom, by their folder: one imports only from those after it. The
+/// crate's root (`lib.rs`) is above them all.
+const LAYERS: &[(&str, Within)] = &[
+    // What runs: starting, the main window, the background.
+    ("app", Within::OneWay),
     // The window's frame and what is around its pages.
-    Layer {
-        name: "shell",
-        modules: &["shell", "status"],
-        apart: false,
-    },
-    // What a tab or a list shows. The shell puts them together: a page knows no other.
-    Layer {
-        name: "pages",
-        modules: &["settings", "views", "sessions", "review", "inbox"],
-        apart: true,
-    },
+    ("shell", Within::Whole),
+    // What a tab, a list or a dialog shows. The shell puts them together: a page knows no other.
+    ("pages", Within::Apart),
     // What the pages are made of.
-    Layer {
-        name: "parts",
-        modules: &["item", "item_list", "item_menu", "images", "tell", "pointed"],
-        apart: false,
-    },
-    // The bridge to the engine and the models the pages draw.
-    Layer {
-        name: "state",
-        modules: &["state"],
-        apart: false,
-    },
+    ("parts", Within::OneWay),
+    // The bridge to the engine, the models the pages draw and the stores.
+    ("state", Within::Whole),
     // The app's files.
-    Layer {
-        name: "config",
-        modules: &[
-            "setup",
-            "shared_notifications",
-            "shared_settings",
-            "app_settings",
-            "notifications",
-            "ui_state",
-            "open_tabs",
-            "toml_file",
-        ],
-        apart: false,
-    },
+    ("config", Within::OneWay),
     // What knows none of the above.
-    Layer {
-        name: "common",
-        modules: &["common"],
-        apart: false,
-    },
+    ("common", Within::Whole),
 ];
 
-/// The imports that break the order, until they go
-/// ([#1048](https://github.com/gargouille-dev/gargouille/issues/1048)): the module importing, the one it
-/// imports. An entry no longer needed is an error: remove it. Never add one: move what is shared
-/// to a layer both reach.
-const NOT_YET_CUT: &[(&str, &str)] = &[];
-
-/// A name taken from the crate's root: `crate::name…`, one of `crate::{name, …}`, or either through
+/// A path from the crate's root: `crate::a::b…`, each of `crate::a::{b, c}`, or either through
 /// as many `super` as it takes to climb there.
 #[derive(Debug, PartialEq, Eq)]
 struct Import {
     line: usize,
-    name: String,
+    /// Its names, from the root: `["a", "b"]`.
+    path: Vec<String>,
 }
 
-/// How many modules hold what the file at `path` (in the crate's sources) declares: none for the
-/// root, one for `state.rs` and `state/mod.rs`, two for `state/groups.rs`.
-fn depth(path: &str) -> usize {
-    let inside = path.strip_prefix(APP).unwrap_or(path).trim_start_matches('/');
-    match inside.strip_suffix("mod.rs") {
-        Some(folder) => folder.matches('/').count(),
-        None if inside == format!("{ROOT}.rs") => 0,
-        None => inside.matches('/').count() + 1,
+/// The modules that hold what the file at `path` (in the crate's sources) declares: none for the
+/// root, `["state"]` for `state/mod.rs`, `["state", "groups"]` for `state/groups.rs`.
+fn module_of(path: &str) -> Vec<String> {
+    let path = path.strip_suffix(".rs").unwrap_or(path);
+    let path = path.strip_suffix("/mod").unwrap_or(path);
+    if path == "lib" {
+        return Vec::new();
     }
+    path.split('/').map(str::to_owned).collect()
 }
 
 /// How many modules written inside the file (`mod tests {`) hold what is at `at` in `code`: one
@@ -134,33 +80,33 @@ fn written_inside(code: &str, at: usize) -> usize {
         .count()
 }
 
-/// The first name of every path of `text` that starts at the crate's root, tests' included: they
-/// move with their module. `depth` modules hold the file's own code ([`depth`]).
-fn imports(text: &str, depth: usize) -> Vec<Import> {
+/// Every path of `text` that starts at the crate's root, tests' included: they move with their
+/// module. `module` holds the file's own code ([`module_of`]).
+fn imports(text: &str, module: &[String]) -> Vec<Import> {
     let code = code_lines(text);
-    let path = Regex::new(r"\b(crate|super)::").expect("the pattern is valid");
-    let mut imports = Vec::new();
+    let start = Regex::new(r"\b(?:crate|super)::").expect("the pattern is valid");
+    let mut found = Vec::new();
     // Where the last path read ends: a `super` inside it is part of it.
     let mut read = 0;
-    for found in path.captures_iter(&code) {
-        let start = found.get(1).expect("the group is not optional");
-        if start.start() < read {
+    for path in start.find_iter(&code) {
+        if path.start() < read {
             continue;
         }
-        let left = if start.as_str() == "crate" {
-            0
+        if path.as_str() == "crate::" {
+            read = paths(&code, path.end(), Vec::new(), &mut found);
         } else {
-            (depth + written_inside(&code, start.start())).saturating_sub(1)
-        };
-        let after = found.get(0).expect("the whole match").end();
-        let mut names = Vec::new();
-        read = names_at_the_root(&code, after, left, &mut names);
-        imports.extend(names.into_iter().map(|(at, name)| Import {
-            line: code[..at].matches('\n').count() + 1,
-            name: name.to_owned(),
-        }));
+            let mut from = module.to_vec();
+            from.extend(vec!["mod".to_owned(); written_inside(&code, path.start())]);
+            read = paths(&code, path.start(), from, &mut found);
+        }
     }
-    imports
+    found
+        .into_iter()
+        .map(|(at, path)| Import {
+            line: code[..at].matches('\n').count() + 1,
+            path,
+        })
+        .collect()
 }
 
 /// `text` without its comments nor what its strings say, nor the blanks they leave at the end of
@@ -172,168 +118,203 @@ fn code_lines(text: &str) -> String {
         .collect()
 }
 
-/// The names taken from the crate's root by what follows a `::` at `at` in `code`, when `left`
-/// more `super` climb there: one name, or those of a list, at any depth of it. Where it ends.
-fn names_at_the_root<'a>(code: &'a str, at: usize, left: usize, names: &mut Vec<(usize, &'a str)>) -> usize {
+/// The paths `code` goes on with at `at`, after those of `path`: one, or each of a list, at any
+/// depth of it; with where each ends. Where they all end.
+fn paths(code: &str, mut at: usize, mut path: Vec<String>, found: &mut Vec<(usize, Vec<String>)>) -> usize {
     let skip = |at: usize, skipped: fn(char) -> bool| {
         code[at..]
             .find(|c: char| !skipped(c))
             .map_or(code.len(), |found| at + found)
     };
-    let at = skip(at, char::is_whitespace);
-    if code[at..].starts_with('{') {
-        let mut at = at + 1;
-        loop {
-            at = skip(at, |c| c.is_whitespace() || c == ',');
-            if code[at..].starts_with('}') {
-                return at + 1;
-            }
-            if at == code.len() {
-                return at;
-            }
-            at = names_at_the_root(code, at, left, names);
-            // The rest of the path: only its start says where it is from.
-            let mut depth = 0_usize;
-            let end = code[at..].find(|c| {
-                match c {
-                    '{' => depth += 1,
-                    '}' if depth > 0 => depth -= 1,
-                    ',' | '}' if depth == 0 => return true,
-                    _ => {}
+    loop {
+        at = skip(at, char::is_whitespace);
+        if code[at..].starts_with('{') {
+            at += 1;
+            loop {
+                at = skip(at, |c| c.is_whitespace() || c == ',');
+                if at == code.len() {
+                    return at;
                 }
-                false
-            });
-            at = end.map_or(code.len(), |end| at + end);
+                if code[at..].starts_with('}') {
+                    return at + 1;
+                }
+                at = paths(code, at, path.clone(), found);
+                // What follows the path: the name it is given (`as other`), or a glob's `*`.
+                at = skip(at, |c| c != ',' && c != '}');
+            }
         }
+        let end = skip(at, |c| c.is_alphanumeric() || c == '_');
+        match &code[at..end] {
+            "super" => {
+                path.pop();
+            }
+            "self" | "" => {}
+            name => path.push(name.to_owned()),
+        }
+        if at == end || !code[end..].starts_with("::") {
+            found.push((at, path));
+            return end;
+        }
+        at = end + 2;
     }
-    let end = skip(at, |c| c.is_alphanumeric() || c == '_');
-    let name = &code[at..end];
-    if name == "super" && code[end..].starts_with("::") {
-        return names_at_the_root(code, end + 2, left.saturating_sub(1), names);
-    }
-    if left == 0 && !name.is_empty() {
-        names.push((at, name));
-    }
-    end
 }
 
-/// The names `lib.rs` re-exports, and the module each comes from: importing one from the root is
-/// importing it from its module.
-fn re_exports(lib: &str) -> BTreeMap<String, String> {
-    let re_export =
-        Regex::new(r"(?m)^pub(?:\(crate\))? use (?:crate::)?(\w+)::([^;]+);").expect("the pattern is valid");
-    // The name each path ends with, or the one it is given: not the modules on the way.
-    let exported = Regex::new(r"(?:\w+\s+as\s+)?(\w+)\s*(?:[,}]|$)").expect("the pattern is valid");
+/// The names `lib.rs` re-exports, and the path of each: importing one from the root is importing
+/// it from its module.
+fn re_exports(lib: &str) -> BTreeMap<String, Vec<String>> {
+    let re_export = Regex::new(r"(?m)^pub(?:\(crate\))? use (?:crate::)?").expect("the pattern is valid");
     let lib = code_lines(lib);
-    re_export
-        .captures_iter(&lib)
-        .flat_map(|found| {
-            let module = found[1].to_owned();
-            exported
-                .captures_iter(found.get(2).expect("the group is not optional").as_str())
-                .map(|name| (name[1].to_owned(), module.clone()))
-                .collect::<Vec<_>>()
+    let mut found = Vec::new();
+    for start in re_export.find_iter(&lib) {
+        paths(&lib, start.end(), Vec::new(), &mut found);
+    }
+    let renamed = Regex::new(r"^\w+\s+as\s+(\w+)").expect("the pattern is valid");
+    found
+        .into_iter()
+        .filter_map(|(at, path)| {
+            let name = renamed
+                .captures(&lib[at..])
+                .map_or_else(|| path.last().cloned(), |given| Some(given[1].to_owned()))?;
+            Some((name, path))
         })
         .collect()
 }
 
-/// What breaks the order `layers`, but for `known`: `sources` is each source's module, path and text.
-fn problems(layers: &[Layer], known: &[(&str, &str)], sources: &[(String, String, String)]) -> Vec<String> {
-    let listed: Vec<(&str, usize)> = layers
-        .iter()
-        .enumerate()
-        .flat_map(|(at, layer)| layer.modules.iter().map(move |module| (*module, at)))
-        .collect();
-    let place = |module: &str| listed.iter().position(|(listed, _)| *listed == module);
+/// A module of the app, as the layers see it: its layer's place in [`LAYERS`] and its name in it
+/// (the layer's own when it is whole). The root is above them all.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Module {
+    layer: Option<usize>,
+    name: String,
+}
+
+impl Module {
+    /// The module `path` leads to; `None` when it is in no layer.
+    fn at(path: &[String]) -> Option<Self> {
+        let Some(folder) = path.first() else {
+            return Some(Self {
+                layer: None,
+                name: "lib".to_owned(),
+            });
+        };
+        let layer = LAYERS.iter().position(|(name, _)| name == folder)?;
+        let name = match (LAYERS[layer].1, path.get(1)) {
+            (Within::Whole, _) | (_, None) => folder.clone(),
+            (_, Some(module)) => format!("{folder}/{module}"),
+        };
+        Some(Self {
+            layer: Some(layer),
+            name,
+        })
+    }
+}
+
+/// What breaks the order: `sources` is each source's path in the crate's sources, and its text.
+fn problems(sources: &[(String, String)]) -> Vec<String> {
     let re_exported = sources
         .iter()
-        .find(|(module, ..)| module == ROOT)
-        .map_or_else(BTreeMap::new, |(_, _, text)| re_exports(text));
-    let modules: BTreeSet<&str> = sources.iter().map(|(module, ..)| module.as_str()).collect();
+        .find(|(path, _)| path == "lib.rs")
+        .map_or_else(BTreeMap::new, |(_, text)| re_exports(text));
+    let modules: BTreeSet<Module> = sources
+        .iter()
+        .filter_map(|(path, _)| Module::at(&module_of(path)))
+        .collect();
     let mut problems = Vec::new();
-    for module in &modules {
-        if place(module).is_none() {
-            problems.push(format!(
-                "`{module}` is in no layer: list it in LAYERS (xtask/src/layers.rs), above all it imports"
-            ));
-        }
-    }
-    for (listed, _) in &listed {
-        if !modules.contains(listed) {
-            problems.push(format!("LAYERS lists `{listed}`, which is no module: remove it"));
-        }
-    }
-    let mut met = BTreeSet::new();
-    for (module, path, text) in sources {
-        let Some(from) = place(module) else { continue };
-        for Import { line, name } in imports(text, depth(path)) {
-            let target = if modules.contains(name.as_str()) {
-                name.as_str()
+    // Who imports whom in a layer that goes one way, and where first.
+    let mut within: BTreeMap<(Module, Module), String> = BTreeMap::new();
+    for (path, text) in sources {
+        let module = module_of(path);
+        let Some(from) = Module::at(&module) else {
+            problems.push(format!("{path}: in no layer: move it into the folder of one"));
+            continue;
+        };
+        for Import { line, path: names } in imports(text, &module) {
+            let folder = |names: &[String]| {
+                names
+                    .first()
+                    .is_some_and(|name| LAYERS.iter().any(|(layer, _)| layer == name))
+            };
+            // What is neither a layer nor re-exported from one is the root's own.
+            let root = Vec::new();
+            let target = if folder(&names) {
+                &names
             } else {
-                re_exported.get(&name).map_or(ROOT, String::as_str)
+                names.first().and_then(|name| re_exported.get(name)).unwrap_or(&root)
             };
-            let Some(to) = place(target).filter(|to| *to != from) else {
-                continue;
-            };
-            let why = if to < from {
-                "which is above it".to_owned()
-            } else if listed[to].1 == listed[from].1 && layers[listed[to].1].apart {
-                format!(
-                    "another of the {}, which know none of each other",
-                    layers[listed[to].1].name
-                )
-            } else {
-                continue;
-            };
-            if let Some(known) = known.iter().find(|known| **known == (module.as_str(), target)) {
-                met.insert(*known);
+            let to = Module::at(target).expect("the root, or a path into a layer");
+            if to == from {
                 continue;
             }
-            problems.push(format!(
-                "{path}:{line}: `{module}` imports `{name}` from `{target}`, {why}"
-            ));
+            let said = format!("{path}:{line}: `{}` imports `{}`", from.name, names.join("::"));
+            if to.layer < from.layer {
+                problems.push(format!("{said} from `{}`, which is above it", to.name));
+            } else if to.layer.is_some() && !modules.contains(&to) {
+                problems.push(format!("{said}, no module of its layer: import it from its own"));
+            } else if let Some(layer) = to.layer
+                && to.layer == from.layer
+            {
+                match LAYERS[layer].1 {
+                    Within::Apart => problems.push(format!(
+                        "{said}, another of the {}, which know none of each other",
+                        LAYERS[layer].0
+                    )),
+                    Within::OneWay => {
+                        within.entry((from.clone(), to)).or_insert(said);
+                    }
+                    Within::Whole => {}
+                }
+            }
         }
     }
-    for (from, to) in known.iter().filter(|known| !met.contains(*known)) {
-        problems.push(format!(
-            "`{from}` no longer imports from `{to}`: remove it from NOT_YET_CUT (xtask/src/layers.rs)"
-        ));
+    for ((from, to), said) in &within {
+        if reaches(to, from, &within) {
+            problems.push(format!("{said}, which imports it back, itself or through others"));
+        }
     }
     problems
 }
 
-/// Fails on every import that goes up, on a module in no layer, and on a [`NOT_YET_CUT`] entry
-/// that is not needed any more.
+/// Whether `from` imports `to`, itself or through others, as `imports` says.
+fn reaches(from: &Module, to: &Module, imports: &BTreeMap<(Module, Module), String>) -> bool {
+    let mut seen = BTreeSet::from([from]);
+    let mut next = vec![from];
+    while let Some(module) = next.pop() {
+        if module == to {
+            return true;
+        }
+        let imported = imports
+            .keys()
+            .filter(|(by, _)| by == module)
+            .map(|(_, imported)| imported);
+        next.extend(imported.filter(|imported| seen.insert(imported)));
+    }
+    false
+}
+
+/// Fails on every import that goes up, on two modules that import each other, on a page that
+/// imports another, and on a file in no layer.
 pub fn check_layers(root: &Path) -> Result<()> {
     let app = root.join(APP);
     let mut sources = Vec::new();
     for path in rust_files(&app)? {
         let inside = path.strip_prefix(&app).expect("under the app's sources");
-        let first = inside.iter().next().expect("a file has a name");
-        let module = Path::new(first)
-            .file_stem()
-            .expect("a file has a name")
-            .to_string_lossy()
-            .into_owned();
+        let inside = inside.to_string_lossy().replace('\\', "/");
         // The binary: another crate, which only uses the app's.
-        if module == "main" {
+        if inside == "main.rs" {
             continue;
         }
         let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        let relative = format!("{APP}/{}", inside.to_string_lossy().replace('\\', "/"));
-        sources.push((module, relative, text));
+        sources.push((inside, text));
     }
-    let problems = problems(LAYERS, NOT_YET_CUT, &sources);
+    let problems = problems(&sources);
     if problems.is_empty() {
         return Ok(());
     }
-    let mut order = String::new();
-    for layer in LAYERS {
-        let _ = write!(order, "\n    {}: {}", layer.name, layer.modules.join(", "));
-    }
+    let order: Vec<&str> = LAYERS.iter().map(|(name, _)| *name).collect();
     bail!(
-        "the app's modules import only from those after them, and the pages from none of each other \
-         (docs/architecture/app-crate.md):{order}\n{}",
+        "in {APP}, a folder imports only from those after it ({}), and a page from no other \
+         (docs/architecture/app-crate.md):\n{}",
+        order.join(", "),
         problems.join("\n")
     );
 }
@@ -342,75 +323,62 @@ pub fn check_layers(root: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn names(text: &str) -> Vec<String> {
-        imports(text, 1).into_iter().map(|import| import.name).collect()
-    }
-
-    /// `modules` in one layer, in order.
-    fn one_layer(modules: &'static [&'static str]) -> [Layer; 1] {
-        [Layer {
-            name: "app",
-            modules,
-            apart: false,
-        }]
-    }
-
-    /// `(module, text)` sources, each in a file of its module's name.
-    fn sources(sources: &[(&str, &str)]) -> Vec<(String, String, String)> {
-        sources
-            .iter()
-            .map(|(module, text)| ((*module).to_owned(), format!("{module}.rs"), (*text).to_owned()))
+    /// The paths of `text`, the code of `module` (`a/b`).
+    fn names(module: &str, text: &str) -> Vec<String> {
+        imports(text, &module_of(module))
+            .into_iter()
+            .map(|import| import.path.join("::"))
             .collect()
     }
 
-    #[test]
-    fn a_path_names_the_module_it_starts_at() {
-        assert_eq!(names("use crate::state::{Bridge, Row};"), ["state"]);
-        assert_eq!(names("let at = crate::item::short_time(at);"), ["item"]);
-        assert_eq!(
-            names("use crate::{Setup, state::{Bridge, Row}, text};"),
-            ["Setup", "state", "text"]
-        );
-        assert_eq!(names("use crate::{\n    a,\n    b::C,\n};"), ["a", "b"]);
+    fn said(sources: &[(&str, &str)]) -> Vec<String> {
+        let sources: Vec<_> = sources
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+            .collect();
+        problems(&sources)
     }
 
     #[test]
-    fn climbing_to_the_root_is_starting_there() {
-        assert_eq!(names("use super::shell::Shell;"), ["shell"]);
-        assert_eq!(names("use super::{shell::Shell, text};"), ["shell", "text"]);
+    fn a_path_is_read_from_the_root_each_of_a_list() {
+        let at = "pages/inbox.rs";
+        assert_eq!(names(at, "use crate::state::Bridge;"), ["state::Bridge"]);
+        assert_eq!(
+            names(at, "let at = crate::parts::item::time(at);"),
+            ["parts::item::time"]
+        );
+        assert_eq!(
+            names(
+                at,
+                "use crate::{\n    Setup,\n    state::{Bridge, list::{Row as Line, *}},\n    text,\n};"
+            ),
+            ["Setup", "state::Bridge", "state::list::Row", "state::list", "text"]
+        );
+    }
+
+    #[test]
+    fn climbing_is_reading_from_where_the_file_is() {
+        let at = "pages/inbox.rs";
+        assert_eq!(names(at, "use super::views::Page;"), ["pages::views::Page"]);
+        assert_eq!(
+            names(at, "use super::{views::Page, super::{shell::Shell, text}};"),
+            ["pages::views::Page", "shell::Shell", "text"]
+        );
+        assert_eq!(names("pages/views/mod.rs", "use super::super::shell;"), ["shell"]);
+        assert_eq!(names("pages/views/form.rs", "use super::Page;"), ["pages::views::Page"]);
         // The file's tests, one module down: `super` is the module itself, until they end.
-        let tests = "mod tests {\n    use super::own;\n    use super::super::shell;\n}\n";
-        assert_eq!(names(tests), ["shell"]);
-        assert_eq!(names(&format!("{tests}use super::page;\n")), ["shell", "page"]);
-        // A comment after a brace hides neither the module nor its end.
-        let commented = "mod tests { // what holds\n    use super::own;\n} // tests\nuse super::page;\n";
-        assert_eq!(names(commented), ["page"]);
-        let deep = |text| {
-            imports(text, 2)
-                .into_iter()
-                .map(|import| import.name)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(deep("use super::own;\nuse super::super::shell;"), ["shell"]);
-        assert_eq!(deep("use super::{Row, super::shell::Shell};"), ["shell"]);
-        assert_eq!(
-            deep("use super::{super::{page::{A, B}, text}, own::{C, D}, super::state};"),
-            ["page", "text", "state"]
-        );
+        let tests = "mod tests { // what holds\n    use super::own;\n    use super::super::views;\n} // tests\n";
+        assert_eq!(names(at, tests), ["pages::inbox::own", "pages::views"]);
+        assert_eq!(names(at, &format!("{tests}use super::page;\n"))[2], "pages::page");
     }
 
     #[test]
-    fn a_file_is_as_deep_as_the_modules_that_hold_it() {
-        for (path, modules) in [
-            ("lib.rs", 0),
-            ("state.rs", 1),
-            ("state/mod.rs", 1),
-            ("state/groups.rs", 2),
-            ("item/sections/mod.rs", 2),
-        ] {
-            assert_eq!(depth(path), modules, "{path}");
-            assert_eq!(depth(&format!("{APP}/{path}")), modules, "{path}");
-        }
+    fn a_file_is_in_the_modules_of_its_path() {
+        let none: [&str; 0] = [];
+        assert_eq!(module_of("lib.rs"), none);
+        assert_eq!(module_of("state/mod.rs"), ["state"]);
+        assert_eq!(module_of("pages/inbox.rs"), ["pages", "inbox"]);
+        assert_eq!(module_of("parts/item/sections/mod.rs"), ["parts", "item", "sections"]);
     }
 
     #[test]
@@ -423,13 +391,13 @@ mod tests {
             "pub(crate) fn a() {}",
             "use gargouille_ui::Tab;",
         ] {
-            assert_eq!(names(code), Vec::<String>::new(), "{code}");
+            assert_eq!(names("state/mod.rs", code), Vec::<String>::new(), "{code}");
         }
     }
 
     #[test]
     fn an_import_says_its_line_in_a_list_too() {
-        let lines: Vec<_> = imports("\nuse crate::{\n    a,\n    b,\n};\n", 1)
+        let lines: Vec<_> = imports("\nuse crate::{\n    a,\n    b,\n};\n", &[])
             .into_iter()
             .map(|import| import.line)
             .collect();
@@ -437,62 +405,86 @@ mod tests {
     }
 
     #[test]
-    fn a_module_imports_only_from_those_after_it() {
-        let layers = one_layer(&[ROOT, "page", "state"]);
-        let good = sources(&[
-            (ROOT, "use crate::page::Page;"),
-            ("page", "use crate::state::Row;"),
-            ("state", "use crate::state::own;"),
-        ]);
-        assert_eq!(problems(&layers, &[], &good), Vec::<String>::new());
-
-        let bad = sources(&[(ROOT, ""), ("page", ""), ("state", "\nuse crate::page::Page;")]);
+    fn a_layer_imports_only_from_those_below_it() {
+        let shell = ("shell/mod.rs", "use crate::pages::inbox::Inbox;");
+        let good = [
+            ("lib.rs", "use crate::shell::Shell;"),
+            shell,
+            ("pages/inbox.rs", "use crate::state::Row;"),
+            ("state/mod.rs", "use self::list::Row;"),
+        ];
+        assert_eq!(said(&good), Vec::<String>::new());
         assert_eq!(
-            problems(&layers, &[], &bad),
-            ["state.rs:2: `state` imports `page` from `page`, which is above it"]
+            said(&[shell, ("pages/inbox.rs", "\nuse crate::shell::Shell;")]),
+            ["pages/inbox.rs:2: `pages/inbox` imports `shell::Shell` from `shell`, which is above it"]
         );
-        assert_eq!(problems(&layers, &[("state", "page")], &bad), Vec::<String>::new());
+        // Through where it is, too.
+        assert_eq!(
+            said(&[shell, ("pages/inbox.rs", "use super::super::shell::Shell;")]).len(),
+            1
+        );
     }
 
     #[test]
-    fn the_modules_of_a_layer_apart_import_none_of_each_other() {
-        let layer = |name, modules, apart| Layer { name, modules, apart };
-        let layers = [
-            layer("app", &[ROOT][..], false),
-            layer("pages", &["one", "other"][..], true),
-            layer("parts", &["part", "piece"][..], false),
-        ];
-        let crossed = sources(&[
-            (ROOT, "use crate::one::One;"),
-            ("one", "use crate::{other::Other, part::Part};"),
-            ("other", "use crate::piece::Piece;"),
-            ("part", "use crate::piece::Piece;"),
-            ("piece", ""),
-        ]);
+    fn a_page_imports_no_other() {
         assert_eq!(
-            problems(&layers, &[], &crossed),
-            ["one.rs:1: `one` imports `other` from `other`, another of the pages, which know none of each other"]
+            said(&[
+                (
+                    "pages/inbox.rs",
+                    "use crate::parts::item::Panel;\nuse super::views::Page;"
+                ),
+                ("pages/views/mod.rs", "mod form;"),
+                ("pages/views/form.rs", "use super::Page;"),
+                ("parts/item/mod.rs", ""),
+            ]),
+            [
+                "pages/inbox.rs:2: `pages/inbox` imports `pages::views::Page`, another of the pages, which know none of each other"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_modules_of_a_layer_go_one_way() {
+        let menu = ("parts/item_menu.rs", "use crate::parts::images::Image;");
+        let images = ("parts/images.rs", "use crate::parts::tell::told;");
+        assert_eq!(said(&[menu, images, ("parts/tell.rs", "")]), Vec::<String>::new());
+        // Back through another: each import of the cycle is said.
+        let back = said(&[menu, images, ("parts/tell.rs", "use super::item_menu::Menu;")]);
+        assert_eq!(back.len(), 3, "{back:?}");
+        assert!(
+            back.iter()
+                .all(|said| said.ends_with("which imports it back, itself or through others")),
+            "{back:?}"
+        );
+        // The files of a layer that is one module are its own business.
+        assert_eq!(
+            said(&[("state/a.rs", "use super::b::B;"), ("state/b.rs", "use super::a::A;")]),
+            Vec::<String>::new()
         );
     }
 
     #[test]
     fn what_the_root_re_exports_is_its_modules() {
-        let layers = one_layer(&[ROOT, "page", "common"]);
-        let re_exported = sources(&[
-            (ROOT, "pub(crate) use common::{text, other};\npub struct Workspace;"),
-            ("page", "use crate::{other, text};"),
-            ("common", ""),
-        ]);
-        assert_eq!(problems(&layers, &[], &re_exported), Vec::<String>::new());
-
-        let own = sources(&[
-            (ROOT, "pub struct Workspace;"),
-            ("page", "use crate::Workspace;"),
-            ("common", ""),
-        ]);
+        let root = (
+            "lib.rs",
+            "pub(crate) use common::words::text;\npub use app::workspace::Workspace;",
+        );
+        let (words, workspace) = (("common/words.rs", ""), ("app/workspace.rs", ""));
         assert_eq!(
-            problems(&layers, &[], &own),
-            ["page.rs:1: `page` imports `Workspace` from `lib`, which is above it"]
+            said(&[root, words, workspace, ("state/mod.rs", "use crate::text;")]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            said(&[
+                root,
+                words,
+                workspace,
+                ("state/mod.rs", "use crate::{Workspace, start};")
+            ]),
+            [
+                "state/mod.rs:1: `state` imports `Workspace` from `app/workspace`, which is above it",
+                "state/mod.rs:1: `state` imports `start` from `lib`, which is above it"
+            ]
         );
     }
 
@@ -505,12 +497,21 @@ mod tests {
     }
 
     #[test]
-    fn a_link_cut_leaves_the_list_and_a_module_enters_it() {
-        let cut = sources(&[(ROOT, ""), ("page", ""), ("new", "")]);
-        let said = problems(&one_layer(&[ROOT, "page", "gone"]), &[("page", ROOT)], &cut);
-        assert_eq!(said.len(), 3, "{said:?}");
-        assert!(said[0].contains("`new` is in no layer"), "{said:?}");
-        assert!(said[1].contains("LAYERS lists `gone`"), "{said:?}");
-        assert!(said[2].contains("`page` no longer imports from `lib`"), "{said:?}");
+    fn a_file_is_in_a_layer_and_a_layer_re_exports_nothing_of_its_modules() {
+        assert_eq!(
+            said(&[("update.rs", ""), ("extra/mod.rs", "")]),
+            [
+                "update.rs: in no layer: move it into the folder of one",
+                "extra/mod.rs: in no layer: move it into the folder of one"
+            ]
+        );
+        assert_eq!(
+            said(&[
+                ("pages/mod.rs", ""),
+                ("pages/inbox.rs", ""),
+                ("shell/mod.rs", "use crate::pages::Inbox;")
+            ]),
+            ["shell/mod.rs:1: `shell` imports `pages::Inbox`, no module of its layer: import it from its own"]
+        );
     }
 }
