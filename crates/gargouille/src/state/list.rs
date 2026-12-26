@@ -9,6 +9,7 @@ use gargouille_ui::Tone;
 use gpui_kit::{App, Context, SharedString};
 
 use super::facts;
+use super::live::LiveItems;
 use super::read_at::ReadAt;
 use crate::common::links::web_url;
 use crate::common::words::{full_time, short_time};
@@ -51,6 +52,12 @@ pub struct Row {
 }
 
 impl Row {
+    /// The rows of `list`, their times said as seen now.
+    fn all(engine: &Engine, list: &InboxList) -> Vec<Self> {
+        let now = Timestamp::now();
+        list.rows.iter().map(|row| Self::from_inbox(engine, row, now)).collect()
+    }
+
     /// `row` as a list shows it, its time said as seen at `now`.
     pub(super) fn from_inbox(engine: &Engine, row: &InboxRow, now: Timestamp) -> Self {
         let item = &row.item;
@@ -96,7 +103,7 @@ pub struct LiveQuery {
     agent_sorted: bool,
     /// How many items it does not list yet: the agent is sorting them (#583).
     sorting: usize,
-    pub(super) read_at: ReadAt,
+    read_at: ReadAt,
 }
 
 impl LiveQuery {
@@ -115,10 +122,30 @@ impl LiveQuery {
     /// Shows `list`, read `at`, unless what it shows was read more recently.
     pub(super) fn apply(&mut self, engine: &Engine, at: Revision, list: &InboxList, cx: &mut Context<Self>) {
         if self.read_at.take(at) {
-            let now = Timestamp::now();
-            let rows = list.rows.iter().map(|row| Row::from_inbox(engine, row, now)).collect();
-            self.set(rows, cx);
+            self.set(Row::all(engine, list), cx);
         }
+    }
+
+    /// Shows the whole inbox, `list`, read `at`, unless what it shows was read more recently; the
+    /// items in text (`live`) change in the frame their rows do. `true` when items were learned or
+    /// forgotten there ([`LiveItems::set_rows`]).
+    pub(super) fn apply_inbox(
+        &mut self,
+        engine: &Engine,
+        at: Revision,
+        list: &InboxList,
+        live: &LiveItems,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.read_at.take(at) {
+            return false;
+        }
+        self.set_agent_sorted(list.briefs_on, cx);
+        self.set_sorting(list.sorting, cx);
+        let rows = Row::all(engine, list);
+        let references = live.set_rows(&rows, self.agent_sorted, cx);
+        self.set(rows, cx);
+        references
     }
 
     /// What it keeps.
