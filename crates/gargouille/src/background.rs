@@ -30,7 +30,8 @@ use crate::shared_notifications::SharedNotifications;
 use crate::shell::{Place, Shell};
 use crate::state::{Ask, Bridge, EngineRunner, Interrupt};
 use crate::tray::{self, TrayAction};
-use crate::{Setup, Workspace, text};
+use crate::workspace::{self, Workspace};
+use crate::{Setup, text};
 
 /// How often a running Gargouille looks for another one's request to open its window.
 const INSTANCE_POLL: Duration = Duration::from_secs(1);
@@ -462,7 +463,7 @@ impl Background {
         }
         let setup = Arc::clone(&this.read(cx).setup);
         let runner = this.read(cx).runner.clone();
-        let window = crate::open_workspace_window(setup, runner, Self::should_close, cx);
+        let window = workspace::open_window(setup, runner, Self::should_close, cx);
         let weak = this.downgrade();
         let opened = cx.spawn(async move |cx| {
             let opened = window.await.map_err(|error| SharedString::from(format!("{error:#}")));
