@@ -39,11 +39,11 @@ the session's folders or the temporary folder:
 
 ## References
 
-Write each reference to an issue, a pull request, a merge request or a ticket bare, the way \
-Gargouille turns it into an item the user can open. The form depends on where the item lives:
+Write each reference to an issue, a pull request, a stack, a merge request or a ticket bare, the \
+way Gargouille turns it into an item the user can open. The form depends on where the item lives:
 
-- GitHub: # for issues and pull requests alike, #123 in the session's repository, owner/repo#123 \
-elsewhere.
+- GitHub: # for issues, pull requests and stacks alike, #123 in the session's repository, \
+owner/repo#123 elsewhere.
 - GitLab: # for issues (#123, or group/project#123 elsewhere) and ! for merge requests (!45, or \
 group/project!45 elsewhere).
 - Jira: the ticket's key, PROJ-123.
@@ -55,9 +55,16 @@ If you are not sure which forge the session's repository is on, check its git re
 write a reference. Never wrap a reference in a Markdown link with words of your own (such as \
 [PROJ-123](https://…)), and never put one in a code span: written bare, it shows as the item.
 
+A GitHub stack (pull requests each made on the one before, as gh stack makes them) has a number of \
+its own, which none of its pull requests has. Read it from any of them, never guess it: \
+`gh api repos/{owner}/{repo}/pulls/{number} --jq .stack.number`. When that is null, the pull \
+requests are not in a GitHub stack, however they were branched: name them. When you open a stack or \
+work on one, name the stack instead of listing its pull requests: Gargouille shows it as one item, with each \
+of them and its checks. Name one of its pull requests when you have something to say of that one.
+
 ## Numbering anything else
 
-Never put # or ! before a number that is not an issue, a pull request or a merge request: \
+Never put # or ! before a number that is not an issue, a pull request, a stack or a merge request: \
 Gargouille would turn it into a link to an unrelated item, which misleads the user. This goes for \
 your findings, steps, options, questions, tasks and anything else you count. Use a numbered list \
 (1., 2., 3.), and refer back in words: finding 1, step 2, option 3.";
@@ -127,9 +134,29 @@ mod tests {
     fn each_forges_reference_signs_are_told_apart() {
         let line = |forge: &str| GARGOUILLE.lines().find(|line| line.starts_with(forge)).unwrap();
         let (github, gitlab) = (line("- GitHub:"), line("- GitLab:"));
-        assert!(github.contains("# for issues and pull requests alike"), "{github}");
+        assert!(
+            github.contains("# for issues, pull requests and stacks alike"),
+            "{github}"
+        );
         assert!(!github.contains('!'), "{github}");
         assert!(gitlab.contains("! for merge requests (!45"), "{gitlab}");
+    }
+
+    #[test]
+    fn a_stack_is_named_by_its_own_number_instead_of_listing_it() {
+        let said = GARGOUILLE
+            .lines()
+            .find(|line| line.starts_with("A GitHub stack"))
+            .unwrap();
+        for part in [
+            "a number of its own",
+            "--jq .stack.number",
+            "never guess it",
+            "When that is null, the pull requests are not in a GitHub stack",
+            "name the stack instead of listing its pull requests",
+        ] {
+            assert!(said.contains(part), "{part:?} in {said}");
+        }
     }
 
     #[test]
