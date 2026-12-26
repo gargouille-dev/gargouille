@@ -17,6 +17,7 @@
 //! from the engine's agent events, as they say it.
 
 mod agents;
+mod changing;
 mod clones;
 mod errors;
 mod facts;

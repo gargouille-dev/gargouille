@@ -31,6 +31,16 @@ impl TokenStore for Memory {
         let kept = self.holds(account);
         Box::pin(async move { Ok(kept) })
     }
+
+    fn put<'a>(&'a self, account: &'a str, secret: &'a str) -> BoxFuture<'a, gargouille_engine::Result<()>> {
+        self.kept.lock().unwrap().insert(account.to_owned(), secret.to_owned());
+        Box::pin(async { Ok(()) })
+    }
+
+    fn remove<'a>(&'a self, account: &'a str) -> BoxFuture<'a, gargouille_engine::Result<()>> {
+        self.kept.lock().unwrap().remove(account);
+        Box::pin(async { Ok(()) })
+    }
 }
 
 impl Vault for Memory {

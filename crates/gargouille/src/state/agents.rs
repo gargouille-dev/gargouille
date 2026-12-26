@@ -8,13 +8,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use futures::future::LocalBoxFuture;
+use futures::channel::oneshot;
 use gargouille_engine::{AgentConfig, AgentsConfig, AgentsFile, Engine, EnvValue, secret_account};
 use gargouille_model::agent::CheckedAgent;
 use gargouille_platform::Programs;
 use gpui_kit::{App, AsyncApp, Context, Entity, SharedString, Subscription, Task};
 
 use super::Bridge;
+use super::changing::{Changing, Turns};
 use crate::setup::{Vault, off_the_ui};
 use crate::text;
 
@@ -40,8 +41,8 @@ pub(crate) enum Unwritten {
     Left(SharedString),
 }
 
-/// What a change of an agent's variables ends with. It is made whether this is waited for or not.
-pub(crate) type Writing = LocalBoxFuture<'static, Result<(), Unwritten>>;
+/// What a change of an agent's variables ends with.
+pub(crate) type Writing = Changing<Unwritten>;
 
 /// The coding agents, shared by every settings page.
 pub struct AgentsStore {
@@ -65,9 +66,8 @@ pub struct AgentsStore {
     checks: HashMap<String, AgentCheck>,
     /// The checks in flight, by agent; a new one replaces (cancels) the last.
     checking: HashMap<String, Task<()>>,
-    /// The last of the agents' variables to write, or of their secrets to read: it waits for the
-    /// one before ([`Self::in_turn`]).
-    last_turn: Option<Task<()>>,
+    /// The changes of the agents' variables, and the reads of their secrets: one after the other.
+    turns: Turns,
     /// The secrets the user asked to see, being read, by keychain account.
     reading: HashSet<String>,
     /// The secrets the user asked to see, by keychain account: read then, dropped once hidden, or
@@ -102,7 +102,7 @@ impl AgentsStore {
             refreshing: None,
             checks: HashMap::new(),
             checking: HashMap::new(),
-            last_turn: None,
+            turns: Turns::default(),
             reading: HashSet::new(),
             shown_secrets: HashMap::new(),
             sessions_changes: None,
@@ -406,31 +406,16 @@ impl AgentsStore {
 
     // What an agent's variables are, and its secrets: written in turn.
 
-    /// Does `work` once what was asked before is done, to its end: whoever asked may go meanwhile
-    /// (a dialog closed, its window), only the answer is lost. The keychain answers when it wants
-    /// (the user may be asked to unlock it), so two changes of a variable that did not wait for
-    /// each other could leave `agents.toml` naming a secret the keychain no longer has.
+    /// Does `work` in its turn: a change that did not wait for the one before could leave
+    /// `agents.toml` naming a secret the keychain no longer has.
     fn in_turn(
         &mut self,
         work: impl AsyncFnOnce(Entity<Self>, &mut AsyncApp) -> Result<(), Unwritten> + 'static,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Writing {
-        let before = self.last_turn.take();
-        let (answer, answered) = futures::channel::oneshot::channel();
-        // Held by its own turn until it ends, whoever else lets go of it.
-        let store = cx.entity();
-        self.last_turn = Some(cx.spawn(async move |_, cx| {
-            if let Some(before) = before {
-                before.await;
-            }
-            let _ = answer.send(work(store, cx).await);
-        }));
-        Box::pin(async move {
-            // Never answered: Gargouille is closing.
-            answered
-                .await
-                .unwrap_or_else(|error| Err(Unwritten::File(error.to_string().into())))
-        })
+        // Never answered: Gargouille is closing.
+        let lost = Err(Unwritten::File(oneshot::Canceled.to_string().into()));
+        self.turns.take(work, lost, cx)
     }
 
     /// Removes the secrets the keychain keeps under `accounts`, no longer named by `agents.toml`,

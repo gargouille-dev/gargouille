@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use super::components::column;
 use crate::state::{ProviderCheck, ProvidersStore};
-use crate::tell::told_later;
+use crate::tell::{once, told, told_later};
 use crate::text;
 
 /// The API forms in the order they are shown, as the mockups show them: Anthropic's first.
@@ -261,7 +261,7 @@ struct ProviderForm {
     error: Option<SharedString>,
     tested: Option<Tested>,
     testing: Option<Task<()>>,
-    saving: Option<Task<()>>,
+    saving: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -337,7 +337,7 @@ impl ProviderForm {
 /// Tests the provider `form` describes, as it is; nothing is written, unless it is a provider
 /// already saved tested as it is (the engine then records the forms it found).
 fn test(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
-    if form.read(cx).testing.is_some() || form.read(cx).saving.is_some() {
+    if form.read(cx).testing.is_some() || form.read(cx).saving {
         return;
     }
     let Some(described) = form.update(cx, |form, cx| form.described(false, cx)) else {
@@ -388,7 +388,7 @@ fn test(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
 /// Saves the provider `form` describes through the engine (its key to the keychain), then closes
 /// the dialog; or says why not, the dialog staying open.
 fn submit(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
-    if form.read(cx).saving.is_some() {
+    if form.read(cx).saving {
         return;
     }
     let Some(described) = form.update(cx, |form, cx| form.described(true, cx)) else {
@@ -420,27 +420,34 @@ fn submit(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
     });
     // Gone: Gargouille is closing.
     let Ok(saving) = saving else { return };
-    let weak = form.downgrade();
-    let task = window.spawn(cx, async move |cx| {
-        let saved = saving.await;
-        let _ = cx.update(|window, cx| {
-            let dialog = weak.update(cx, |form, cx| {
-                form.saving = None;
-                form.error = saved.as_ref().err().cloned();
-                cx.notify();
-                form.dialog.clone()
-            });
-            if let (Ok(()), Ok(dialog)) = (saved, dialog) {
-                dialog.close(window, cx);
-            }
-            window.refresh();
-        });
-    });
     form.update(cx, |form, cx| {
-        form.saving = Some(task);
+        form.saving = true;
         cx.notify();
     });
     window.refresh();
+    let weak = form.downgrade();
+    once(
+        saving,
+        move |saved, window, cx| {
+            let error = saved.as_ref().err().cloned();
+            let dialog = weak.update(cx, |form, cx| {
+                form.saving = false;
+                form.error = error;
+                cx.notify();
+                form.dialog.clone()
+            });
+            match dialog {
+                Ok(dialog) if saved.is_ok() => dialog.close(window, cx),
+                Ok(_) => window.refresh(),
+                // Closed meanwhile: what went wrong is told all the same.
+                Err(_) => {
+                    told(saved, window, cx);
+                }
+            }
+        },
+        window,
+        cx,
+    );
 }
 
 /// Which field has the focus when the dialog opens.
@@ -522,7 +529,7 @@ fn open_form(providers: &Entity<ProvidersStore>, mode: Mode, focus: Focus, windo
             error: None,
             tested: None,
             testing: None,
-            saving: None,
+            saving: false,
             dialog: DialogHandle::default(),
             _subscriptions: subscriptions,
         }
@@ -537,7 +544,7 @@ fn open_form(providers: &Entity<ProvidersStore>, mode: Mode, focus: Focus, windo
     let opened = form.clone();
     let dialog = open_dialog(window, cx, move |_, cx| {
         let (body, save) = (form.clone(), form.clone());
-        let saving = form.read(cx).saving.is_some();
+        let saving = form.read(cx).saving;
         let dialog = Dialog::new(title.clone());
         let dialog = if editing {
             dialog
