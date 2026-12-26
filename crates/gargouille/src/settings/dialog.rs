@@ -20,7 +20,7 @@ use gpui_kit::{
 use super::matching::Query;
 use super::navigation::Place;
 use super::page::SettingsPageView;
-use super::pages::{AgentPage, AgentsPage, ProvidersPage};
+use super::pages::{AgentPage, AgentsPage, ConnectionPage, ConnectionsPage, ProvidersPage};
 use super::search::Results;
 use super::{Section, Settings, SettingsPage};
 use crate::text;
@@ -240,12 +240,12 @@ impl SettingsDialog {
 
     /// Shows `page`: its view is made, what it shows asked to the running engine.
     fn turn_to(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.update(cx, |settings, cx| settings.shown(&page, cx));
         // Its own: another page may have had the same setting marked.
         self.found = cx.new(|_| FoundState::new());
-        let (agents, providers, app, data) = {
+        let (connections, agents, providers, app, data) = {
             let settings = self.settings.read(cx);
             (
+                settings.connections.clone(),
                 settings.agents.clone(),
                 settings.providers.clone(),
                 settings.app.clone(),
@@ -254,6 +254,12 @@ impl SettingsDialog {
         };
         let (settings, open, found) = (&self.settings, Self::opener(&cx.entity()), self.found.clone());
         self.view = Some(match &page {
+            SettingsPage::Section(Section::Connections) => {
+                cx.new(|cx| ConnectionsPage::new(connections, open, found, cx)).into()
+            }
+            SettingsPage::Connection(id) => cx
+                .new(|cx| ConnectionPage::new(connections, id.clone(), found, cx))
+                .into(),
             SettingsPage::Section(Section::Agents) => {
                 cx.new(|cx| AgentsPage::new(agents, app, data, open, found, cx)).into()
             }
@@ -263,8 +269,8 @@ impl SettingsDialog {
             SettingsPage::Agent(id) => cx
                 .new(|cx| AgentPage::new(agents, &providers, id.clone(), found, cx))
                 .into(),
-            _ => cx
-                .new(|cx| SettingsPageView::new(settings.clone(), page.clone(), open, found, window, cx))
+            SettingsPage::Section(Section::Appearance | Section::Notifications) => cx
+                .new(|cx| SettingsPageView::new(settings.clone(), page.clone(), found, window, cx))
                 .into(),
         });
         self.page = page;
@@ -272,7 +278,7 @@ impl SettingsDialog {
     }
 
     /// The settings changed: the tree says what they say, the section stands for a page that is
-    /// gone, and a new engine is asked for what the page shows.
+    /// gone. A page asks a new engine for what it shows.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (rows, gone) = {
             let settings = self.settings.read(cx);
@@ -296,8 +302,6 @@ impl SettingsDialog {
             } else {
                 self.page = section;
             }
-        } else if self.is_open() {
-            self.settings.update(cx, |settings, cx| settings.shown(&self.page, cx));
         }
     }
 

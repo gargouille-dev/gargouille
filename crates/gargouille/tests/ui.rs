@@ -9526,6 +9526,41 @@ fn a_form_dismissed_while_it_saves_leaves_the_settings_open(cx: &mut TestAppCont
     assert_eq!(settings_title(cx, window).as_deref(), Some("example.com"));
 }
 
+/// The keychain keeps the token whether the form is there or not: the engine starts again on it.
+#[gpui_kit::test]
+fn a_token_whose_form_is_dismissed_while_it_saves_is_used(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let vault = Arc::new(SlowVault::default());
+    vault.open();
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, TOKEN_SOURCES)).ok().unwrap();
+    setup.vault = Arc::clone(&vault) as Arc<dyn Vault>;
+    let (window, workspace) = open_settings(cx, Arc::new(setup));
+    open_connection(cx, window, "fake");
+    wait_until(cx, window, |window, _| {
+        vault.waiting() == 0 && window.try_find("write-token-replace").is_some()
+    });
+    let before = engine_of(cx, &workspace);
+    click(cx, window, "write-token-replace");
+    wait_until(cx, window, |window, _| window.try_find("token-input").is_some());
+    type_in(cx, window, "token-input", "new");
+
+    vault.shut();
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        let save = window.try_find(dialog_action(1));
+        vault.waiting() > 0 && save.is_some_and(|save| save.label() == Some("Saving…"))
+    });
+    press(cx, window, "escape");
+    wait_until(cx, window, |window, _| window.try_find("token-input").is_none());
+    assert_eq!(engine_of(cx, &workspace), before, "not kept yet");
+    vault.open();
+    let workspace = workspace.clone();
+    wait_until(cx, window, move |_, cx| {
+        let now = workspace.read(cx).engine().map(|engine| Arc::as_ptr(engine) as usize);
+        now.is_some() && now != before
+    });
+}
+
 /// A connection with a token, as the add dialog writes it.
 const TOKEN_SOURCES: &str =
     "version = 1\n\n[[connection]]\nid = \"fake\"\nkind = \"fake\"\nurl = \"https://example.com\"\n";

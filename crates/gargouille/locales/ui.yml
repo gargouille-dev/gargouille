@@ -1376,6 +1376,8 @@ settings.token.stored:
   en: token in the keychain
 settings.token.missing:
   en: No token in the keychain
+settings.token.saving:
+  en: Saving…
 settings.token.replace:
   en: Replace token…
 settings.token.replace.title:

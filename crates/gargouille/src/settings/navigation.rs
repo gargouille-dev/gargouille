@@ -4,8 +4,9 @@
 use gargouille_ui::TreeRow;
 use gpui_kit::{App, SharedString};
 
+use super::components::host;
 use super::setting::Setting;
-use super::{Settings, appearance_page, host, notifications_page, page, pages};
+use super::{Settings, appearance_page, notifications_page, pages};
 use crate::text;
 
 /// A section of the settings.
@@ -223,7 +224,7 @@ impl Settings {
             SettingsPage::Section(Section::Appearance) => appearance_page::SETTINGS.to_vec(),
             SettingsPage::Section(Section::Notifications) => notifications_page::SETTINGS.to_vec(),
             SettingsPage::Connection(id) => self.connections.read(cx).get(id).map_or_else(Vec::new, |connection| {
-                page::settings_of(self.connections.read(cx), connection)
+                pages::connection_settings(self.connections.read(cx), connection)
             }),
             SettingsPage::Agent(id) => pages::agent_settings(self.agents.read(cx), id),
         }

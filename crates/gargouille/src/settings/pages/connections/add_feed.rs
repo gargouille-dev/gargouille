@@ -13,15 +13,14 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, WeakEntity, Window, div};
 
-use super::components::{column, field_row};
-use super::host;
 use crate::common::words::id_from;
+use crate::settings::components::{column, field_row, host};
 use crate::state::{AccountCheck, ConnectionsStore};
 use crate::{Setup, text};
 
 /// A choice whose label is not its value: a feed kind's label and id.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Choice {
+struct Choice {
     value: SharedString,
     title: SharedString,
     /// Marked experimental: it rests on what its source does not promise to keep.
@@ -204,7 +203,7 @@ impl FeedForm {
 
 /// Opens the "add a feed" dialog for connection `id`; once added, the feed is in `sources.toml`
 /// and the engine starts again on it.
-pub fn add_feed(connections: &Entity<ConnectionsStore>, id: &str, window: &mut Window, cx: &mut App) {
+pub(super) fn add_feed(connections: &Entity<ConnectionsStore>, id: &str, window: &mut Window, cx: &mut App) {
     let (setup, connection, login) = {
         let connections = connections.read(cx);
         let login = match connections.check_of(id) {
