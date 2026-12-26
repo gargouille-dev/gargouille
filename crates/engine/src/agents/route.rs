@@ -16,15 +16,17 @@
 //! the session, saying why: never a silent fallback to the agent's own sign-in, which would send
 //! the user's work through another account than the one chosen.
 
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use gargouille_agent::Connection;
-use gargouille_llm::{ApiForm, ApiKey, ProviderConfig, account};
+use gargouille_llm::{ApiForm, ApiKey, ProviderConfig};
 use gargouille_model::agent::{
     AgentProvider, AgentReport, HeaderValue, ModelAccess, ProviderAccess, ProviderForm, ProviderSetting,
 };
 
-use super::AgentConfig;
+use super::{AgentConfig, AgentsConfig};
+use crate::providers::UsedBy;
 use crate::{Error, Result, Shared};
 
 /// How long an agent may take to answer `providers/set` (it lists the provider's models
@@ -85,29 +87,14 @@ fn unusable(agent: &AgentConfig, provider: &str, why: impl Into<String>) -> Erro
     }
 }
 
-/// The provider `id` of `providers.toml`, and its key.
-/// Read under the providers' lock, as one change left them: never a URL with the key of another
-/// (an edit replaces the key, then the file).
-async fn configured(shared: &Shared, agent: &AgentConfig, id: &str) -> Result<(ProviderConfig, Option<ApiKey>)> {
-    let _changing = shared.providers_lock.lock().await;
-    let config = crate::providers::config(shared).await?;
-    let provider = config
-        .provider(id)
-        .cloned()
-        .ok_or_else(|| unusable(agent, id, "it is not in providers.toml"))?;
-    let key = shared
-        .tokens
-        .get(&account(id))
-        .await?
-        .filter(|key| !key.is_empty())
-        .map(ApiKey::from);
-    Ok((provider, key))
-}
-
 /// What `agent` (which said `report`) is to be set to: `None` for its own sign-in.
 async fn resolve(shared: &Shared, agent: &AgentConfig, report: &AgentReport) -> Result<Option<Resolved>> {
     let Some(id) = &agent.provider else { return Ok(None) };
-    let (provider, key) = configured(shared, agent, id).await?;
+    let (provider, key) = shared
+        .providers
+        .configured(id)
+        .await?
+        .ok_or_else(|| unusable(agent, id, "it is not in providers.toml"))?;
     // As when Gargouille reaches it itself: a key goes over HTTPS, or to this machine.
     if key.is_some() && !gargouille_source::http::key_may_go_to(&provider.url) {
         return Err(unusable(
@@ -225,7 +212,9 @@ pub(super) async fn access(shared: &Shared, agent: &str, connection: &Connection
     let resolved = match resolve(shared, config, report).await {
         Ok(resolved) => resolved,
         Err(error) => {
-            let name = crate::providers::config(shared)
+            let name = shared
+                .providers
+                .config()
                 .await
                 .ok()
                 .and_then(|providers| providers.provider(id).map(|provider| provider.name.clone()))
@@ -251,7 +240,7 @@ pub(super) async fn access(shared: &Shared, agent: &str, connection: &Connection
     let models = if failure.is_some() {
         Vec::new()
     } else {
-        let listing = gargouille_llm::probe(shared.llm.as_ref(), &resolved.provider.url, resolved.key.as_ref()).await;
+        let listing = shared.providers.probe(&resolved.provider, resolved.key.as_ref()).await;
         match listing.form(form) {
             gargouille_llm::FormTest::Speaks { models } => models.clone(),
             _ => Vec::new(),
@@ -266,15 +255,18 @@ pub(super) async fn access(shared: &Shared, agent: &str, connection: &Connection
     }))
 }
 
-/// The names of the agents reaching their model through provider `id`.
-pub(crate) fn users(shared: &Shared, id: &str) -> Vec<String> {
-    shared
-        .agents()
-        .agents
-        .iter()
-        .filter(|agent| agent.provider.as_deref() == Some(id))
-        .map(|agent| agent.name.clone())
-        .collect()
+/// What says which of `agents` reach their model through a provider: removed under them, they would
+/// stop starting.
+pub(crate) fn through_provider(agents: Arc<RwLock<Arc<AgentsConfig>>>) -> UsedBy {
+    Box::new(move |id| {
+        let agents = agents.read().unwrap_or_else(PoisonError::into_inner);
+        agents
+            .agents
+            .iter()
+            .filter(|agent| agent.provider.as_deref() == Some(id))
+            .map(|agent| agent.name.clone())
+            .collect()
+    })
 }
 
 #[cfg(test)]

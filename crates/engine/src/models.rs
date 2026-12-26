@@ -6,15 +6,12 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
-use gargouille_llm::{
-    ApiKey, Call, CallError, DEFAULT_MAX_TOKENS, DEFAULT_TIMEOUT, ModelChoice, Prompt, Role, Schema, account,
-    authorization,
-};
+use gargouille_llm::{Call, CallError, DEFAULT_MAX_TOKENS, DEFAULT_TIMEOUT, ModelChoice, Prompt, Role, Schema};
 use gargouille_model::Timestamp;
 use gargouille_store::{NewLlmCall, NewPrice, SpendRow};
 use serde_json::Value;
 
-use crate::{Error, Result, Shared, providers};
+use crate::{Error, Result, Shared};
 
 /// The engine's timer.
 struct Tokio;
@@ -26,12 +23,12 @@ impl gargouille_llm::Clock for Tokio {
 }
 
 pub(crate) async fn model(shared: &Shared, role: Role) -> Result<Option<ModelChoice>> {
-    let config = providers::config(shared).await?;
+    let config = shared.providers.config().await?;
     Ok(config.models.for_role(role).cloned())
 }
 
 pub(crate) async fn complete(shared: Arc<Shared>, role: Role, prompt: Prompt, schema: Schema) -> Result<Value> {
-    let config = providers::config(&shared).await?;
+    let config = shared.providers.config().await?;
     let choice = config.models.for_role(role).cloned().ok_or(Error::NoModel(role))?;
     call(&shared, role, &choice, prompt, schema).await.result
 }
@@ -63,11 +60,11 @@ async fn ask(
     prompt: Prompt,
     schema: Schema,
 ) -> Result<(Result<Value>, Option<i64>)> {
-    let config = providers::config(shared).await?;
     // `[models]` names only providers of the file: one that is not is left out when read.
-    let provider = config
-        .provider(&choice.provider)
-        .cloned()
+    let (provider, key) = shared
+        .providers
+        .configured(&choice.provider)
+        .await?
         .ok_or_else(|| Error::UnknownProvider(choice.provider.clone()))?;
     let form = choice.form_for(&provider).ok_or_else(|| {
         Error::Config(format!(
@@ -75,10 +72,9 @@ async fn ask(
             provider.id
         ))
     })?;
-    let key = providers::given(shared.tokens.get(&account(&provider.id)).await?.map(ApiKey::from));
     let transport = shared
-        .llm
-        .connect(&provider.url, key.as_ref().map(|key| authorization(form, key)))
+        .providers
+        .connect(&provider, form, key.as_ref())
         .map_err(|error| {
             let message = error.to_string();
             let message = match &key {

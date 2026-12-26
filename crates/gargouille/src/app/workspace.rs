@@ -330,9 +330,9 @@ impl Workspace {
     fn set_engine(&self, bridge: Option<&Entity<Bridge>>, cx: &mut Context<Self>) {
         self.agents
             .update(cx, |agents, cx| agents.set_engine(bridge.cloned(), cx));
-        let engine = bridge.map(|bridge| Arc::clone(bridge.read(cx).engine()));
+        let running = bridge.map(|bridge| bridge.read(cx).engine().providers());
         self.providers
-            .update(cx, |providers, cx| providers.set_engine(engine, cx));
+            .update(cx, |providers, cx| providers.set_engine(running, cx));
         self.connections
             .update(cx, |connections, cx| connections.set_engine(bridge.cloned(), cx));
     }

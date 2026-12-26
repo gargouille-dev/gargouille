@@ -1,4 +1,4 @@
-//! Signing in to a known provider (OpenRouter) through the engine: the test plays the browser coming back to the
+//! Signing in to a known provider (OpenRouter): the test plays the browser coming back to the
 //! loopback listener, OpenRouter answers from a recording, the key goes to a fake keychain. No
 //! network beyond this machine, no real key.
 
@@ -14,7 +14,7 @@ use gargouille_source::replay::{ok, status};
 use sha2::{Digest as _, Sha256};
 
 use super::TempDir;
-use super::providers::{Keys, Provider, start};
+use super::providers::{Alone, Keys, Provider, alone};
 use crate::{Error, SignInStarted};
 
 const KEY: &str = "sk-or-v1-s3cret";
@@ -74,9 +74,9 @@ fn a_sign_in_stores_the_key_openrouter_gives_for_the_browsers_code() {
     let dir = TempDir::new();
     let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));
     exchanged(&provider);
-    let engine = start(&dir, &provider, &keys);
+    let alone = alone(&dir, &provider, &keys);
 
-    let sign_in = block_on(engine.sign_in_provider("openrouter".into())).unwrap();
+    let sign_in = block_on(alone.providers.sign_in("openrouter".into())).unwrap();
     let asked = asked(&sign_in);
     // Another page of this machine cannot end the sign-in with a code of its own.
     assert_eq!(browse(asked.port, "/callback?code=theirs"), "HTTP/1.1 404 Not Found");
@@ -108,7 +108,7 @@ fn a_sign_in_stores_the_key_openrouter_gives_for_the_browsers_code() {
         "the exchange carries no key"
     );
 
-    let listed = block_on(engine.providers()).unwrap();
+    let listed = block_on(alone.providers.list()).unwrap();
     let [configured] = listed.as_slice() else {
         panic!("{listed:?}")
     };
@@ -131,7 +131,7 @@ fn a_sign_in_stores_the_key_openrouter_gives_for_the_browsers_code() {
     assert!(text.contains("sign_in = \"openrouter\""), "{text}");
 
     // Where its owner revokes it: named by its hash, never by the key.
-    let page = block_on(engine.provider_key_page("openrouter".into()))
+    let page = block_on(alone.providers.key_page("openrouter".into()))
         .unwrap()
         .unwrap();
     let hash = Sha256::digest(KEY.as_bytes())
@@ -148,8 +148,8 @@ fn a_key_typed_over_a_sign_ins_is_no_longer_signed_in() {
     let dir = TempDir::new();
     let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));
     exchanged(&provider);
-    let engine = start(&dir, &provider, &keys);
-    let sign_in = block_on(engine.sign_in_provider("openrouter".into())).unwrap();
+    let alone = alone(&dir, &provider, &keys);
+    let sign_in = block_on(alone.providers.sign_in("openrouter".into())).unwrap();
     let asked = asked(&sign_in);
     browse(asked.port, &format!("/callback?code=c0de&state={}", asked.state));
     block_on(sign_in.done).unwrap();
@@ -159,27 +159,27 @@ fn a_key_typed_over_a_sign_ins_is_no_longer_signed_in() {
         url: "https://openrouter.ai/api".into(),
         forms: vec![crate::ApiForm::OpenAi],
     };
-    let signed_in = |engine: &crate::Engine| block_on(engine.providers()).unwrap()[0].provider.sign_in.clone();
+    let signed_in = |alone: &Alone| block_on(alone.providers.list()).unwrap()[0].provider.sign_in.clone();
 
     // Renamed: still the sign-in's key.
-    block_on(engine.edit_provider(renamed("Mine"), crate::KeyChange::Keep)).unwrap();
-    assert_eq!(signed_in(&engine).as_deref(), Some("openrouter"));
+    block_on(alone.providers.edit(renamed("Mine"), crate::KeyChange::Keep)).unwrap();
+    assert_eq!(signed_in(&alone).as_deref(), Some("openrouter"));
 
-    block_on(engine.edit_provider(
+    block_on(alone.providers.edit(
         renamed("Mine"),
         crate::KeyChange::Replace(crate::ApiKey::new("sk-typed")),
     ))
     .unwrap();
-    assert_eq!(signed_in(&engine), None);
-    assert_eq!(block_on(engine.provider_key_page("openrouter".into())).unwrap(), None);
+    assert_eq!(signed_in(&alone), None);
+    assert_eq!(block_on(alone.providers.key_page("openrouter".into())).unwrap(), None);
 }
 
 #[test]
 fn only_a_known_provider_with_a_sign_in_signs_in() {
     let dir = TempDir::new();
     let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));
-    let engine = start(&dir, &provider, &keys);
-    let error = block_on(engine.sign_in_provider("acme".into())).unwrap_err();
+    let alone = alone(&dir, &provider, &keys);
+    let error = block_on(alone.providers.sign_in("acme".into())).unwrap_err();
     assert!(matches!(error, Error::SignIn(_)), "{error}");
 }
 
@@ -188,9 +188,9 @@ fn a_connection_that_says_nothing_does_not_hold_the_browsers() {
     let dir = TempDir::new();
     let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));
     exchanged(&provider);
-    let engine = start(&dir, &provider, &keys);
+    let alone = alone(&dir, &provider, &keys);
 
-    let sign_in = block_on(engine.sign_in_provider("openrouter".into())).unwrap();
+    let sign_in = block_on(alone.providers.sign_in("openrouter".into())).unwrap();
     let asked = asked(&sign_in);
     // A browser's spare connection, opened first and silent.
     let _spare = std::net::TcpStream::connect(("127.0.0.1", asked.port)).unwrap();
@@ -218,14 +218,14 @@ fn signing_in_again_replaces_the_key_of_the_provider_at_openrouters_url() {
         .unwrap()
         .insert("provider/mine".into(), "sk-or-old".into());
     exchanged(&provider);
-    let engine = start(&dir, &provider, &keys);
+    let alone = alone(&dir, &provider, &keys);
 
-    let sign_in = block_on(engine.sign_in_provider("openrouter".into())).unwrap();
+    let sign_in = block_on(alone.providers.sign_in("openrouter".into())).unwrap();
     let asked = asked(&sign_in);
     browse(asked.port, &format!("/callback?code=c0de&state={}", asked.state));
     assert_eq!(block_on(sign_in.done).unwrap(), "mine");
 
-    let listed = block_on(engine.providers()).unwrap();
+    let listed = block_on(alone.providers.list()).unwrap();
     assert_eq!(
         listed
             .iter()
@@ -249,9 +249,9 @@ fn an_id_taken_by_another_provider_is_left_to_it() {
     )
     .unwrap();
     exchanged(&provider);
-    let engine = start(&dir, &provider, &keys);
+    let alone = alone(&dir, &provider, &keys);
 
-    let sign_in = block_on(engine.sign_in_provider("openrouter".into())).unwrap();
+    let sign_in = block_on(alone.providers.sign_in("openrouter".into())).unwrap();
     let asked = asked(&sign_in);
     browse(asked.port, &format!("/callback?code=c0de&state={}", asked.state));
     assert_eq!(block_on(sign_in.done).unwrap(), "openrouter-2");
@@ -267,14 +267,14 @@ fn a_code_openrouter_refuses_stores_nothing() {
     let dir = TempDir::new();
     let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));
     provider.openai.on(Method::Post, "/v1/auth/keys", status(403));
-    let engine = start(&dir, &provider, &keys);
+    let alone = alone(&dir, &provider, &keys);
 
-    let sign_in = block_on(engine.sign_in_provider("openrouter".into())).unwrap();
+    let sign_in = block_on(alone.providers.sign_in("openrouter".into())).unwrap();
     let asked = asked(&sign_in);
     browse(asked.port, &format!("/callback?code=expired&state={}", asked.state));
     let error = block_on(sign_in.done).unwrap_err();
     assert!(matches!(error, Error::SignIn(_)), "{error}");
-    assert_eq!(block_on(engine.providers()).unwrap().len(), 0);
+    assert_eq!(block_on(alone.providers.list()).unwrap().len(), 0);
     assert!(keys.0.lock().unwrap().is_empty());
 }
 
@@ -282,9 +282,9 @@ fn a_code_openrouter_refuses_stores_nothing() {
 fn a_sign_in_given_up_stops_listening() {
     let dir = TempDir::new();
     let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));
-    let engine = start(&dir, &provider, &keys);
+    let alone = alone(&dir, &provider, &keys);
 
-    let sign_in = block_on(engine.sign_in_provider("openrouter".into())).unwrap();
+    let sign_in = block_on(alone.providers.sign_in("openrouter".into())).unwrap();
     let port = asked(&sign_in).port;
     drop(sign_in);
     let closed = (0..100).any(|_| {

@@ -284,12 +284,12 @@ fn a_provider_agents_use_cannot_be_removed_and_one_gone_stops_their_sessions() {
         Some("company"),
     );
 
-    let refused = block_on(engine.remove_provider("company".into())).unwrap_err();
+    let refused = block_on(engine.providers().remove("company".into())).unwrap_err();
     assert!(
         matches!(&refused, Error::ProviderInUse { agents, .. } if agents == &["Fake".to_owned()]),
         "{refused:?}"
     );
-    assert_eq!(block_on(engine.providers()).unwrap().len(), 1, "still there");
+    assert_eq!(block_on(engine.providers().list()).unwrap().len(), 1, "still there");
 
     // Taken out of the file by hand: the agent's sessions do not start, and say why.
     std::fs::write(dir.0.join("providers.toml"), "version = 1\n").unwrap();
@@ -404,7 +404,7 @@ fn the_provider_and_its_key_are_read_as_one_change_left_them() {
     let engine = Arc::new(engine);
 
     // A change to the provider holds the lock: the agent's provider waits for it to end.
-    let changing = block_on(engine.shared.providers_lock.lock());
+    let changing = block_on(engine.shared.providers.hold());
     let starting = std::thread::spawn({
         let (engine, dir) = (Arc::clone(&engine), dir.0.clone());
         move || start(&engine, &dir).map(|_| ())

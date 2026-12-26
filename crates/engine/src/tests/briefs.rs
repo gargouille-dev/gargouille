@@ -1348,8 +1348,8 @@ fn a_model_chosen_briefs_at_once_and_none_stops_it() {
         form: Some(crate::ApiForm::Anthropic),
         max_tokens: None,
     };
-    block_on(engine.set_model(None, Some(chosen.clone()))).unwrap();
-    assert_eq!(block_on(engine.models()).unwrap().default, Some(chosen));
+    block_on(engine.providers().set_model(None, Some(chosen.clone()))).unwrap();
+    assert_eq!(block_on(engine.providers().models()).unwrap().default, Some(chosen));
     let text = std::fs::read_to_string(dir.0.join("providers.toml")).unwrap();
     assert!(
         text.contains(
@@ -1364,7 +1364,7 @@ fn a_model_chosen_briefs_at_once_and_none_stops_it() {
     super::eventually(|| row(&engine, 1).brief.unwrap().written.is_some());
     assert_eq!(provider.anthropic.sent().len(), 1);
 
-    block_on(engine.set_model(None, None)).unwrap();
+    block_on(engine.providers().set_model(None, None)).unwrap();
     assert!(!block_on(engine.briefs_on()).unwrap());
     let text = std::fs::read_to_string(dir.0.join("providers.toml")).unwrap();
     assert!(!text.contains("[models]"), "{text}");
@@ -1378,7 +1378,7 @@ fn a_model_chosen_briefs_at_once_and_none_stops_it() {
         max_tokens: None,
     };
     assert!(matches!(
-        block_on(engine.set_model(Some(crate::Role::Brief), Some(unknown))),
+        block_on(engine.providers().set_model(Some(crate::Role::Brief), Some(unknown))),
         Err(crate::Error::UnknownProvider(id)) if id == "gone"
     ));
 }
@@ -1401,9 +1401,9 @@ fn removing_a_provider_tells_the_models_changed_only_when_it_had_one() {
         })
     };
 
-    block_on(engine.remove_provider("other".into())).unwrap();
+    block_on(engine.providers().remove("other".into())).unwrap();
     assert!(!models_told(&mut changes), "no model named it: nothing to brief again");
-    block_on(engine.remove_provider("company".into())).unwrap();
+    block_on(engine.providers().remove("company".into())).unwrap();
     assert!(models_told(&mut changes), "its model went with it");
     assert!(!block_on(engine.briefs_on()).unwrap());
 }
