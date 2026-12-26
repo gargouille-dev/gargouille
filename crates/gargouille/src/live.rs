@@ -57,7 +57,8 @@ impl ItemDirectory for AppDirectory {
     }
 
     /// A click on the item where it is named: shown in the active tab's margin when it lists it,
-    /// otherwise in its tab ([`Shell::show_item`]), at what its link points at in it.
+    /// otherwise in its tab ([`Shell::show_item`]), at what its link points at in it; in its review
+    /// when that is on the code.
     fn open(&self, key: &ItemKey, link: Option<&ItemLink>, window: &mut Window, cx: &mut App) {
         let to = destination(key, link);
         let _ = self.shell.update(cx, |shell, cx| shell.show_item(to, window, cx));

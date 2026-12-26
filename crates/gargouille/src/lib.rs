@@ -33,6 +33,7 @@ mod keymap;
 pub mod live;
 pub mod notifications;
 pub mod open_tabs;
+mod pointed;
 pub mod review;
 pub mod sessions;
 pub mod settings;

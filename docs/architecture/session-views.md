@@ -74,4 +74,5 @@ Read this to work on the Agents place, a session's tab, the composer and its att
 - **A review** (`review`, `state::ReviewModel`, shared per pull or merge request) reads the
   change's changes over the range picked when its tab opens or the range changes
   (`engine.review_changes`), each file's patch made ready off the main thread; its drafts and
-  viewed files again on a `Changed::Review` of its item (or when changes were missed).
+  viewed files again on a `Changed::Review` of its item (or when changes were missed). The verdicts
+  it offers are the item's actions', from its `ItemModel`, whether a tab shows the item or not.

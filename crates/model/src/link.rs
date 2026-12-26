@@ -19,7 +19,8 @@ pub struct ItemLink {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LinkTarget {
     /// A comment, by its [`Comment::id`](crate::Comment::id). It may be one on the code, where
-    /// the source's links don't tell them apart (GitLab).
+    /// the source's links don't tell them apart: the source says which may
+    /// (`SourceKind::may_be_on_code`).
     Comment(String),
     /// A comment on the code, by its [`Comment::id`](crate::Comment::id) in its
     /// [`ReviewThread`](crate::ReviewThread).

@@ -6,15 +6,15 @@
 
 use std::collections::HashSet;
 
-use gargouille_model::{ItemLink, LinkTarget, Timestamp};
+use gargouille_model::{ItemLink, ItemRef, LinkTarget, Timestamp};
 use gargouille_ui::tokens::{Space, Tone};
-use gargouille_ui::{Highlight, Hint, IconName, RegionScroll};
+use gargouille_ui::{Highlight, IconName, RegionScroll};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, ElementId, SharedString, Task, div};
+use gpui_kit::{AnyElement, Context, ElementId, EventEmitter, SharedString, Task, div};
 
 use super::ItemPanel;
-use crate::common::links::web_url;
 use crate::common::words::text;
+use crate::pointed::not_here;
 
 /// What links pointed at in the item, and the scroll that brings it into view.
 #[derive(Default)]
@@ -54,13 +54,19 @@ enum Search {
     Found,
     /// The item is being read from its source.
     Reading(#[expect(dead_code, reason = "held: dropped, its answer is")] Task<()>),
-    /// The item was read since the link was followed: its conversation does not have it. Where a
-    /// source's links don't tell a comment from one on the code ([`LinkTarget::Comment`]), it may
-    /// still be one of the review's threads, which this panel does not hold.
+    /// The item was read since the link was followed: its conversation does not have it. One that
+    /// may be on the code is then the review's to find ([`OnTheCode`]).
     Read,
     /// The item could not be read, and why.
     Failed(SharedString),
 }
+
+/// The comment this link points at is on the code, as the item's conversation says of it, or may be
+/// (`SourceKind::may_be_on_code`) and is not in that conversation: its review is to be opened there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnTheCode(pub ItemLink);
+
+impl EventEmitter<OnTheCode> for ItemPanel {}
 
 /// A comment pointed at, as the discussion draws it.
 pub(super) struct Mark {
@@ -178,10 +184,31 @@ impl ItemPanel {
                         Ok(()) => Search::Read,
                         Err(error) => Search::Failed(error.to_string().into()),
                     };
+                    panel.hand_to_review(cx);
                     cx.notify();
                 }
             });
         })
+    }
+
+    /// Hands the comment pointed at to the item's review, once its conversation says it is on the
+    /// code, or is known not to have it and it may be there: while the panel is on screen only, or
+    /// as it comes back there, never over what the user went to. It is no longer this panel's.
+    pub(super) fn hand_to_review(&mut self, cx: &mut Context<Self>) {
+        let on_the_code = self.watch.is_some()
+            && self.pointed.comment.as_ref().is_some_and(|pointed| {
+                let view = self.model.read(cx).view();
+                matches!(pointed.link.key.item(), ItemRef::Change(_))
+                    && view
+                        .and_then(|view| super::is_on_code(view, &pointed.id))
+                        .unwrap_or_else(|| {
+                            matches!(pointed.search, Search::Read)
+                                && self.bridge.read(cx).engine().may_be_on_code(&pointed.link)
+                        })
+            });
+        if on_the_code && let Some(pointed) = self.pointed.comment.take() {
+            cx.emit(OnTheCode(pointed.link));
+        }
     }
 
     /// How the discussion draws the comment pointed at.
@@ -211,26 +238,18 @@ impl ItemPanel {
             return header.into_any_element();
         };
         let kind = if pointed.review { "review" } else { "comment" };
+        let dismiss = cx.listener(|panel, _, _, cx| panel.point_at(None, cx));
+        let note = |said: SharedString| not_here("item-pointed-missing", said, &pointed.link, dismiss);
         let hint = match &pointed.search {
             Search::Followed | Search::Kept | Search::Found | Search::Reading(_) => {
                 return header.into_any_element();
             }
-            Search::Read => Hint::new("item-pointed-missing", text(&format!("item.pointed.{kind}_missing"))),
-            Search::Failed(why) => Hint::new(
-                "item-pointed-missing",
-                rust_i18n::t!(&format!("item.pointed.{kind}_failed"), error = why).into_owned(),
-            )
-            .icon(IconName::CircleAlert)
-            .tone(Tone::Warning),
+            Search::Read => note(text(&format!("item.pointed.{kind}_missing"))),
+            Search::Failed(why) => {
+                let said = rust_i18n::t!(&format!("item.pointed.{kind}_failed"), error = why).into_owned();
+                note(said.into()).icon(IconName::CircleAlert).tone(Tone::Warning)
+            }
         };
-        let hint = hint
-            .when_some(web_url(&pointed.link.url), |hint, url| {
-                hint.on_action(text("item.open"), move |_, _, cx: &mut App| cx.open_url(&url))
-            })
-            .on_close(
-                text("item.pointed.dismiss"),
-                cx.listener(|panel, _, _, cx| panel.point_at(None, cx)),
-            );
         self.pointed.scroll.target(
             target(&pointed.id),
             div().flex().flex_col().gap(Space::Lg).child(header).child(hint),

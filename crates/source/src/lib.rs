@@ -85,6 +85,13 @@ pub trait SourceKind: Send + Sync {
         None
     }
 
+    /// Whether `link`, one of its own to a comment ([`LinkTarget::Comment`](gargouille_model::LinkTarget::Comment)),
+    /// may be to a comment on the code: its links don't tell which it is, so it is looked for in
+    /// the conversation, then in the review's threads. `false` when they do.
+    fn may_be_on_code(&self, _link: &ItemLink) -> bool {
+        false
+    }
+
     /// The anchor its links give the file at `path` in a change
     /// ([`LinkTarget::File`](gargouille_model::LinkTarget::File)): what finds, among a change's
     /// files ([`ChangedFile::path`](gargouille_model::ChangedFile::path)), the one a link points

@@ -189,6 +189,15 @@ impl SourceKind for FakeKind {
         "fake"
     }
 
+    /// Those of item 9 only.
+    fn may_be_on_code(&self, link: &ItemLink) -> bool {
+        link.key == ItemKey::change("fake", "example.com", "acme/widget", 9)
+    }
+
+    fn file_anchor(&self, path: &str) -> Option<String> {
+        Some(format!("anchor of {path}"))
+    }
+
     /// `https://example.com/<owner>/<repo>/pull/<n>`, with anything after the number: a comment
     /// there (`#comment-<n>`).
     fn parse_link(&self, text: &str) -> Option<ItemLink> {

@@ -36,6 +36,7 @@ use crate::state::{Bridge, ItemModel, LiveQuery, briefs_off_shown};
 use crate::ui_state::BriefsOffDismissed;
 use actions::{ActionShown, Place};
 pub use events::EventShown;
+pub use pointed::OnTheCode;
 use sections::{Extras, FactValue, Folds, Part, TimeShown};
 
 /// The user chose an item where it is named, in a list or a conversation, to open in its tab.
@@ -77,6 +78,21 @@ pub fn links(view: &ItemView) -> Vec<(gargouille_model::ItemKey, SharedString)> 
         .flatten()
         .map(|link| (link.key.clone(), sections::relation_word(link.relation)))
         .collect()
+}
+
+/// Whether the comment `id` of the conversation of `view` is on the code; `None` when the
+/// conversation does not have it, or was not read yet.
+#[must_use]
+pub fn is_on_code(view: &ItemView, id: &str) -> Option<bool> {
+    let mut sections = view.sections.iter().flatten();
+    sections.find_map(|section| match section {
+        Section::Discussion(discussion) => discussion
+            .comments
+            .iter()
+            .find(|comment| comment.id == id)
+            .map(|comment| comment.on_code),
+        _ => None,
+    })
 }
 
 /// Things to ask about `view` before a conversation starts, as the translation keys of their
@@ -908,7 +924,7 @@ impl ItemPanel {
     }
 
     /// Maps the item, as it is now, to what its components take.
-    fn reshow(&mut self, cx: &Context<Self>) {
+    fn reshow(&mut self, cx: &mut Context<Self>) {
         let engine = self.bridge.read(cx).engine();
         let view = self.model.read(cx).view();
         self.shown = view.map(|view| Shown::new(view, &self.pointed, engine, Timestamp::now()));
@@ -917,6 +933,7 @@ impl ItemPanel {
             self.comments_seen = Some(self.newest_comment());
         }
         self.find_pointed(cx);
+        self.hand_to_review(cx);
     }
 
     /// When its newest comment was said; the earliest time when nobody said anything.
@@ -970,6 +987,7 @@ impl ItemPanel {
         let key = self.model.read(cx).key().clone();
         self.watch = Some(self.bridge.read(cx).engine().watch_details(key));
         self.refresh_if_old(cx);
+        self.hand_to_review(cx);
         self.ticking = Some(cx.spawn(async move |panel, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
