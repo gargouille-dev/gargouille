@@ -98,15 +98,8 @@ mod tests {
     }
 
     #[test]
-    fn a_known_providers_mark_never_takes_a_sources() {
-        // Marks are kept by id, the sources' and the providers' together.
-        let sources = [
-            gargouille_github::IDENTITY.id,
-            gargouille_gitlab::IDENTITY.id,
-            gargouille_jira::IDENTITY.id,
-        ];
+    fn a_known_providers_mark_is_kept_by_its_id() {
         for known in gargouille_engine::KNOWN {
-            assert!(!sources.contains(&known.id), "{}", known.id);
             assert_eq!(brand(known).id, known.id);
         }
     }

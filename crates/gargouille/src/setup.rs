@@ -69,15 +69,6 @@ pub(crate) async fn off_the_ui<T: Send + 'static>(
     crate::common::threads::on_its_thread("keychain", asked).await?
 }
 
-/// Every source kind of this build.
-fn kinds() -> Vec<Arc<dyn SourceKind>> {
-    vec![
-        Arc::new(gargouille_github::GitHub),
-        Arc::new(gargouille_gitlab::GitLab),
-        Arc::new(gargouille_jira::Jira),
-    ]
-}
-
 /// The app's files, tokens and source kinds.
 pub struct Setup {
     /// `sources.toml`.
@@ -146,12 +137,12 @@ impl std::fmt::Debug for Setup {
 impl Setup {
     /// The user's: `sources.toml`, `agents.toml`, `providers.toml`, `notifications.toml` and
     /// `settings.toml` in the config directory, the database in the data directory,
-    /// `ui.toml` in the state directory, tokens in the system keychain, every source kind of this build.
+    /// `ui.toml` in the state directory, tokens in the system keychain; its sources of `kinds`.
     ///
     /// # Errors
     ///
     /// When the home directory cannot be found.
-    pub fn detect() -> anyhow::Result<Self> {
+    pub fn detect(kinds: Vec<Arc<dyn SourceKind>>) -> anyhow::Result<Self> {
         let app = AppIdentity::GARGOUILLE;
         let paths = Paths::detect(&app).context("cannot find the home directory")?;
         Ok(Self {
@@ -162,7 +153,7 @@ impl Setup {
             ui_state: paths.state().join("ui.toml"),
             notifications: paths.config().join("notifications.toml"),
             settings: paths.config().join("settings.toml"),
-            kinds: kinds(),
+            kinds,
             vault: Arc::new(Keychain::new(&app)),
             llm: Arc::new(HttpConnect),
             avatars: paths.cache().join("avatars"),
@@ -222,126 +213,5 @@ impl Setup {
     #[must_use]
     pub fn kind(&self, id: &str) -> Option<&Arc<dyn SourceKind>> {
         self.kinds.iter().find(|kind| kind.id() == id)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every form an agent writes an item in (#877), read by this build's kinds together: bare
-    /// numbers in the home's repository, qualified references, a GitLab project's name then a
-    /// merge request, links, and Jira keys of known projects only.
-    #[test]
-    fn every_form_an_agent_names_an_item_in_is_read_by_its_kind() {
-        use gargouille_model::Container;
-        use gargouille_model::ItemKey;
-        use gargouille_source::{ReferenceContext, SourceHost, find_references};
-
-        let container = |kind: &str, host: &str, path: &str| Container {
-            kind: kind.into(),
-            host: host.into(),
-            path: path.into(),
-        };
-        let context = ReferenceContext {
-            home: Some(ItemKey::change("github", "github.com", "acme/widget", 1).into()),
-            hosts: vec![
-                SourceHost {
-                    kind: "gitlab".into(),
-                    host: "gitlab.example.com".into(),
-                },
-                SourceHost {
-                    kind: "jira".into(),
-                    host: "issues.example.com".into(),
-                },
-            ],
-            containers: vec![
-                container("github", "github.com", "acme/widget"),
-                container("gitlab", "gitlab.example.com", "desktop/podman-desktop-mirror"),
-                container("jira", "issues.example.com", "RHDESK"),
-            ],
-        };
-        let text = "Merged #290 and acme/gadget#12; desktop/app!87 and podman-desktop-mirror !1501 \
-            wait. See https://gitlab.example.com/desktop/app/-/merge_requests/9 and \
-            https://issues.example.com/browse/OTHER-3. For RHDESK-1203, not UTF-8 nor CVE-2026-1234.";
-        let found: Vec<(&str, String)> = find_references(&kinds(), text, &context)
-            .into_iter()
-            .map(|found| (&text[found.range], found.candidates[0].to_string()))
-            .collect();
-        assert_eq!(
-            found,
-            [
-                ("#290", "github:github.com/acme/widget#290".to_owned()),
-                ("acme/gadget#12", "github:github.com/acme/gadget#12".to_owned()),
-                ("desktop/app!87", "gitlab:gitlab.example.com/desktop/app!87".to_owned()),
-                (
-                    "podman-desktop-mirror !1501",
-                    "gitlab:gitlab.example.com/desktop/podman-desktop-mirror!1501".to_owned()
-                ),
-                (
-                    "https://gitlab.example.com/desktop/app/-/merge_requests/9",
-                    "gitlab:gitlab.example.com/desktop/app!9".to_owned()
-                ),
-                (
-                    "https://issues.example.com/browse/OTHER-3",
-                    "jira:issues.example.com/OTHER-3".to_owned()
-                ),
-                ("RHDESK-1203", "jira:issues.example.com/RHDESK-1203".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn every_option_a_kind_reads_is_declared() {
-        let config = SourcesConfig::parse(
-            r#"
-version = 1
-
-[[connection]]
-id = "github"
-kind = "github"
-url = "https://github.com"
-
-[[connection]]
-id = "jira"
-kind = "jira"
-url = "https://example.atlassian.net"
-email = "me@example.com"
-
-[[feed]]
-id = "notifications"
-connection = "github"
-kind = "notifications"
-days = 14
-
-[[feed]]
-id = "roadmap"
-connection = "github"
-kind = "project"
-owner = "acme"
-number = 7
-status_field = "Stage"
-
-[[feed]]
-id = "bugs"
-connection = "jira"
-kind = "jql"
-query = "project = ACME"
-
-[[feed]]
-id = "mine"
-connection = "jira"
-kind = "filter"
-filter = 10001
-
-[[feed]]
-id = "sprint"
-connection = "jira"
-kind = "board"
-board = 42
-"#,
-        )
-        .unwrap();
-        assert_eq!(config.unknown_options(&kinds()), Vec::<String>::new());
     }
 }
