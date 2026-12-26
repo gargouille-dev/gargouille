@@ -61,19 +61,18 @@ fn comment(tail: &LinkTail) -> Option<LinkTarget> {
 /// What `tail` points at in a pull request: the place its fragment names, else its page.
 fn in_pull_request(tail: &LinkTail) -> Option<LinkTarget> {
     let segments = tail.segments();
-    let (page, shows_files) = match segments[..] {
-        ["files" | "changes"] => (Some(LinkTarget::Files), true),
+    let fragment = tail.fragment();
+    let (page, place) = match segments[..] {
+        ["files" | "changes"] => (Some(LinkTarget::Files), in_files(fragment)),
         // Several commits are not one: the files they change.
-        ["files" | "changes", range] if is_range(range) => (Some(LinkTarget::Files), true),
-        ["files" | "changes", sha] => (commit(sha), is_commit_id(sha)),
-        ["commits"] => (Some(LinkTarget::Commits), false),
-        ["commits", sha] => (commit(sha), false),
-        _ => (None, false),
+        ["files" | "changes", range] if is_range(range) => (Some(LinkTarget::Files), in_files(fragment)),
+        ["files" | "changes", sha] if is_commit_id(sha) => (commit(sha), in_files(fragment)),
+        ["commits"] => (Some(LinkTarget::Commits), None),
+        // `#r12` there may be a comment on the commit, which is not in the review.
+        ["commits", sha] if is_commit_id(sha) => (commit(sha), file(fragment)),
+        _ => (None, None),
     };
-    comment(tail)
-        .or_else(|| in_review(tail.fragment()))
-        .or_else(|| shows_files.then(|| in_files(tail.fragment())).flatten())
-        .or(page)
+    comment(tail).or_else(|| in_review(fragment)).or(place).or(page)
 }
 
 /// The review, or the comment on the code, `fragment` names on any page.
@@ -88,10 +87,12 @@ fn in_review(fragment: &str) -> Option<LinkTarget> {
 /// What `fragment` names on a page of files: a file, or a comment on the code (`#r12`, the same
 /// number as `#discussion_r12`; elsewhere it may be a comment on a commit).
 fn in_files(fragment: &str) -> Option<LinkTarget> {
-    if let Some(file) = FILE.captures(fragment) {
-        return Some(LinkTarget::File(file[1].to_owned()));
-    }
-    number_id(fragment.strip_prefix('r')?).map(LinkTarget::CodeComment)
+    file(fragment).or_else(|| number_id(fragment.strip_prefix('r')?).map(LinkTarget::CodeComment))
+}
+
+/// The file `fragment` names on a page showing the files of a change or of a commit.
+fn file(fragment: &str) -> Option<LinkTarget> {
+    Some(LinkTarget::File(FILE.captures(fragment)?[1].to_owned()))
 }
 
 fn commit(sha: &str) -> Option<LinkTarget> {
@@ -208,7 +209,14 @@ mod tests {
 
     #[test]
     fn a_file_is_named_with_or_without_lines() {
-        for page in ["/files", "/changes/", "/changes?diff=split", &format!("/files/{SHA}")] {
+        for page in [
+            "/files",
+            "/changes/",
+            "/changes?diff=split",
+            &format!("/files/{SHA}"),
+            &format!("/commits/{SHA}"),
+            &format!("/commits/{SHA}/?diff=split"),
+        ] {
             for lines in ["", "R10", "L4", "R10-R20", "L4-R20"] {
                 let tail = format!("{page}#diff-{ANCHOR}{lines}");
                 assert_eq!(target(&format!("{PULL}{tail}")), Some(file()), "{tail}");
@@ -234,6 +242,12 @@ mod tests {
             );
         }
         assert_eq!(target(&format!("{PULL}#diff-{ANCHOR}")), None, "not a page of files");
+        assert_eq!(target(&format!("{PULL}/commits/main#diff-{ANCHOR}")), None, "no commit");
+        assert_eq!(
+            target(&format!("{PULL}/commits#diff-{ANCHOR}")),
+            Some(LinkTarget::Commits),
+            "it lists commits, no file"
+        );
     }
 
     #[test]

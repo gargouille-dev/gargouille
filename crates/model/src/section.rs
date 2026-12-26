@@ -559,6 +559,10 @@ pub struct Comment {
     /// it holds (its body is the review's own words, maybe none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<CommentReview>,
+    /// It is on a line of the code: one of a review's threads has it, by this id. A conversation
+    /// has some where its source keeps them there too (GitLab).
+    #[serde(default)]
+    pub on_code: bool,
 }
 
 /// A review as an entry of a change's conversation ([`Comment::review`]).

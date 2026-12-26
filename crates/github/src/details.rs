@@ -317,6 +317,7 @@ async fn comments(transport: &dyn Transport, base: &str, number: u64) -> Result<
             body: comment.body,
             at: Timestamp::parse(&comment.created_at).unwrap_or(Timestamp(0)),
             review: None,
+            on_code: false,
         })
         .collect())
 }
@@ -397,6 +398,7 @@ fn with_reviews(comments: Vec<Comment>, reviews: &[api::Review], on_code: &[api:
                 .and_then(Timestamp::parse)
                 .unwrap_or(Timestamp(0)),
             review: Some(CommentReview { state, on_code: all }),
+            on_code: false,
         });
     }
     // Stable: comments said in the same second keep GitHub's order.

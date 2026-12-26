@@ -81,6 +81,7 @@ fn a_fold_goes_with_its_comment_when_the_item_no_longer_has_it() {
         at: Timestamp(10),
         avatar: None,
         review: None,
+        on_code: false,
     };
     let discussion = |ids: &[&str]| {
         vec![Section::Discussion(gargouille_model::Discussion {

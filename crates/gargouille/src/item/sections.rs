@@ -1579,6 +1579,7 @@ mod tests {
             at: Timestamp(0),
             avatar: Some("https://avatars.example/u/1".into()),
             review: None,
+            on_code: false,
         };
         let shown = comment_shown(&comment, &home, &[], Timestamp(0), &avatars);
         assert_eq!(shown.avatar.as_deref(), Some(kept.as_path()));
@@ -1598,6 +1599,7 @@ mod tests {
             at: Timestamp(1),
             avatar: None,
             review: None,
+            on_code: false,
         };
         let fold = |comment: &str, folded: bool| CommentFold {
             comment: comment.into(),
@@ -1645,6 +1647,7 @@ mod tests {
                 at: Timestamp(0),
                 avatar: None,
                 review: None,
+                on_code: false,
             },
             &home,
             &[],

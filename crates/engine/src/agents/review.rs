@@ -221,6 +221,7 @@ mod tests {
                     at: Timestamp(1),
                     avatar: None,
                     review: None,
+                    on_code: false,
                 },
                 Comment {
                     id: "2".into(),
@@ -230,6 +231,7 @@ mod tests {
                     at: Timestamp(2),
                     avatar: None,
                     review: None,
+                    on_code: false,
                 },
             ],
         })
@@ -359,6 +361,7 @@ mod tests {
                 at: Timestamp(n),
                 avatar: None,
                 review: None,
+                on_code: false,
             })
             .collect();
         let comments = [

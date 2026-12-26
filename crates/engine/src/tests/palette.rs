@@ -201,6 +201,7 @@ fn free_text_is_ranked_through_the_index_with_where_it_matched() {
                             at: Timestamp(5),
                             avatar: None,
                             review: None,
+                            on_code: false,
                         }],
                         total: Some(1),
                     }),

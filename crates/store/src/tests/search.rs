@@ -34,6 +34,7 @@ fn comment(author: &str, body: &str) -> Comment {
         at: Timestamp(10),
         avatar: None,
         review: None,
+        on_code: false,
     }
 }
 

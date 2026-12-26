@@ -378,6 +378,7 @@ impl Thread {
                     body: comment.body,
                     at: Timestamp::parse(&comment.created_at).unwrap_or(Timestamp(0)),
                     review: None,
+                    on_code: true,
                 })
                 .collect(),
         }

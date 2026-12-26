@@ -9,7 +9,7 @@ use gargouille_source::http::{Method, Request, Response, Transport};
 use gargouille_source::{Error, Receipt, Result};
 use serde::Deserialize;
 
-use crate::api::null_as_default;
+use crate::api::{Position, null_as_default};
 use crate::project_id;
 
 /// Pages of 100 diffs read at most: 1 000 files.
@@ -462,42 +462,14 @@ struct Author {
     avatar_url: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct Position {
-    old_path: Option<String>,
-    new_path: Option<String>,
-    old_line: Option<u32>,
-    new_line: Option<u32>,
-    head_sha: Option<String>,
-    line_range: Option<LineRange>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LineRange {
-    start: Option<LinePoint>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LinePoint {
-    old_line: Option<u32>,
-    new_line: Option<u32>,
-}
-
 impl Discussion {
     /// The thread it is when it starts on a line of the diff; given on another head than
     /// `head`, outdated.
     fn thread(self, head: &str) -> Option<ReviewThread> {
         let first = self.notes.first()?;
-        if first.kind.as_deref() != Some("DiffNote") {
-            return None;
-        }
         let position = first.position.as_ref()?;
-        let (side, line) = match position.new_line {
-            Some(line) => (Side::New, line),
-            None => (Side::Old, position.old_line?),
-        };
-        // The file as the changes name it (its new path, a renamed file's too), on either side.
-        let path = position.new_path.as_ref().or(position.old_path.as_ref())?.clone();
+        let (path, side, line) = position.line(first.kind.as_deref())?;
+        let path = path.to_owned();
         let start_line = position
             .line_range
             .as_ref()
@@ -533,6 +505,7 @@ impl Discussion {
                         .and_then(Timestamp::parse)
                         .unwrap_or(Timestamp(0)),
                     review: None,
+                    on_code: true,
                 })
                 .collect(),
         })

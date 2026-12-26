@@ -1714,6 +1714,7 @@ fn pull_request_details() -> Vec<Section> {
                     at: Timestamp(1000),
                     avatar: None,
                     review: None,
+                    on_code: false,
                 },
                 Comment {
                     id: "102".into(),
@@ -1723,6 +1724,7 @@ fn pull_request_details() -> Vec<Section> {
                     at: Timestamp(2000),
                     avatar: None,
                     review: None,
+                    on_code: false,
                 },
             ],
             // Only the latest are kept: how many in all is the source's count.
@@ -2138,6 +2140,7 @@ fn details_with_comment(comment: &str) -> Vec<Section> {
                     at: Timestamp(3000),
                     avatar: None,
                     review: None,
+                    on_code: false,
                 });
                 discussion.total = discussion.total.map(|total| total + 1);
                 Section::Discussion(discussion)
@@ -4459,6 +4462,7 @@ fn closing_links() -> Vec<Section> {
                 at: Timestamp(1000),
                 avatar: None,
                 review: None,
+                on_code: false,
             }],
             total: Some(1),
         }),
@@ -5061,6 +5065,7 @@ fn a_description_and_its_comments_read_as_safe_markdown(cx: &mut TestAppContext)
                 at: Timestamp(1000),
                 avatar: None,
                 review: None,
+                on_code: false,
             }],
             total: Some(1),
         }),
@@ -20393,6 +20398,7 @@ fn review_changes() -> gargouille_model::Changes {
                 at: Timestamp(2_000),
                 avatar: None,
                 review: None,
+                on_code: false,
             }],
         }],
         files_left_out: Some(FilesLeftOut { total: Some(5) }),
@@ -20450,6 +20456,7 @@ fn a_review_in_the_discussion_says_its_verdict_and_leads_to_its_comments_on_the_
         at: Timestamp(at),
         avatar: None,
         review: Some(gargouille_model::CommentReview { state, on_code }),
+        on_code: false,
     };
     let details: Vec<Section> = actionable_details()
         .into_iter()
@@ -20536,6 +20543,7 @@ fn a_review_that_cannot_be_opened_says_its_comments_on_the_code_and_folds_to_its
         at: Timestamp(at),
         avatar: None,
         review: Some(gargouille_model::CommentReview { state, on_code }),
+        on_code: false,
     };
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
     *fake.details.lock().unwrap() = Some(vec![Section::Discussion(gargouille_model::Discussion {
@@ -20688,6 +20696,7 @@ fn an_items_description_and_comments_draw_their_images(cx: &mut TestAppContext) 
                 at: Timestamp(1000),
                 avatar: None,
                 review: None,
+                on_code: false,
             }],
             total: Some(1),
         }),
@@ -20787,6 +20796,7 @@ fn comment_saying(id: &str, body: &str, at: i64) -> gargouille_model::Comment {
         at: Timestamp(at),
         avatar: None,
         review: None,
+        on_code: false,
     }
 }
 
@@ -21891,6 +21901,7 @@ fn a_viewed_file_opened_from_the_tree_unfolds(cx: &mut TestAppContext) {
             at: Timestamp(2_000),
             avatar: None,
             review: None,
+            on_code: false,
         }],
     };
     let files = vec![long_file("src/a.rs"), long_file("src/b.rs"), long_file("src/c.rs")];

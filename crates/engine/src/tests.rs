@@ -1857,6 +1857,7 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
                 at: Timestamp(100),
                 avatar: Some("https://avatars.example.com/u/1".into()),
                 review: None,
+                on_code: false,
             }],
             total: Some(1),
         }),
