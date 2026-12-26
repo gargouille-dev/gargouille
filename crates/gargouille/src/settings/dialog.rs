@@ -19,10 +19,11 @@ use gpui_kit::{
 
 use super::matching::Query;
 use super::navigation::Place;
-use super::page::SettingsPageView;
-use super::pages::{AgentPage, AgentsPage, ConnectionPage, ConnectionsPage, ProvidersPage};
+use super::pages::{
+    AgentPage, AgentsPage, AppearancePage, ConnectionPage, ConnectionsPage, NotificationsPage, ProvidersPage,
+};
 use super::search::Results;
-use super::{Section, Settings, SettingsPage};
+use super::{Section, SettingsPage, Stores};
 use crate::text;
 
 /// What opens a page of the settings: a connection's from its row, the agents' from a session's
@@ -31,7 +32,7 @@ pub type OpenPage = Rc<dyn Fn(SettingsPage, &mut Window, &mut App)>;
 
 /// The settings' dialog: whether it is open, the page it shows, or showed last.
 pub struct SettingsDialog {
-    settings: Entity<Settings>,
+    stores: Stores,
     /// What is searched for.
     field: Entity<InputState>,
     /// What the search finds; none while nothing is searched for.
@@ -45,7 +46,7 @@ pub struct SettingsDialog {
     dialog: DialogHandle,
     /// What has the focus once the dialog closed, when what had it before is gone.
     home: FocusHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
 impl std::fmt::Debug for SettingsDialog {
@@ -65,11 +66,11 @@ impl Focusable for SettingsDialog {
 }
 
 impl SettingsDialog {
-    /// The dialog of `settings`, closed; on the connections at first. Closed when what had the
+    /// The dialog of `stores`, closed; on the connections at first. Closed when what had the
     /// focus before is gone, it gives it to `home`.
-    pub fn new(settings: Entity<Settings>, home: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(stores: Stores, home: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page = SettingsPage::Section(Section::Connections);
-        let rows = settings.read(cx).rows(cx);
+        let rows = stores.rows(cx);
         let tree = cx.new(|cx| {
             let mut tree = TreeState::new(rows, cx);
             tree.choose(&page.row(), cx);
@@ -77,7 +78,15 @@ impl SettingsDialog {
         });
         let field = cx.new(|cx| InputState::new(window, cx).placeholder(text("settings.search")));
         let subscriptions = [
-            cx.observe_in(&settings, window, |dialog, _, window, cx| dialog.follow(window, cx)),
+            cx.observe_in(&stores.connections, window, |dialog, _, window, cx| {
+                dialog.follow(window, cx);
+            }),
+            cx.observe_in(&stores.agents, window, |dialog, _, window, cx| {
+                dialog.follow(window, cx);
+            }),
+            cx.observe_in(&stores.providers, window, |dialog, _, window, cx| {
+                dialog.follow(window, cx);
+            }),
             cx.subscribe_in(&tree, window, |dialog, _, TreeEvent::Chosen(row), window, cx| {
                 dialog.go(row, window, cx);
             }),
@@ -88,7 +97,7 @@ impl SettingsDialog {
             }),
         ];
         Self {
-            settings,
+            stores,
             field,
             results: None,
             tree,
@@ -99,12 +108,6 @@ impl SettingsDialog {
             home,
             _subscriptions: subscriptions,
         }
-    }
-
-    /// What it shows.
-    #[must_use]
-    pub fn settings(&self) -> &Entity<Settings> {
-        &self.settings
     }
 
     /// The page it shows, or showed last.
@@ -206,7 +209,7 @@ impl SettingsDialog {
     /// What the text typed finds now; none when there is none.
     fn find(&self, cx: &App) -> Option<Results> {
         let query = Query::new(&self.field.read(cx).value())?;
-        Some(self.settings.read(cx).search(&query, cx))
+        Some(self.stores.search(&query, cx))
     }
 
     /// Shows `results` in the tree, what was chosen in it still so.
@@ -242,17 +245,12 @@ impl SettingsDialog {
     fn turn_to(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         // Its own: another page may have had the same setting marked.
         self.found = cx.new(|_| FoundState::new());
-        let (connections, agents, providers, app, data) = {
-            let settings = self.settings.read(cx);
-            (
-                settings.connections.clone(),
-                settings.agents.clone(),
-                settings.providers.clone(),
-                settings.app.clone(),
-                settings.setup.data(),
-            )
-        };
-        let (settings, open, found) = (&self.settings, Self::opener(&cx.entity()), self.found.clone());
+        let (stores, open, found) = (&self.stores, Self::opener(&cx.entity()), self.found.clone());
+        let (connections, agents, providers) = (
+            stores.connections.clone(),
+            stores.agents.clone(),
+            stores.providers.clone(),
+        );
         self.view = Some(match &page {
             SettingsPage::Section(Section::Connections) => {
                 cx.new(|cx| ConnectionsPage::new(connections, open, found, cx)).into()
@@ -260,18 +258,24 @@ impl SettingsDialog {
             SettingsPage::Connection(id) => cx
                 .new(|cx| ConnectionPage::new(connections, id.clone(), found, cx))
                 .into(),
-            SettingsPage::Section(Section::Agents) => {
-                cx.new(|cx| AgentsPage::new(agents, app, data, open, found, cx)).into()
-            }
             SettingsPage::Section(Section::Providers) => cx
                 .new(|cx| ProvidersPage::new(providers, agents, found, window, cx))
                 .into(),
+            SettingsPage::Section(Section::Agents) => {
+                let (app, data) = (stores.app.clone(), stores.data.clone());
+                cx.new(|cx| AgentsPage::new(agents, app, data, open, found, cx)).into()
+            }
             SettingsPage::Agent(id) => cx
                 .new(|cx| AgentPage::new(agents, &providers, id.clone(), found, cx))
                 .into(),
-            SettingsPage::Section(Section::Appearance | Section::Notifications) => cx
-                .new(|cx| SettingsPageView::new(settings.clone(), page.clone(), found, window, cx))
-                .into(),
+            SettingsPage::Section(Section::Appearance) => {
+                let app = stores.app.clone();
+                cx.new(|cx| AppearancePage::new(app, found, window, cx)).into()
+            }
+            SettingsPage::Section(Section::Notifications) => {
+                let notices = stores.notices.clone();
+                cx.new(|cx| NotificationsPage::new(notices, found, cx)).into()
+            }
         });
         self.page = page;
         cx.notify();
@@ -280,10 +284,7 @@ impl SettingsDialog {
     /// The settings changed: the tree says what they say, the section stands for a page that is
     /// gone. A page asks a new engine for what it shows.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (rows, gone) = {
-            let settings = self.settings.read(cx);
-            (settings.rows(cx), settings.gone(&self.page, cx))
-        };
+        let (rows, gone) = (self.stores.rows(cx), self.stores.gone(&self.page, cx));
         self.tree.update(cx, |tree, cx| tree.set_rows(rows, cx));
         if let Some(results) = self.find(cx) {
             let found_nothing = self.results.as_ref().is_some_and(|before| before.best.is_none());
@@ -358,7 +359,7 @@ impl SettingsDialog {
 
 impl Render for SettingsDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self.settings.read(cx).page_name(&self.page, cx);
+        let name = self.stores.page_name(&self.page, cx);
         div()
             .size_full()
             .flex()

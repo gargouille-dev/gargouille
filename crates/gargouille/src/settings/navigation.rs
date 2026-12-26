@@ -6,7 +6,7 @@ use gpui_kit::{App, SharedString};
 
 use super::components::host;
 use super::setting::Setting;
-use super::{Settings, appearance_page, notifications_page, pages};
+use super::{Stores, pages};
 use crate::text;
 
 /// A section of the settings.
@@ -149,10 +149,9 @@ impl SettingsPage {
     }
 }
 
-impl Settings {
+impl Stores {
     /// The name of `page`: the section's, the connection's host, or the agent's.
-    #[must_use]
-    pub fn page_name(&self, page: &SettingsPage, cx: &App) -> SharedString {
+    pub(super) fn page_name(&self, page: &SettingsPage, cx: &App) -> SharedString {
         match page {
             SettingsPage::Section(section) => section.name(),
             SettingsPage::Agent(id) => self
@@ -221,8 +220,8 @@ impl Settings {
             SettingsPage::Section(Section::Connections) => Vec::new(),
             SettingsPage::Section(Section::Providers) => pages::providers_settings(self.providers.read(cx)),
             SettingsPage::Section(Section::Agents) => pages::AGENTS_SETTINGS.to_vec(),
-            SettingsPage::Section(Section::Appearance) => appearance_page::SETTINGS.to_vec(),
-            SettingsPage::Section(Section::Notifications) => notifications_page::SETTINGS.to_vec(),
+            SettingsPage::Section(Section::Appearance) => pages::APPEARANCE_SETTINGS.to_vec(),
+            SettingsPage::Section(Section::Notifications) => pages::NOTIFICATIONS_SETTINGS.to_vec(),
             SettingsPage::Connection(id) => self.connections.read(cx).get(id).map_or_else(Vec::new, |connection| {
                 pages::connection_settings(self.connections.read(cx), connection)
             }),
@@ -247,12 +246,8 @@ impl Settings {
 
     /// The rows of the tree: every page, each with those under it.
     pub(super) fn rows(&self, cx: &App) -> Vec<TreeRow> {
-        fn rows(settings: &Settings, pages: &[Branch], cx: &App) -> Vec<TreeRow> {
-            let row = |branch: &Branch| {
-                settings
-                    .row(&branch.page, cx)
-                    .children(rows(settings, &branch.under, cx))
-            };
+        fn rows(stores: &Stores, pages: &[Branch], cx: &App) -> Vec<TreeRow> {
+            let row = |branch: &Branch| stores.row(&branch.page, cx).children(rows(stores, &branch.under, cx));
             pages.iter().map(row).collect()
         }
         rows(self, &self.pages(cx), cx)
@@ -277,7 +272,7 @@ mod tests {
                 setting: setting.map(|setting| setting.id.into()),
             };
             assert_eq!(Place::of_row(&page.row()), Some(place(None)));
-            for setting in appearance_page::SETTINGS {
+            for setting in pages::APPEARANCE_SETTINGS {
                 assert_eq!(Place::of_row(&setting_row(&page, setting)), Some(place(Some(setting))));
             }
         }

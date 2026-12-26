@@ -6,7 +6,7 @@ use gpui_kit::{App, SharedString};
 
 use super::matching::{Match, Query, Rank};
 use super::navigation::Branch;
-use super::{Settings, SettingsPage, navigation};
+use super::{SettingsPage, Stores, navigation};
 
 /// What a search finds.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -18,11 +18,11 @@ pub(super) struct Results {
     pub(super) best: Option<SharedString>,
 }
 
-impl Settings {
+impl Stores {
     /// What `query` finds.
     pub(super) fn search(&self, query: &Query, cx: &App) -> Results {
         let mut search = Search {
-            settings: self,
+            stores: self,
             query,
             best: None,
             cx,
@@ -41,7 +41,7 @@ impl Settings {
 
 /// A search under way, over the tree from top to bottom.
 struct Search<'a> {
-    settings: &'a Settings,
+    stores: &'a Stores,
     query: &'a Query,
     /// The best match so far, and its row.
     best: Option<(Rank, SharedString)>,
@@ -52,7 +52,7 @@ impl Search<'_> {
     /// The row of `branch` with what is found under it; none when neither it nor any of that is.
     fn branch(&mut self, branch: &Branch) -> Option<TreeRow> {
         let page = &branch.page;
-        let found = self.query.find(&self.settings.page_name(page, self.cx), "");
+        let found = self.query.find(&self.stores.page_name(page, self.cx), "");
         self.keep(found.as_ref(), || page.row());
         let mut under: Vec<TreeRow> = self.settings_of(page);
         under.extend(branch.under.iter().filter_map(|branch| self.branch(branch)));
@@ -60,13 +60,13 @@ impl Search<'_> {
             return None;
         }
         let letters = found.map_or_else(Vec::new, |found| found.letters);
-        Some(self.settings.row(page, self.cx).matches(letters).children(under))
+        Some(self.stores.row(page, self.cx).matches(letters).children(under))
     }
 
     /// The rows of the settings of `page` that are found.
     fn settings_of(&mut self, page: &SettingsPage) -> Vec<TreeRow> {
         let mut rows = Vec::new();
-        for setting in self.settings.settings_of(page, self.cx) {
+        for setting in self.stores.settings_of(page, self.cx) {
             let title = setting.title();
             let Some(found) = self.query.find(&title, &setting.words()) else {
                 continue;
