@@ -15,7 +15,7 @@ pub(crate) enum Run {
     /// Dispatches an action of the app, as its keys do.
     Action(Box<dyn Action>),
     /// Does what a button of the open item's panel does, by its id
-    /// ([`ItemPanel::commands`](crate::item::ItemPanel::commands)).
+    /// ([`ItemPanel::commands`](crate::parts::item::ItemPanel::commands)).
     Item(SharedString),
 }
 
@@ -180,7 +180,7 @@ impl Shell {
                 label: format!("{title}, {reference}").into(),
                 title,
                 detail: detail.clone(),
-                icon: if id == crate::item::DONE {
+                icon: if id == crate::parts::item::DONE {
                     IconName::CircleCheck
                 } else {
                     IconName::ArrowRight

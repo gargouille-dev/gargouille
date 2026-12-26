@@ -14,8 +14,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, SharedString, Task, Window};
 
 use super::{OpenTab, Shell, review_tab_name, with_status};
-use crate::open_tabs::Opened;
-use crate::sessions::StartedSession;
+use crate::config::open_tabs::Opened;
+use crate::pages::sessions::StartedSession;
 use crate::state::session_title;
 
 /// A tab not looked at yet.
@@ -250,7 +250,7 @@ impl Shell {
         let sessions = self.bridge.read(cx).sessions().read(cx);
         let status = session.and_then(|session| {
             let row = sessions.rows().iter().find(|row| row.key == session)?;
-            crate::sessions::listed_tab_status(row, sessions.summary(session)?)
+            crate::pages::sessions::listed_tab_status(row, sessions.summary(session)?)
         });
         with_status(tab, about, status)
     }

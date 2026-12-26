@@ -17,7 +17,7 @@ use gpui_kit::{App, AsyncApp, Context, Entity, EventEmitter, SharedString, Subsc
 
 use super::changing::{Changing, Turns};
 use super::{Bridge, SyncStatus};
-use crate::setup::{Vault, off_the_ui};
+use crate::config::setup::{Vault, off_the_ui};
 use crate::{Setup, text};
 
 /// Whether a connection has a token in the keychain.
