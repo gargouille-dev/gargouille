@@ -1386,6 +1386,42 @@ fn what_an_agent_does_after_its_turn_is_not_offered_with_it() {
     );
 }
 
+/// What a tool call of the turn is told after it, while its end is still dealt with, is written in
+/// its place in the turn: it is not the turn's work for all that.
+#[test]
+fn what_a_turns_tool_call_says_after_it_is_not_offered_with_it() {
+    use gargouille_model::agent::{ToolCall, ToolContent, Update};
+
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let ends = block_on(engine.shared.git.hold_ends());
+    let (key, steps) = waiting_to_follow_up(&setup, &engine, "echo done");
+    assert!(ran(&engine, key, "follow-1"), "a tool call of the turn");
+    engine.shared.transcripts.update(
+        key,
+        Arc::new(Update::ToolCall(ToolCall {
+            id: "follow-1".into(),
+            content: Some(vec![ToolContent::Text("https://forge.test/acme/widget/pull/12".into())]),
+            ..ToolCall::default()
+        })),
+    );
+    block_on(engine.shared.transcripts.flush());
+
+    drop(ends);
+    drop(block_on(engine.shared.git.lock(key).lock_owned()));
+    assert_eq!(links(&engine, key), []);
+
+    // Told by the end of what the agent does next, it is offered then.
+    for step in ["start", "run", "end"] {
+        std::fs::write(steps.join(step), "").unwrap();
+    }
+    assert!(eventually(|| !links(&engine, key).is_empty()));
+    assert_eq!(
+        links(&engine, key),
+        [(change(12), LinkState::Suggested, LinkFound::Named)]
+    );
+}
+
 /// Tool call `id` is in the transcript of session `key`.
 fn ran(engine: &Engine, key: SessionKey, id: &str) -> bool {
     block_on(engine.session(key))

@@ -40,13 +40,14 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use gargouille_model::agent::{
     LinkFound, LinkState, ListedRepository, LocalClone, OpenChange, PushOptions, Pushed, RepositoryChoice,
-    RepositoryList, SessionKey, SessionLink, Snapshot, SnapshotPoint, UnsavedWork, Update, Window, Worktree,
-    WorktreeAt, WorktreeRequest,
+    RepositoryList, SessionKey, SessionLink, Snapshot, SnapshotPoint, UnsavedWork, Update, Worktree, WorktreeAt,
+    WorktreeRequest,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use gargouille_source::{Auth, ChangeRequest, ConnectionConfig, GitAccess, Secrets as _, SourceKind, TokenUse};
 use gargouille_store::Origin;
 
+use self::links::Worked;
 use self::process::{Credentials, Git};
 use crate::tokens::Tokens;
 use crate::{Engine, Error, Handle, Result, Shared};
@@ -160,8 +161,8 @@ impl Worktrees {
         self.root.join("worktrees")
     }
 
-    /// What the ends of turns do in the background waits until the guard is dropped, as a slow
-    /// snapshot would make it.
+    /// What the ends of turns do in the background waits until the guard is dropped, as other git
+    /// work of the session would make it.
     #[cfg(test)]
     pub(crate) async fn hold_ends(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
         self.ends.write().await
@@ -401,28 +402,29 @@ pub(crate) async fn follow_up_ended(shared: &Arc<Shared>, key: SessionKey) {
             return;
         }
     }
-    let end = last_entry(shared, key).await;
+    let worked = worked(shared, key).await;
     let held = shared.git.lock(key).lock_owned().await;
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
-        offer_links(&shared, key, end, held).await;
+        let unread = offer_stored(&shared, key, &worked).await;
+        drop(held);
+        offer_unread(&shared, key, unread).await;
     });
 }
 
-/// Session `key`'s turn ended (its agent idle; what it told written): its worktree snapshotted,
-/// the items it worked on offered for linking. Done in the background,
+/// Session `key`'s turn ended (its agent idle; what it told written): the items it `worked` on
+/// ([`worked`]) offered for linking, its worktree snapshotted. Done in the background,
 /// before anything else of the session's git work: this returns once it holds the session's lock.
-pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn) {
+pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn, worked: Worked) {
     // Background work ending from now on is snapshotted after this one.
     turn.turning.end();
-    // Before the git work, however long it takes: the agent may go on meanwhile, and what it does
-    // then is offered when that ends.
-    let end = last_entry(shared, key).await;
     let held = shared.git.lock(key).lock_owned().await;
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
         #[cfg(test)]
         let _ = shared.git.ends.read().await;
+        // First: a snapshot may take long.
+        let unread = offer_stored(&shared, key, &worked).await;
         // Still its worktree: a session deleted meanwhile is left alone (its clone too).
         let worktree = match &turn.worktree {
             Some(worktree) => worktree_of(&shared, key).await.filter(|stored| stored == worktree),
@@ -434,52 +436,46 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
                 tracing::warn!(%key, "cannot snapshot the worktree: {error}");
             }
         }
-        offer_links(&shared, key, end, held).await;
+        drop(held);
+        offer_unread(&shared, key, unread).await;
     });
 }
 
-/// The last entry of session `key`'s transcript: where the work that just ended ends. `None` when
-/// there is none, or it cannot be read, logged.
-async fn last_entry(shared: &Shared, key: SessionKey) -> Option<i64> {
-    let last = shared
-        .store(move |store| store.read(|r| r.transcript_window(key, Window::Last(1))))
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%key, "cannot read where the agent's work ends: {error}");
-            None
-        })?;
-    Some(last.entries.last()?.seq)
+/// What session `key`'s agent did since the user's last message ([`links::worked`]): read as its work
+/// ends, before anything that may take long: it may go on meanwhile, and what it does then is
+/// offered when that ends. Nothing when it cannot be read, logged.
+pub(crate) async fn worked(shared: &Shared, key: SessionKey) -> Worked {
+    links::worked(shared, key).await.unwrap_or_else(|error| {
+        tracing::warn!(%key, "cannot read what the agent worked on: {error}");
+        Worked::default()
+    })
 }
 
-/// Offers for linking what session `key`'s agent named since the user's last message, up to entry
-/// `end` ([`last_entry`]; nothing without one): the pull or
-/// merge requests in its tool calls, the items in its last message. `held` is the session's lock,
-/// released before the items not stored are read from their source: the next prompt does not wait
-/// for a forge.
-async fn offer_links(shared: &Shared, key: SessionKey, end: Option<i64>, held: tokio::sync::OwnedMutexGuard<()>) {
-    let Some(end) = end else { return };
+/// Offers for linking what session `key`'s agent `worked` on: the pull or merge requests in its tool
+/// calls, the items in its last message, but for those not stored: returned, each as its
+/// candidates, to [`offer_unread`]. The session's lock is held.
+async fn offer_stored(shared: &Shared, key: SessionKey, worked: &Worked) -> Vec<Vec<ItemKey>> {
     // What the session knows already uses up none of these few.
     let mut known = known_links(shared, key).await;
-    let mut found = links::in_tool_calls(shared, key, end, &known)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%key, "cannot read the turn's tool calls: {error}");
-            Vec::new()
-        });
+    let mut found = links::in_tool_calls(shared, worked, &known);
     // Offered already: not read from its source to tell what it is.
     known.extend(found.iter().cloned());
-    let named = links::in_last_message(shared, key, end, &known)
+    let named = links::in_last_message(shared, worked, &known)
         .await
         .unwrap_or_else(|error| {
-            tracing::warn!(%key, "cannot read the agent's last message: {error}");
+            tracing::warn!(%key, "cannot find the items the agent named: {error}");
             links::Named::default()
         });
     found.extend(named.stored);
     suggest(shared, key, found).await;
-    drop(held);
+    named.unread
+}
 
+/// Offers those of `unread` ([`offer_stored`]) their source has. The session's lock is not held: the
+/// next prompt does not wait for a forge.
+async fn offer_unread(shared: &Shared, key: SessionKey, unread: Vec<Vec<ItemKey>>) {
     let mut read = Vec::new();
-    for candidates in &named.unread {
+    for candidates in &unread {
         match crate::fetch::named(shared, candidates).await {
             Ok(item) => read.extend(item),
             Err(error) => tracing::debug!(%key, "cannot read an item the agent named: {error}"),
