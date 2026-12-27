@@ -1,6 +1,6 @@
 # Releases (docs/releasing.md), on every push to main:
-# 1. a merged release pull request (a workspace version with no tag yet) gets its tag `v<version>`
-#    and a draft GitHub release;
+# 1. a merged release pull request (a workspace version with no tag, or no release, yet) gets its
+#    tag `v<version>` and a draft GitHub release;
 # 2. when the commits since the last tag call for a release, the release pull request is opened or
 #    updated: version, Cargo.lock, the AppStream metainfo and CHANGELOG.md, from git-cliff (cliff.toml).
 #
@@ -61,18 +61,34 @@ jobs:
           version=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "gargouille") | .version')
           tag="v$version"
-          if [ "$version" = "0.0.0" ] || git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+          if [ "$version" = "0.0.0" ]; then
             echo "no release to tag ($tag)"
             exit 0
           fi
-          # The commit that set the version, not the newest one: a later push may have come first.
-          sha=$(git log -1 --format=%H -G '^version = ' -- Cargo.toml)
-          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$sha" >/dev/null
-          # The same lightweight tag locally, for git-cliff.
-          git update-ref "refs/tags/$tag" "$sha"
+          if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            # The commit that set the version, not the newest one: a later push may have come first.
+            sha=$(git log -1 --format=%H -G '^version = ' -- Cargo.toml)
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$sha" >/dev/null
+            # The same lightweight tag locally, for git-cliff.
+            git update-ref "refs/tags/$tag" "$sha"
+            echo "tagged $tag at $sha"
+          fi
+          # Its own check, so that running the job again finishes one that stopped after the tag.
+          if gh release list --limit 100 --json tagName --jq '.[].tagName' | grep -qxF "$tag"; then
+            echo "$tag has its release"
+            exit 0
+          fi
           git cliff --offline --latest --strip all > "$RUNNER_TEMP/notes.md"
-          gh release create "$tag" --draft --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
-          echo "tagged $tag at $sha, draft release created"
+          # GitHub may take a moment to see the tag just created.
+          for attempt in 1 2 3 4 5 6; do
+            if gh release create "$tag" --draft --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"; then
+              echo "draft release $tag created"
+              exit 0
+            fi
+            echo "no draft release $tag yet ($attempt)"
+            sleep 10
+          done
+          exit 1
 
       - name: Prepare the next release
         id: next
