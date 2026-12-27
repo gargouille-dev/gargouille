@@ -348,7 +348,7 @@ fn the_images_an_agent_read_are_counted_beside_its_steps_and_open(cx: &mut TestA
 fn a_file_an_agents_message_shows_draws_and_opens(cx: &mut TestAppContext) {
     let dir = TempDir::new();
     let (window, workspace, key, _) = session_of(cx, &dir, &[]);
-    let shot = dir.0.join("my shot.png");
+    let shot = dir.0.join("shown.png");
     std::fs::write(&shot, PICTURE).unwrap();
     let said = format!("/say ![Shot]({})", gargouille_model::agent::file_uri(&shot).unwrap());
     // The links called `Shot`: the agent's messages' only, never the user's own words.
@@ -374,13 +374,15 @@ fn a_file_an_agents_message_shows_draws_and_opens(cx: &mut TestAppContext) {
         .unwrap();
     wait_until(cx, window, |window, cx| preview_caption(window, cx).is_none());
 
-    // Written again, then shown again: as it is now, without opening it.
+    // Changed, then read by the agent: the message shows it as it is now.
     std::fs::write(&shot, screenshot_png().bytes()).unwrap();
-    send(cx, window, &workspace, key, &said);
-    let again = shots(cx, 2).remove(1);
+    send(cx, window, &workspace, key, &format!("read-file {}", shot.display()));
+    let shown = shots(cx, 1).remove(0);
     wait_until(cx, window, |window, cx| {
         window.render_frame(cx);
-        f32::from(window.find(again.clone()).bounds().size.width) > 100.
+        window
+            .try_find(shown.clone())
+            .is_some_and(|image| f32::from(image.bounds().size.width) > 100.)
     });
 }
 

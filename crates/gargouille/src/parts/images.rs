@@ -119,11 +119,18 @@ pub(crate) fn pixels_of(
     images.pixels(origin, size, window, cx)
 }
 
-/// Reads the file `origin` says again when it is next shown: it changed.
-pub(crate) fn file_changed(origin: &Origin, cx: &mut App) {
-    if let Some(images) = cx.try_global::<Images>() {
-        let settled = images.0.slots().forget(&origin.key());
-        settled.apply(cx);
+/// Reads the file at `path` again when it is next shown, a text showing those of `folders`
+/// included: it changed.
+pub(crate) fn file_changed(path: &Path, folders: &Folders, cx: &mut App) {
+    let shown = Origin::Shown {
+        path: path.to_owned(),
+        folders: Arc::clone(folders),
+    };
+    for origin in [Origin::File(path.to_owned()), shown] {
+        if let Some(images) = cx.try_global::<Images>() {
+            let settled = images.0.slots().forget(&origin.key());
+            settled.apply(cx);
+        }
     }
 }
 

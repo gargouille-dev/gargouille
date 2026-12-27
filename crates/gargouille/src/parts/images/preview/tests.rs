@@ -63,12 +63,9 @@ fn a_file_shows_only_in_a_text_that_may_show_some() {
     };
     assert_eq!(shown[0].origin, file);
     assert!(matches!(shown[1].origin, Origin::Web { .. }));
-    assert_eq!(files_in(&said, &folders), [file]);
     // One no machine has is a file that can't be read, never an address to ask the web for.
-    assert!(matches!(
-        files_in("![x](file:///%FF.png)", &folders)[..],
-        [Origin::Shown { .. }]
-    ));
+    let none = SharedUri::from("file:///%FF.png");
+    assert!(matches!(origin(&none, None, Some(&folders)), Origin::Shown { .. }));
 }
 
 #[test]

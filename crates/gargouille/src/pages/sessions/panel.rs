@@ -32,7 +32,6 @@ use super::details::{context_said, cost_said};
 use super::push::open_push;
 use super::subagents::SessionSubagents;
 use super::{OpenSession, SessionAction, act, agent_state};
-use crate::parts::images::{Origin, file_changed};
 use crate::parts::item::{ItemPanel, OpenItem};
 use crate::state::{Bridge, SessionModel, explain};
 use crate::text;
@@ -69,9 +68,6 @@ pub struct SessionPanel {
     bodies_asked: HashSet<(i64, i64)>,
     /// The tool calls whose images were looked at, and when each had last changed.
     images_told: HashMap<i64, Timestamp>,
-    /// The entries whose text was looked at for the files it shows: when each had last changed,
-    /// and how many it showed.
-    files_told: HashMap<i64, (Timestamp, usize)>,
     refused: HashMap<RequestId, SharedString>,
     /// The prompt sent, until its turn ends.
     prompting: Option<Task<()>>,
@@ -290,7 +286,6 @@ impl SessionPanel {
             bodies: HashMap::new(),
             bodies_asked: HashSet::new(),
             images_told: HashMap::new(),
-            files_told: HashMap::new(),
             refused: HashMap::new(),
             prompting: None,
             preparing: None,
@@ -526,7 +521,17 @@ impl SessionPanel {
                 self.forms.insert(id, form);
             }
         }
-        self.read_changed_files(&entries, cx);
+        // An image an agent just read or edited shows as it is now, not as an earlier call's.
+        for entry in &entries {
+            let Entry::ToolCall(call) = &entry.entry else { continue };
+            let images = conversation::images_of(call);
+            // Only a call that says some is told: one still running may end in the same instant.
+            if !images.is_empty() && self.images_told.insert(entry.seq, entry.updated_at) != Some(entry.updated_at) {
+                for path in images {
+                    crate::parts::images::file_changed(path, &self.context.files, cx);
+                }
+            }
+        }
         // Tool calls' bodies, read once shown (again when the call changed).
         for entry in &entries {
             let small = entry.body_bytes.is_some_and(|bytes| bytes <= BODY_SHOWN);
@@ -561,45 +566,6 @@ impl SessionPanel {
         self.read_support(cx);
         self.rebuild_rows(cx);
         self.send_queued(window, cx);
-    }
-
-    /// The image files the agent's tool calls and messages in `entries` just named, read again
-    /// when next shown.
-    fn read_changed_files(&mut self, entries: &[gargouille_model::agent::TranscriptEntry], cx: &mut Context<Self>) {
-        // An image an agent just read or edited shows as it is now, not as an earlier call's.
-        for entry in entries {
-            let Entry::ToolCall(call) = &entry.entry else { continue };
-            let images = conversation::images_of(call);
-            // Only a call that says some is told: one still running may end in the same instant.
-            if !images.is_empty() && self.images_told.insert(entry.seq, entry.updated_at) != Some(entry.updated_at) {
-                for path in images {
-                    for origin in [
-                        Origin::File(path.to_owned()),
-                        Origin::Shown {
-                            path: path.to_owned(),
-                            folders: Arc::clone(&self.context.files),
-                        },
-                    ] {
-                        file_changed(&origin, cx);
-                    }
-                }
-            }
-        }
-        // So does one a message shows, once: the message may still be growing after it.
-        for entry in entries {
-            let changed = Some(&entry.updated_at) != self.files_told.get(&entry.seq).map(|(at, _)| at);
-            if !changed {
-                continue;
-            }
-            let files = conversation::files_shown(&entry.entry, &self.context.files);
-            let told = self
-                .files_told
-                .insert(entry.seq, (entry.updated_at, files.len()))
-                .map_or(0, |(_, told)| told);
-            for origin in files.iter().skip(told) {
-                file_changed(origin, cx);
-            }
-        }
     }
 
     /// The images the user's messages in `entries` sent, read once to show them. Those of

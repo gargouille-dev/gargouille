@@ -138,19 +138,6 @@ fn origin(url: &SharedUri, home: Option<&ItemKey>, files: Option<&Folders>) -> O
     }
 }
 
-/// The files `text`, an agent's that may show those of `folders`, shows, in order.
-pub(crate) fn files_in(text: &str, folders: &Folders) -> Vec<Origin> {
-    // Asked of each message as it is written: most show none, and need no parse.
-    if !text.to_ascii_lowercase().contains("file:///") {
-        return Vec::new();
-    }
-    Markdown::images_in(text, ImagesFrom::WebAndFiles)
-        .iter()
-        .map(|image| origin(&image.url, None, Some(folders)))
-        .filter(|origin| matches!(origin, Origin::Shown { .. }))
-        .collect()
-}
-
 /// What an image of a text is called: its alt text, else its file's name, else its host. Never
 /// its whole address.
 fn name_of(image: &TextImage) -> SharedString {

@@ -139,8 +139,8 @@ Read this to work on live item chips and references in text, Markdown images, or
   `ImagesFrom`, said by the loader). Its instructions (`agents::instructions`) give it the
   syntax. The file is read unasked, from the session's folder, its additional directories and the
   temporary folder only, links followed first (`Origin::Shown`); another host's
-  (`file://host/…`) never. No copy is kept: it shows as it is now, read again when a later message
-  shows it or a tool call edits it, and says it couldn't load once it is gone.
+  (`file://host/…`) never. No copy is kept: the file is read again when the preview opens on it
+  or a tool call reads or edits it, and the image says it couldn't load once the file is gone.
 
 - **People to mention** (what follows an `@` in a comment): `Engine::people(item, text)` asks
   `Connector::people` through the first connection of the item's kind and host that may be

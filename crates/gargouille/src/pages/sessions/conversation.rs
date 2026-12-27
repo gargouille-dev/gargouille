@@ -31,7 +31,7 @@ use gpui_kit::{
 
 use super::attachments::{self, SentAttachment};
 use super::panel::SessionPanel;
-use crate::parts::images::preview::{Gallery, Shows, files_in};
+use crate::parts::images::preview::{Gallery, Shows};
 use crate::parts::images::{Folders, Origin};
 use crate::parts::item::{BriefCard, EventShown, ItemPanel, Lead};
 use crate::text;
@@ -788,19 +788,6 @@ pub(super) fn shown_from(session: Option<&SessionSummary>) -> Folders {
         folders.extend(session.additional_directories.iter().cloned());
     }
     folders.into()
-}
-
-/// The files the agent's message `entry` shows from `folders`, in order; none for any other
-/// entry.
-pub(super) fn files_shown(entry: &Entry, folders: &Folders) -> Vec<Origin> {
-    match entry {
-        Entry::Message {
-            role: MessageRole::Agent,
-            text,
-            ..
-        } => files_in(text, folders),
-        _ => Vec::new(),
-    }
 }
 
 /// The images the agent read or edited in a trace's steps, opened together.
