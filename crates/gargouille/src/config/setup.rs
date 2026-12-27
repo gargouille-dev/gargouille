@@ -11,8 +11,9 @@ use gargouille_engine::{
     AgentsConfig, Connect, Engine, EngineOptions, Fetch, GitOptions, HttpConnect, HttpFetch, SourcesConfig, TokenStore,
 };
 use gargouille_platform::desktop::{Desktop, SystemDesktop};
-use gargouille_platform::{AppIdentity, Keychain, Paths, Programs};
+use gargouille_platform::{AppIdentity, Install, Keychain, Paths, Programs};
 use gargouille_source::SourceKind;
+use gargouille_update::Updates;
 
 use crate::config::app_settings::AppSettingsFile;
 
@@ -112,6 +113,8 @@ pub struct Setup {
     pub programs: Programs,
     /// The desktop: its tray. The system's for the user, a fake in tests.
     pub desktop: Arc<dyn Desktop>,
+    /// How this copy gets its new versions: as it was installed for the user, fixed in tests.
+    pub updates: Updates,
     /// The user's home directory: their own git clones are looked for in its usual folders,
     /// unless `settings.toml` says where
     /// ([`AppSettings::clone_roots`](crate::config::app_settings::AppSettings::clone_roots)). `None` in tests: none
@@ -163,6 +166,7 @@ impl Setup {
             git_environment: Vec::new(),
             programs: Programs::login_shell(),
             desktop: Arc::new(SystemDesktop),
+            updates: updates(Install::detect()),
             home: std::env::home_dir(),
         })
     }
@@ -213,5 +217,14 @@ impl Setup {
     #[must_use]
     pub fn kind(&self, id: &str) -> Option<&Arc<dyn SourceKind>> {
         self.kinds.iter().find(|kind| kind.id() == id)
+    }
+}
+
+/// How a copy installed as `install` gets its new versions.
+fn updates(install: Install) -> Updates {
+    match install.update_command() {
+        Some(command) => Updates::Command(command),
+        None if install.updates_itself() && cfg!(feature = "self-update") => Updates::Itself,
+        None => Updates::Nobody,
     }
 }

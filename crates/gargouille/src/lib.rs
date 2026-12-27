@@ -21,8 +21,8 @@ pub mod state;
 pub use app::source_kinds::source_kinds;
 pub use app::workspace::Workspace;
 pub use common::actions::{
-    CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ShowAgents, ShowInbox, ShowViews,
-    ToggleSidePanel,
+    CheckForUpdates, CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ShowAgents,
+    ShowInbox, ShowViews, ToggleSidePanel,
 };
 pub(crate) use common::words::text;
 pub use config::setup::{Setup, Vault};

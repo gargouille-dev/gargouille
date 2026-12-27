@@ -2,11 +2,13 @@
 //! binds to it, and the places' shortcuts that the centre lists while nothing is open.
 
 use gargouille_ui::IconName;
+use gargouille_update::Updates;
 use gpui_kit::{Action, App, Context, KeyContext, Keystroke, SharedString, Window};
 
 use super::{OpenTab, Place, Shell, SidePanelCollapsed};
 use crate::common::actions::{
-    CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ToggleSidePanel, WORKSPACE,
+    CheckForUpdates, CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ToggleSidePanel,
+    WORKSPACE,
 };
 use crate::text;
 
@@ -149,6 +151,15 @@ impl Shell {
                 tabs,
                 IconName::Close,
                 &CloseTab,
+                window,
+            ));
+        }
+        if self.setup.updates != Updates::Itself {
+            commands.push(Command::app(
+                text("update.check"),
+                text("app.name"),
+                IconName::Repeat,
+                &CheckForUpdates,
                 window,
             ));
         }

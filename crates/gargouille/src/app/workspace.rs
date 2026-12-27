@@ -19,8 +19,8 @@ use gpui_kit::{
 
 use crate::app::live;
 use crate::common::actions::{
-    CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, SearchInbox, ShowAgents, ShowInbox, ShowViews,
-    ToggleSidePanel, WORKSPACE,
+    CheckForUpdates, CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, SearchInbox, ShowAgents, ShowInbox,
+    ShowViews, ToggleSidePanel, WORKSPACE,
 };
 use crate::config::app_settings::Appearance;
 use crate::config::open_tabs::OpenTabs;
@@ -30,7 +30,9 @@ use crate::config::ui_state::{BriefsOffDismissed, UiState, UiStateFile};
 use crate::pages::inbox::InboxView;
 use crate::pages::settings::{SettingsDialog, SettingsPage, Stores};
 use crate::parts::images;
-use crate::shell::{MayClose, Place, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome, page_least_width};
+use crate::shell::{
+    MayClose, Place, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome, page_least_width, version,
+};
 use crate::state::{AgentsStore, Bridge, ConnectionsStore, EngineFilesChanged, EngineRunner, ProvidersStore};
 use crate::{Setup, text};
 
@@ -517,6 +519,9 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .on_action(cx.listener(|workspace, _: &OpenSettings, window, cx| {
                 workspace.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &CheckForUpdates, window, cx| {
+                version::check(workspace.setup.updates, window, cx);
             }))
             .on_action(cx.listener(|workspace, _: &ShowInbox, window, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Inbox, window, cx));

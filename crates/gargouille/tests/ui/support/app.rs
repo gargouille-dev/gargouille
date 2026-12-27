@@ -8,6 +8,7 @@ use std::time::Duration;
 use gargouille::{Setup, Workspace};
 use gargouille_model::Timestamp;
 use gargouille_platform::{ProgramPath, Programs};
+use gargouille_update::Updates;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, TestAppContext, Window};
@@ -85,6 +86,7 @@ pub fn setup_full(
         // the login shell's `PATH`, as resolved, without a shell.
         programs: Programs::fixed(ProgramPath::new(dir.0.join("bin").into_os_string(), None)),
         desktop,
+        updates: Updates::Nobody,
         // The user's clones are never looked for in a test.
         home: None,
     })

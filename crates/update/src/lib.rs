@@ -18,6 +18,17 @@ pub use channel::Channel;
 pub use packager::PackagerUpdater;
 pub use state::{UpdateState, UpdateStatus};
 
+/// How this copy of the app gets its new versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Updates {
+    /// It updates itself.
+    Itself,
+    /// A package manager does, with everything else: the command that does it now.
+    Command(&'static str),
+    /// Nobody does: it was built from source.
+    Nobody,
+}
+
 /// Checks for a newer version and installs it. Methods block: [`UpdateState`] calls them off
 /// the UI thread.
 pub trait Updater: Send + Sync {

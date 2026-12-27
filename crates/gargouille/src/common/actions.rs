@@ -8,6 +8,8 @@ gpui_kit::actions!(
         Quit,
         /// Opens the settings.
         OpenSettings,
+        /// Checks for a newer version, or says how this copy is updated.
+        CheckForUpdates,
         /// Shows the Inbox place.
         ShowInbox,
         /// Shows the Agents place.
