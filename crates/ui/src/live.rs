@@ -14,7 +14,7 @@ use std::rc::Rc;
 use gargouille_model::{Container, ItemKey, ItemLink, ItemState, ItemType, SourceIdentity};
 use gpui_kit::{App, Entity, Global, SharedString, Window};
 
-use crate::Menu;
+use crate::{Menu, StackedProgress};
 
 /// What a picture of an item needs: what it is, its state, its title, where it comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,13 @@ pub struct ItemSnapshot {
     pub state_label: SharedString,
     /// Where it comes from.
     pub source: SourceIdentity,
+    /// What follows its reference where a text names it, in the user's words, brackets included:
+    /// "(stack of 11)". The words of the link that names it, when it has some, take their place.
+    pub words: Option<SharedString>,
+    /// A line about where it stands, under its title on its card: "into main · 4 merged".
+    pub detail: Option<SharedString>,
+    /// How far the changes it holds are, under them on its card, for a stack.
+    pub progress: Option<StackedProgress>,
 }
 
 impl ItemSnapshot {

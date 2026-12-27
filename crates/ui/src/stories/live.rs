@@ -26,7 +26,7 @@ struct Sample {
     source: SourceIdentity,
 }
 
-static SAMPLES: [Sample; 6] = [
+static SAMPLES: [Sample; 8] = [
     Sample {
         key: || ItemKey::change("github", "github.com", "acme/widget", 42),
         item_type: ItemType::PullRequest,
@@ -81,6 +81,24 @@ static SAMPLES: [Sample; 6] = [
         url: "https://issues.example.com/browse/KEY-1288",
         source: samples::JIRA,
     },
+    Sample {
+        key: || ItemKey::stack("github", "github.com", "acme/widget", 1065),
+        item_type: ItemType::Stack,
+        state: ItemState::Open,
+        title: "Stack of 11 pull requests",
+        reference: "acme/widget#1065",
+        url: "https://github.com/acme/widget/stack/1065",
+        source: samples::GITHUB,
+    },
+    Sample {
+        key: || ItemKey::stack("github", "github.com", "acme/widget", 1031),
+        item_type: ItemType::Stack,
+        state: ItemState::Merged,
+        title: "Stack of 3 pull requests",
+        reference: "acme/widget#1031",
+        url: "https://github.com/acme/widget/stack/1031",
+        source: samples::GITHUB,
+    },
 ];
 
 fn state_label(state: ItemState) -> &'static str {
@@ -114,6 +132,13 @@ impl ItemDirectory for SampleDirectory {
             reference: sample.reference.into(),
             state_label: state_label(sample.state).into(),
             source: sample.source,
+            words: None,
+            detail: None,
+            progress: None,
+        };
+        let snapshot = match sample.item_type {
+            ItemType::Stack => super::stack::told(snapshot),
+            _ => snapshot,
         };
         let entity = cx.new(|_| snapshot);
         self.items.borrow_mut().insert(key.clone(), entity.clone());
@@ -126,6 +151,8 @@ impl ItemDirectory for SampleDirectory {
         let query = query.to_lowercase();
         SAMPLES
             .iter()
+            // Typed after `@` or `#`, an item: a stack is named by its link.
+            .filter(|sample| sample.item_type != ItemType::Stack)
             .filter(|sample| {
                 sample.reference.to_lowercase().contains(&query) || sample.title.to_lowercase().contains(&query)
             })

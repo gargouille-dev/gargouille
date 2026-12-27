@@ -17,9 +17,11 @@ mod plan_card;
 mod question;
 mod reference;
 mod row;
+mod segments;
 mod session;
 mod settings;
 mod source;
+mod stack;
 mod start;
 mod subagents;
 mod trace;
@@ -49,6 +51,9 @@ pub use row::ItemRow;
 pub use session::SessionRow;
 pub use settings::{ConfigMenu, ConfigPicker, ContextUsage};
 pub use source::SourceMark;
+pub use stack::{
+    StackBar, StackBody, StackEntry, StackStrip, StackStripLabels, StackTarget, StackedProgress, StackedStatus,
+};
 pub use start::{ConversationStart, SessionSetting};
 pub use subagents::{PlanBar, SubagentList, SubagentRow};
 pub use trace::{LineStatus, Marker, Questionnaire, Trace, TraceLine};

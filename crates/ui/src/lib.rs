@@ -62,8 +62,9 @@ pub use items::{
     ItemChip, ItemHeader, ItemIcon, ItemMark, ItemRow, LabelTag, LineStatus, LinkedItem, LinkedItems, Marker, MergeBox,
     Message, PendingBrief, Person, Plan, PlanBar, PlanCard, Prompt, QuestionEvent, QuestionForm, QuestionFormState,
     QuestionLabels, Questionnaire, RelativeTime, ReviewState, Reviewer, Segment, SessionRow, SessionSetting,
-    SourceMark, StateTag, SubagentList, SubagentRow, TimelineEvent, Trace, TraceLine, WhatWasWrong, WhatWasWrongLabels,
-    tool_icon,
+    SourceMark, StackBar, StackBody, StackEntry, StackStrip, StackStripLabels, StackTarget, StackedProgress,
+    StackedStatus, StateTag, SubagentList, SubagentRow, TimelineEvent, Trace, TraceLine, WhatWasWrong,
+    WhatWasWrongLabels, tool_icon,
 };
 pub use navigation::{
     AppFrame, Breadcrumb, Choice, ChosenChange, Collapsible, Document, DocumentHead, Found, FoundPage, FoundState,

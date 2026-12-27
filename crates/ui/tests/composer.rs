@@ -1943,6 +1943,9 @@ fn a_pasted_link_says_what_it_points_at_and_is_sent_as_it_was_pasted(cx: &mut Te
             reference: "acme/widget#7".into(),
             state_label: "Open".into(),
             source: gargouille_ui::samples::GITHUB,
+            words: None,
+            detail: None,
+            progress: None,
         });
         cx.set_global(gargouille_ui::live::Directory(Rc::new(KnowsChange7(item))));
         cx.set_global(gargouille_ui::live::References(Rc::new(ReadsLinks)));
