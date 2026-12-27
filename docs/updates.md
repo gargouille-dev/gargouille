@@ -31,7 +31,9 @@ Where the app updates itself (`UpdateState`, shared by every window as `state::U
   the signature is verified before anything is installed;
 - on macOS it then replaces the bundle, what runs staying as it is; on Windows the app has to quit
   first, so the package waits;
-- it **never restarts by itself**;
+- it **never restarts by itself**: the title bar shows the download, then "Restart to update"
+  (`shell::update_notice`), which asks first while agents work. Its × hides it until the next
+  version; the update applies all the same the next time the app starts;
 - what it does by itself fails quietly (offline, say): the version's menu says when the last check
   was and what it found, so that a server that keeps serving an old version can be noticed. A check
   the user asks for tells what it found;

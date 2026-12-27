@@ -519,7 +519,7 @@ impl Render for Workspace {
             Content::Failed(stopped) => stopped.clone().into_any_element(),
             Content::Starting => AppFrame::new("window")
                 .label(text("app.name"))
-                .title_bar(self.chrome.read(cx).title_bar())
+                .title_bar(self.chrome.read(cx).title_bar(cx))
                 .into_any_element(),
         };
         div()

@@ -58,7 +58,7 @@ impl Render for Stopped {
             );
         AppFrame::new("window")
             .label(text("app.name"))
-            .title_bar(self.chrome.read(cx).title_bar())
+            .title_bar(self.chrome.read(cx).title_bar(cx))
             .center(center)
     }
 }
