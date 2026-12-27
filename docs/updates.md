@@ -30,7 +30,10 @@ Where the app updates itself (`UpdateState`, shared by every window as `state::U
 - it looks for a newer version as it starts, then every four hours, and **downloads it at once**;
   the signature is verified before anything is installed;
 - on macOS it then replaces the bundle, what runs staying as it is; on Windows the app has to quit
-  first, so the package waits;
+  first, so its installer runs once it has (`AfterQuitting`, done by `main` when the event loop
+  ends): with its progress shown and the app started again after "Restart to update", unseen and
+  nothing started after a plain quit. When the session closes, nothing is installed, and the
+  shutdown is not held up: the next start downloads it again;
 - it **never restarts by itself**: the title bar shows the download, then "Restart to update"
   (`shell::update_notice`), which asks first while agents work. Its × hides it until the next
   version; the update applies all the same the next time the app starts;
@@ -116,5 +119,7 @@ NSIS installer run silently), then:
 
 1. a manifest with another package's signature: `update --yes` must fail, 0.0.1 stays;
 2. a manifest advertising 0.0.3 for the package signed as 0.0.2: it must fail, 0.0.1 stays;
-3. the right manifest: `update --yes` succeeds, and the installed app reports 0.0.2.
+3. the right manifest: `update --yes` succeeds, and the installed app reports 0.0.2;
+4. 0.0.1 installed again and opened: it finds and downloads 0.0.2 by itself; its window closed, the
+   installed app reports 0.0.2, and none runs.
 

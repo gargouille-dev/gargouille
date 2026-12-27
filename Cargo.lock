@@ -2563,6 +2563,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "semver",
+ "tracing",
 ]
 
 [[package]]

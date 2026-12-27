@@ -244,3 +244,34 @@ fn an_update_asked_for_that_fails_says_why_and_tries_again(cx: &mut TestAppConte
     click(cx, window, dialog_action(1));
     assert!(label(cx, window, "update-restart").is_some(), "tried again");
 }
+
+/// Where the app can't be replaced while it runs (Windows), quitting leaves the installation to
+/// `main`: unseen after a plain quit, the app started again after "Restart to update".
+#[gpui_kit::test]
+fn where_the_app_must_quit_first_it_is_installed_after(cx: &mut TestAppContext) {
+    for again in [false, true] {
+        let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+        let updater = Arc::new(FakeUpdater {
+            checks: Mutex::new([Ok("9.0.0")].into()),
+            replaced_after_quitting: true,
+            ..FakeUpdater::default()
+        });
+        let setup = setup_updating(&dir, &fake, &updater);
+        let after = setup.after_quitting.clone();
+        let window = open(cx, setup);
+        assert!(label(cx, window, "update-restart").is_some());
+        let mut restarted = cx.expect_restart();
+        if again {
+            click(cx, window, "update-restart");
+        } else {
+            cx.update(gargouille::app::background::Background::quit);
+        }
+        cx.run_until_parked();
+        assert!(updater.installed.lock().unwrap().is_empty(), "the app still runs");
+        assert!(restarted.try_recv().unwrap().is_none(), "its installer starts it");
+
+        after.install().unwrap();
+        assert_eq!(*updater.installed.lock().unwrap(), ["9.0.0"]);
+        assert_eq!(updater.started_again.load(std::sync::atomic::Ordering::SeqCst), again);
+    }
+}

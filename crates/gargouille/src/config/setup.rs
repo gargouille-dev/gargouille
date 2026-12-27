@@ -13,7 +13,7 @@ use gargouille_engine::{
 use gargouille_platform::desktop::{Desktop, SystemDesktop};
 use gargouille_platform::{AppIdentity, Install, Keychain, Paths, Programs};
 use gargouille_source::SourceKind;
-use gargouille_update::Updates;
+use gargouille_update::{AfterQuitting, Updates};
 
 use crate::config::app_settings::AppSettingsFile;
 
@@ -115,6 +115,8 @@ pub struct Setup {
     pub desktop: Arc<dyn Desktop>,
     /// How this copy gets its new versions: as it was installed for the user, fixed in tests.
     pub updates: Updates,
+    /// What is left to install once the app has quit: `main` does it.
+    pub after_quitting: AfterQuitting,
     /// The user's home directory: their own git clones are looked for in its usual folders,
     /// unless `settings.toml` says where
     /// ([`AppSettings::clone_roots`](crate::config::app_settings::AppSettings::clone_roots)). `None` in tests: none
@@ -167,6 +169,7 @@ impl Setup {
             programs: Programs::login_shell(),
             desktop: Arc::new(SystemDesktop),
             updates: updates(Install::detect())?,
+            after_quitting: AfterQuitting::default(),
             home: std::env::home_dir(),
         })
     }

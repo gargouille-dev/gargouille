@@ -7,7 +7,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::{AppContext as _, Context, EventEmitter, SharedString, Task};
 
-use crate::{Package, Release, Updater};
+use crate::{AfterQuitting, Package, Release, Updater};
 
 /// How often the app looks for a newer version while it runs.
 pub const CHECK_EVERY: Duration = Duration::from_hours(4);
@@ -256,7 +256,7 @@ impl UpdateState {
             if this.update(cx, |this, cx| this.set(installing, cx)).is_err() {
                 return;
             }
-            let installed = cx.background_spawn(async move { updater.install(package) }).await;
+            let installed = cx.background_spawn(async move { updater.install(package, true) }).await;
             let _ = this.update(cx, |this, cx| match installed {
                 Ok(()) => this.ready(&release, cx),
                 Err(error) => this.failed(&release, &error, cx),
@@ -275,7 +275,10 @@ impl UpdateState {
                 _ => (Checked::Newer(release.version.clone()), Some(release)),
             },
             Ok(None) => (Checked::UpToDate, None),
-            Err(error) => (Checked::Failed(format!("{error:#}").into()), None),
+            Err(error) => {
+                tracing::info!("cannot check for updates: {error:#}");
+                (Checked::Failed(format!("{error:#}").into()), None)
+            }
         };
         self.remember(checked.clone());
         if let Some(release) = &release {
@@ -305,6 +308,8 @@ impl UpdateState {
     fn ready(&mut self, release: &Release, cx: &mut Context<Self>) {
         self.work = None;
         let version = release.version.clone();
+        // The end-to-end test waits for this line (xtask, `update_e2e`).
+        tracing::info!("{version} is ready: it runs after a restart");
         self.ready = Some(version.clone());
         self.set(UpdateStatus::Ready { version }, cx);
     }
@@ -313,6 +318,7 @@ impl UpdateState {
         self.work = None;
         let error: SharedString = format!("{error:#}").into();
         let version = release.version.clone();
+        tracing::warn!("cannot update to {version}: {error}");
         let not_installed = Checked::NotInstalled {
             version: version.clone(),
             error: error.clone(),
@@ -339,10 +345,18 @@ impl UpdateState {
         });
     }
 
-    /// What was downloaded and waits for the app to quit, to be installed then.
+    /// The app quits: leaves what waits for that to `after`, the app started again after it when
+    /// `start_again`. Nothing where the app was replaced while it ran.
+    pub fn leave_to(&mut self, after: &AfterQuitting, start_again: bool) {
+        if let Some(package) = self.waiting.take() {
+            after.leave(Arc::clone(&self.updater), package, start_again);
+        }
+    }
+
+    /// Whether the app has to quit for the version ready to be installed.
     #[must_use]
-    pub fn waiting(&self) -> Option<&Package> {
-        self.waiting.as_ref()
+    pub fn waits_for_quitting(&self) -> bool {
+        self.waiting.is_some()
     }
 }
 
@@ -388,7 +402,7 @@ mod tests {
             Ok(Package::new(release.clone(), vec![1, 2, 3]))
         }
 
-        fn install(&self, package: Package) -> anyhow::Result<()> {
+        fn install(&self, package: Package, _: bool) -> anyhow::Result<()> {
             self.installed.lock().unwrap().push(package.release().version.clone());
             Ok(())
         }
@@ -481,10 +495,15 @@ mod tests {
 
         assert_eq!(status(&state, cx), ready("0.0.2"));
         assert!(fake.installed.lock().unwrap().is_empty(), "nothing replaced yet");
-        let waiting = state.read_with(cx, |state, _| {
-            state.waiting().map(|package| package.release().version.clone())
-        });
-        assert_eq!(waiting.as_deref(), Some("0.0.2"));
+        assert!(state.read_with(cx, |state, _| state.waits_for_quitting()));
+
+        let after = AfterQuitting::default();
+        state.update(cx, |state, _| state.leave_to(&after, false));
+        assert!(fake.installed.lock().unwrap().is_empty(), "the app still runs");
+        after.install().unwrap();
+        assert_eq!(*fake.installed.lock().unwrap(), ["0.0.2"]);
+        after.install().unwrap();
+        assert_eq!(fake.installed.lock().unwrap().len(), 1, "once");
     }
 
     #[gpui_kit::test]

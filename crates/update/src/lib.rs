@@ -4,6 +4,7 @@
 //! thread. The real one, [`PackagerUpdater`], is cargo-packager's, behind the `self-update`
 //! feature; tests pass a fake.
 
+mod after_quitting;
 mod channel;
 #[cfg(feature = "self-update")]
 mod packager;
@@ -13,6 +14,7 @@ use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
+pub use after_quitting::AfterQuitting;
 pub use channel::Channel;
 #[cfg(feature = "self-update")]
 pub use packager::PackagerUpdater;
@@ -70,12 +72,14 @@ pub trait Updater: Send + Sync {
     /// When the download fails, or the signature is not the release key's for that version.
     fn download(&self, release: &Release, progress: &dyn Fn(u8)) -> anyhow::Result<Package>;
 
-    /// Installs `package`. On Windows its installer replaces the app, and this process exits.
+    /// Installs `package`. On Windows its installer replaces the app, and this process exits: with
+    /// its progress shown, then the app started, when `start_again`; unseen, nothing started,
+    /// otherwise. Elsewhere the app is only replaced: what runs decides.
     ///
     /// # Errors
     ///
     /// When the installation fails.
-    fn install(&self, package: Package) -> anyhow::Result<()>;
+    fn install(&self, package: Package, start_again: bool) -> anyhow::Result<()>;
 
     /// Whether the app can be replaced while it runs, what runs staying as it is until a restart.
     /// Otherwise it has to quit first.

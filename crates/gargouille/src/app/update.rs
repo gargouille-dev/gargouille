@@ -58,7 +58,7 @@ fn check_and_install(channel: Channel, yes: bool) -> Result<()> {
             None => {}
         }
         let package = updater.download(&release, &|_| {})?;
-        updater.install(package)?;
+        updater.install(package, true)?;
         println!("installed {}", release.version);
     }
     Ok(())
