@@ -71,7 +71,7 @@ jobs:
           # The same lightweight tag locally, for git-cliff.
           git update-ref "refs/tags/$tag" "$sha"
           git cliff --offline --latest --strip all > "$RUNNER_TEMP/notes.md"
-          gh release create "$tag" --draft --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --draft --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
           echo "tagged $tag at $sha, draft release created"
 
       - name: Prepare the next release
