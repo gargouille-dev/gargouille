@@ -18,6 +18,7 @@ mod tests;
 mod references;
 mod review;
 mod search;
+mod stacks;
 mod writes;
 
 use std::sync::Arc;
@@ -42,6 +43,8 @@ const REPOSITORY_PAGES: usize = 10;
 
 /// How often running checks are re-read while a panel shows them.
 const LIVE_EVERY: Duration = Duration::from_secs(10);
+/// How often a stack shown whose checks run is read again: whole, two requests, so less often.
+const STACK_LIVE_EVERY: Duration = Duration::from_secs(30);
 
 /// GitHub's reactions, its eight, in its order, by the names its API gives them.
 pub const REACTIONS: &[gargouille_model::Reaction] = &[
@@ -404,7 +407,10 @@ impl Connector for GitHubConnector {
                     Ok(read)
                 }
                 ItemRef::Issue(number) => details::issue(self, key.path(), *number, cached).await,
-                ItemRef::Ticket(_) => Err(Error::Unsupported),
+                ItemRef::Stack(number) if gargouille_source::is_safe_path(key.path(), 2..=2) => {
+                    stacks::details(self, key.path(), *number, cached).await
+                }
+                ItemRef::Stack(_) | ItemRef::Ticket(_) => Err(Error::Unsupported),
             }
         })
     }
@@ -433,7 +439,16 @@ impl Connector for GitHubConnector {
         let running = sections.iter().any(|section| {
             matches!(section, Section::Checks(checks) if checks.iter().any(|check| check.status != CheckStatus::Completed))
         });
-        running.then_some(LiveSpec { every: LIVE_EVERY })
+        if running {
+            return Some(LiveSpec { every: LIVE_EVERY });
+        }
+        // A stack's are read with it, whole (`live_checks` has none of its own).
+        sections
+            .iter()
+            .any(|section| matches!(section, Section::Stack(stack) if stacks::running(stack)))
+            .then_some(LiveSpec {
+                every: STACK_LIVE_EVERY,
+            })
     }
 
     fn people<'a>(&'a self, item: &'a ItemKey, text: &'a str) -> BoxFuture<'a, Result<Vec<gargouille_source::Person>>> {
@@ -514,10 +529,20 @@ impl Connector for GitHubConnector {
 }
 
 impl GitHubConnector {
-    /// Item `key`, read from its own endpoint: an issue's number may be a pull request's, read
-    /// as one then. Nothing when it is not there, or not of this connection's host.
+    /// Item `key`, read from its own endpoint: an issue's number may be a pull request's or a
+    /// stack's, read as one then. Nothing when it is not there, or not of this connection's host.
     async fn read_item(&self, key: &ItemKey) -> Result<Vec<Item>> {
-        Ok(match self.read_item_if(key, None).await? {
+        let mut read = self.read_item_if(key, None).await?;
+        // A text names a stack as it does an issue, and the issue's endpoint does not know it. An
+        // Enterprise Server has no stacks: nothing more is asked of it.
+        if read.is_none()
+            && is_github_host(&self.host)
+            && let ItemRef::Issue(number) = *key.item()
+        {
+            let stack = ItemKey::stack(key.kind(), key.host(), key.path(), number);
+            read = self.read_item_if(&stack, None).await?;
+        }
+        Ok(match read {
             Some(Fetched::Fresh { value, .. }) => vec![value],
             Some(Fetched::Unchanged) | None => Vec::new(),
         })
@@ -526,7 +551,7 @@ impl GitHubConnector {
     /// The same, conditionally on `cached` (the `ETag` of its endpoint's previous answer): a 304
     /// is [`Fetched::Unchanged`]. `None` when it is not there, or not of this connection's host.
     async fn read_item_if(&self, key: &ItemKey, cached: Option<&Validator>) -> Result<Option<Fetched<Item>>> {
-        let (ItemRef::Change(number) | ItemRef::Issue(number)) = *key.item() else {
+        let (ItemRef::Change(number) | ItemRef::Issue(number) | ItemRef::Stack(number)) = *key.item() else {
             return Ok(None);
         };
         // The key may come from untrusted text: `owner/repo`, nothing that leaves it.
@@ -535,6 +560,16 @@ impl GitHubConnector {
         }
         let repository = key.path();
         let mut etag = cached.map(|cached| cached.0.clone());
+        if matches!(key.item(), ItemRef::Stack(_)) {
+            let Some(response) = self.read_subject(stacks::path(repository, number), etag).await? else {
+                return Ok(None);
+            };
+            if response.not_modified() {
+                return Ok(Some(Fetched::Unchanged));
+            }
+            let item = stacks::item(self, repository, &response.json()?);
+            return Ok(Some(fresh(item, &response)));
+        }
         if matches!(key.item(), ItemRef::Issue(_)) {
             let Some(response) = self
                 .read_subject(format!("/repos/{repository}/issues/{number}"), etag.take())
@@ -578,15 +613,7 @@ impl GitHubConnector {
 
     /// The item of pull request `pull` of `repository`.
     fn pull_item(&self, repository: &str, pull: api::PullSummary) -> Item {
-        let state = if pull.merged_at.is_some() {
-            ItemState::Merged
-        } else if pull.state == "closed" {
-            ItemState::Closed
-        } else if pull.draft {
-            ItemState::Draft
-        } else {
-            ItemState::Open
-        };
+        let state = api::pull_state(&pull.state, pull.draft, pull.merged_at.is_some());
         Item {
             key: ItemKey::change(KIND, &self.host, repository, pull.number),
             connection: self.connection.clone(),
@@ -607,6 +634,7 @@ impl GitHubConnector {
                     color: label.color,
                 })
                 .collect(),
+            stack: None,
             ext: None,
         }
     }

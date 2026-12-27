@@ -617,7 +617,7 @@ pub(crate) fn item_about(key: &ItemKey, connection: Option<&str>, reaches: impl 
     };
     let change = match key.item() {
         ItemRef::Change(number) => Some(*number),
-        ItemRef::Issue(_) => None,
+        ItemRef::Issue(_) | ItemRef::Stack(_) => None,
         ItemRef::Ticket(_) => return ItemAbout::Nothing,
     };
     if !reaches(connection) {

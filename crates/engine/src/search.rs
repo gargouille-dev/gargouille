@@ -402,6 +402,7 @@ mod tests {
                     name: "Good first issue".into(),
                     color: None,
                 }],
+                stack: None,
                 ext: None,
                 author_avatar: None,
             },

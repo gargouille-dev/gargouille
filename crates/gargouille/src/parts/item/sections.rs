@@ -249,7 +249,11 @@ pub(crate) fn parts(
             Section::Description(text) => vec![Part::Description(cut(text, DESCRIPTION_LINES).into(), home.clone())],
             // Where it may move is offered by its actions, not shown as a section; how much a
             // change changes is among its facts, below; what happened to it leads its timeline.
-            Section::Transitions(_) | Section::Changes(_) | Section::Events(_) => Vec::new(),
+            Section::Transitions(_)
+            | Section::Changes(_)
+            | Section::Events(_)
+            | Section::Stack(_)
+            | Section::InStack(_) => Vec::new(),
         })
         .filter(|part| !part.is_empty())
         .collect();

@@ -2595,7 +2595,11 @@ fn an_issue_number_that_is_a_pull_request_gives_the_pull_request() {
 #[test]
 fn an_item_not_found_or_of_another_host_is_nothing() {
     let (connector, read, _) = connector();
-    read.on(Method::Get, "/repos/acme/widget/issues/3", status(404));
+    read.on(Method::Get, "/repos/acme/widget/issues/3", status(404)).on(
+        Method::Get,
+        "/repos/acme/widget/stacks/3",
+        status(404),
+    );
 
     assert_eq!(
         look_up(&connector, ItemKey::issue("github", "github.com", "acme/widget", 3)),
@@ -2605,7 +2609,11 @@ fn an_item_not_found_or_of_another_host_is_nothing() {
         look_up(&connector, ItemKey::issue("github", "ghe.acme.com", "acme/widget", 7)),
         Vec::new()
     );
-    assert_eq!(read.sent().len(), 1, "nothing asked of a host it does not read");
+    assert_eq!(
+        read.sent().len(),
+        2,
+        "neither an issue nor a stack; nothing asked of a host it does not read"
+    );
 }
 
 // ----- one item read again, conditionally -----
@@ -4670,4 +4678,342 @@ fn only_an_attachment_url_on_its_own_host_is_one() {
     ] {
         assert!(connector.attachment(url, 1000).is_none(), "{url}");
     }
+}
+
+// ----- stacks -----
+
+const STACK: &str = "/repos/acme/widget/stacks/56";
+
+fn stack_key() -> ItemKey {
+    ItemKey::stack("github", "github.com", "acme/widget", 56)
+}
+
+fn stack_routes(read: &Replay) {
+    read.on(
+        Method::Get,
+        STACK,
+        ok(fixture!("stack-56.json"), &[("etag", "W/\"k1\"")]),
+    )
+    .on(Method::Post, "/graphql", ok(fixture!("stack-56-checks.json"), &[]));
+}
+
+fn stack_of(sections: &[Section]) -> &gargouille_model::Stack {
+    match sections {
+        [Section::Stack(stack)] => stack,
+        other => panic!("a stack's only section: {other:?}"),
+    }
+}
+
+#[test]
+fn a_stack_is_read_as_an_item_that_says_how_far_it_is() {
+    let (connector, read, _) = connector();
+    stack_routes(&read);
+
+    let found = look_up(&connector, stack_key());
+
+    let [stack] = found.as_slice() else {
+        panic!("one item: {found:?}")
+    };
+    assert_eq!(stack.key, stack_key());
+    assert_eq!(stack.item_type, gargouille_model::ItemType::Stack);
+    assert_eq!(stack.title, "Stack of 5 pull requests");
+    assert_eq!(stack.state, ItemState::Open);
+    assert_eq!(stack.url, "https://github.com/acme/widget/stack/56");
+    assert_eq!(
+        stack.stack,
+        Some(gargouille_model::StackProgress { changes: 5, merged: 1 })
+    );
+    assert_eq!(connector.actions(stack, &[]), [], "nothing is done to a stack itself");
+}
+
+#[test]
+fn a_stack_no_longer_open_is_merged_only_when_all_of_it_is() {
+    for (stack, state) in [
+        (fixture!("stack-56.json").to_owned(), ItemState::Closed),
+        (
+            fixture!("stack-56.json").replace("\"merged_at\": null", "\"merged_at\": \"2026-07-03T10:00:00Z\""),
+            ItemState::Merged,
+        ),
+    ] {
+        let (connector, read, _) = connector();
+        let stack = stack.replace("\"open\": true", "\"open\": false");
+        read.on(Method::Get, STACK, ok(&stack, &[]));
+        assert_eq!(look_up(&connector, stack_key())[0].state, state);
+    }
+}
+
+#[test]
+fn a_number_no_issue_has_may_be_a_stacks() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/repos/acme/widget/issues/56", status(404));
+    stack_routes(&read);
+
+    let found = look_up(&connector, ItemKey::issue("github", "github.com", "acme/widget", 56));
+
+    assert_eq!(found[0].key, stack_key());
+}
+
+#[test]
+fn a_number_nothing_has_is_nothing() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/repos/acme/widget/issues/56", status(404))
+        .on(Method::Get, STACK, status(404));
+
+    assert_eq!(
+        look_up(&connector, ItemKey::issue("github", "github.com", "acme/widget", 56)),
+        []
+    );
+    assert_eq!(read.sent().len(), 2);
+}
+
+#[test]
+fn a_stack_read_again_is_asked_conditionally() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, STACK, status(304));
+
+    let fetched = block_on(connector.item(&stack_key(), Some(&Validator("W/\"k1\"".to_owned())))).unwrap();
+
+    assert_eq!(fetched, Fetched::Unchanged);
+    assert_eq!(sent_after(&read, 0), [(STACK.to_owned(), Some("W/\"k1\"".to_owned()))]);
+}
+
+#[test]
+fn a_stacks_details_are_its_pull_requests_and_their_checks_in_two_requests() {
+    use gargouille_model::StackedChecks;
+
+    let (connector, read, _) = connector();
+    stack_routes(&read);
+
+    let Fetched::Fresh { value, .. } = block_on(connector.details(&stack_key(), None)).unwrap() else {
+        panic!("read without a validator");
+    };
+
+    let stack = stack_of(&value);
+    assert_eq!(stack.base, "main");
+    let said: Vec<_> = stack
+        .changes
+        .iter()
+        .map(|change| (change.key.clone(), change.title.as_str(), change.state, change.checks))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (pull(50), "Read the cache", ItemState::Merged, None),
+            (
+                pull(51),
+                "Write the cache",
+                ItemState::Open,
+                Some(StackedChecks::Failed)
+            ),
+            (
+                pull(52),
+                "Show the cache",
+                ItemState::Open,
+                Some(StackedChecks::Running)
+            ),
+            (pull(54), "Tidy the cache", ItemState::Draft, None),
+            (pull(55), "Drop the cache", ItemState::Closed, None),
+        ],
+        "from the bottom up"
+    );
+    let sent = read.sent();
+    assert_eq!(sent.len(), 2, "one for all the checks");
+    let query = sent[1].body.clone().unwrap()["query"].to_string();
+    for (number, asked) in [(50, false), (51, true), (52, true), (54, true), (55, false)] {
+        assert_eq!(
+            query.contains(&format!("(number: {number})")),
+            asked,
+            "{number}: open ones only"
+        );
+    }
+    assert!(
+        connector.live(&stack_key(), &value).is_some(),
+        "read again while its checks run"
+    );
+}
+
+#[test]
+fn a_stacks_details_are_unchanged_until_it_or_its_checks_change() {
+    let (connector, read, _) = connector();
+    stack_routes(&read);
+    let Fetched::Fresh { validator, .. } = block_on(connector.details(&stack_key(), None)).unwrap() else {
+        panic!("read without a validator");
+    };
+
+    stack_routes(&read);
+    let same = block_on(connector.details(&stack_key(), validator.as_ref())).unwrap();
+    assert_eq!(same, Fetched::Unchanged);
+
+    let ended = fixture!("stack-56-checks.json").replace("PENDING", "SUCCESS");
+    read.on(Method::Get, STACK, ok(fixture!("stack-56.json"), &[]))
+        .on(Method::Post, "/graphql", ok(&ended, &[]));
+    let Fetched::Fresh { value, .. } = block_on(connector.details(&stack_key(), validator.as_ref())).unwrap() else {
+        panic!("a check ended");
+    };
+    assert_eq!(connector.live(&stack_key(), &value), None, "nothing runs any more");
+}
+
+#[test]
+fn a_stack_reads_without_its_checks_when_github_cannot_say_them() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, STACK, ok(fixture!("stack-56.json"), &[]))
+        .on(Method::Post, "/graphql", status(401));
+
+    let Fetched::Fresh { value, .. } = block_on(connector.details(&stack_key(), None)).unwrap() else {
+        panic!("read without a validator");
+    };
+
+    let stack = stack_of(&value);
+    assert_eq!(stack.changes.len(), 5);
+    assert!(stack.changes.iter().all(|change| change.checks.is_none()));
+}
+
+#[test]
+fn a_pull_request_says_its_place_in_its_stack() {
+    let (connector, read, _) = connector();
+    let mut stacked: serde_json::Value = serde_json::from_str(fixture!("pull-12.json")).unwrap();
+    stacked["stack"] = serde_json::json!({"id": 1, "number": 56, "position": 2, "size": 5, "base": {"ref": "main"}});
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/pulls/12",
+        ok(&stacked.to_string(), &[]),
+    );
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("read without a validator");
+    };
+
+    let place = value.iter().find_map(|section| match section {
+        Section::InStack(place) => Some(place.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        place,
+        Some(gargouille_model::StackPlace {
+            stack: stack_key(),
+            position: 2,
+            size: 5
+        })
+    );
+}
+
+/// A validator a stack's details gave, its checks read.
+fn stack_validator(connector: &GitHubConnector, read: &Replay) -> Validator {
+    stack_routes(read);
+    let Fetched::Fresh { validator, .. } = block_on(connector.details(&stack_key(), None)).unwrap() else {
+        panic!("read without a validator");
+    };
+    validator.expect("the checks were read")
+}
+
+#[test]
+fn checks_that_cannot_be_read_any_more_leave_the_stored_ones_alone() {
+    // Refused, or a 200 that says nothing.
+    for refused in [
+        status(502),
+        ok(
+            r#"{"data": null, "errors": [{"message": "Something went wrong"}]}"#,
+            &[],
+        ),
+        ok(
+            r#"{"data": {"repository": null}, "errors": [{"message": "SAML"}]}"#,
+            &[],
+        ),
+    ] {
+        let (connector, read, _) = connector();
+        let cached = stack_validator(&connector, &read);
+        read.on(Method::Get, STACK, ok(fixture!("stack-56.json"), &[]))
+            .on(Method::Post, "/graphql", refused);
+
+        let again = block_on(connector.details(&stack_key(), Some(&cached)));
+
+        assert!(again.is_err(), "not read as a stack without checks: {again:?}");
+    }
+}
+
+#[test]
+fn a_stack_read_without_its_checks_asks_for_them_again() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, STACK, ok(fixture!("stack-56.json"), &[]))
+        .on(Method::Post, "/graphql", status(502));
+
+    let first = block_on(connector.details(&stack_key(), None)).unwrap();
+
+    let Fetched::Fresh { validator: None, .. } = first else {
+        panic!("nothing says it is whole: {first:?}");
+    };
+}
+
+#[test]
+fn the_checks_of_a_long_stack_are_asked_in_several_requests() {
+    let (connector, read, _) = connector();
+    let mut stack: serde_json::Value = serde_json::from_str(fixture!("stack-56.json")).unwrap();
+    let open = stack["pull_requests"][1].clone();
+    stack["pull_requests"] = (1..=120)
+        .map(|number| {
+            let mut pull = open.clone();
+            pull["number"] = number.into();
+            pull
+        })
+        .collect();
+    read.on(Method::Get, STACK, ok(&stack.to_string(), &[]));
+    for number in [1, 51, 101] {
+        let answer = format!(
+            r#"{{"data": {{"repository": {{"p{number}": {{"number": {number}, "commits": {{"nodes": [{{"commit": {{"statusCheckRollup": {{"state": "SUCCESS"}}}}}}]}}}}}}}}}}"#
+        );
+        read.on(Method::Post, "/graphql", ok(&answer, &[]));
+    }
+
+    let Fetched::Fresh { value, .. } = block_on(connector.details(&stack_key(), None)).unwrap() else {
+        panic!("read without a validator");
+    };
+
+    assert_eq!(read.sent().len(), 4, "the stack, and 50, 50, 20 of its pull requests");
+    let said = stack_of(&value).changes.iter().filter(|change| change.checks.is_some());
+    assert_eq!(said.count(), 3, "one of each answer");
+}
+
+#[test]
+fn a_stack_changed_when_a_pull_request_of_it_was_last_merged() {
+    let (connector, read, _) = connector();
+    stack_routes(&read);
+    let stack = look_up(&connector, stack_key()).remove(0);
+    assert_eq!(
+        stack.updated_at,
+        gargouille_model::Timestamp::parse("2026-07-02T10:00:00Z").unwrap(),
+        "not when it is read: read twice, it is the same item"
+    );
+}
+
+#[test]
+fn a_stack_emptied_is_closed_not_merged() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        STACK,
+        ok(
+            r#"{"number": 56, "base": {"ref": "main"}, "open": false, "created_at": null, "pull_requests": []}"#,
+            &[],
+        ),
+    );
+    assert_eq!(look_up(&connector, stack_key())[0].state, ItemState::Closed);
+}
+
+#[test]
+fn a_number_an_enterprise_server_does_not_have_is_not_asked_as_a_stack() {
+    let read = Arc::new(Replay::default());
+    let connector = GitHubConnector::new(
+        "github",
+        "ghe.acme.com",
+        Arc::clone(&read) as Arc<dyn Transport>,
+        Arc::clone(&read) as Arc<dyn Transport>,
+    );
+    read.on(Method::Get, "/repos/acme/widget/issues/56", status(404));
+
+    assert_eq!(
+        look_up(&connector, ItemKey::issue("github", "ghe.acme.com", "acme/widget", 56)),
+        []
+    );
+    assert_eq!(read.sent().len(), 1);
 }

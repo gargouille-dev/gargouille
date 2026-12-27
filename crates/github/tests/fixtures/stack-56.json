@@ -1,0 +1,113 @@
+{
+  "id": 1,
+  "number": 56,
+  "node_id": "PRS_1",
+  "url": "https://api.github.com/repos/acme/widget/stacks/56",
+  "base": {
+    "ref": "main"
+  },
+  "open": true,
+  "created_at": "2026-07-01T10:00:00Z",
+  "pull_requests": [
+    {
+      "number": 50,
+      "title": "Read the cache",
+      "state": "closed",
+      "draft": false,
+      "merged_at": "2026-07-02T10:00:00Z",
+      "html_url": "https://github.com/acme/widget/pull/50",
+      "head": {
+        "ref": "b50",
+        "sha": "sha50"
+      },
+      "base": {
+        "ref": "main",
+        "sha": "0"
+      },
+      "user": {
+        "login": "ada",
+        "type": "User"
+      }
+    },
+    {
+      "number": 51,
+      "title": "Write the cache",
+      "state": "open",
+      "draft": false,
+      "merged_at": null,
+      "html_url": "https://github.com/acme/widget/pull/51",
+      "head": {
+        "ref": "b51",
+        "sha": "sha51"
+      },
+      "base": {
+        "ref": "main",
+        "sha": "0"
+      },
+      "user": {
+        "login": "ada",
+        "type": "User"
+      }
+    },
+    {
+      "number": 52,
+      "title": "Show the cache",
+      "state": "open",
+      "draft": false,
+      "merged_at": null,
+      "html_url": "https://github.com/acme/widget/pull/52",
+      "head": {
+        "ref": "b52",
+        "sha": "sha52"
+      },
+      "base": {
+        "ref": "main",
+        "sha": "0"
+      },
+      "user": {
+        "login": "ada",
+        "type": "User"
+      }
+    },
+    {
+      "number": 54,
+      "title": "Tidy the cache",
+      "state": "open",
+      "draft": true,
+      "merged_at": null,
+      "html_url": "https://github.com/acme/widget/pull/54",
+      "head": {
+        "ref": "b54",
+        "sha": "sha54"
+      },
+      "base": {
+        "ref": "main",
+        "sha": "0"
+      },
+      "user": {
+        "login": "ada",
+        "type": "User"
+      }
+    },
+    {
+      "number": 55,
+      "title": "Drop the cache",
+      "state": "closed",
+      "draft": false,
+      "merged_at": null,
+      "html_url": "https://github.com/acme/widget/pull/55",
+      "head": {
+        "ref": "b55",
+        "sha": "sha55"
+      },
+      "base": {
+        "ref": "main",
+        "sha": "0"
+      },
+      "user": {
+        "login": "ada",
+        "type": "User"
+      }
+    }
+  ]
+}

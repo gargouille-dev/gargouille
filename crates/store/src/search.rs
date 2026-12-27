@@ -197,7 +197,7 @@ impl Writer<'_> {
     pub(crate) fn index_item(&self, key: &str, item: &Item) -> Result<()> {
         let id: i64 = self.transaction.query_row(sql::ITEM_ID, [key], |row| row.get(0))?;
         let reference = match item.key.item() {
-            ItemRef::Issue(number) | ItemRef::Change(number) => number.to_string(),
+            ItemRef::Issue(number) | ItemRef::Change(number) | ItemRef::Stack(number) => number.to_string(),
             ItemRef::Ticket(ticket) => ticket.clone(),
         };
         let labels: Vec<&str> = item.labels.iter().map(|label| label.name.as_str()).collect();

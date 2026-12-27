@@ -472,6 +472,7 @@ fn a_ticket_is_commented_on_with_an_account_only() {
         created_at: None,
         updated_at: Timestamp(0),
         labels: Vec::new(),
+        stack: None,
         ext: None,
         author_avatar: None,
     };
@@ -783,6 +784,7 @@ fn a_ticket_moves_along_the_transitions_its_details_carry() {
         created_at: None,
         updated_at: Timestamp(0),
         labels: Vec::new(),
+        stack: None,
         ext: None,
         author_avatar: None,
     };

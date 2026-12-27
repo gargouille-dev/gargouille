@@ -1,4 +1,4 @@
-//! GitHub's links: `https://<host>/<owner>/<repo>/pull/<n>` and `…/issues/<n>`, and what follows
+//! GitHub's links: `https://<host>/<owner>/<repo>/pull/<n>`, `…/issues/<n>` and `…/stack/<n>`, and what follows
 //! the number: a page (`/files`, that GitHub now also names `/changes`, `/commits`, one commit)
 //! and a place on it (`#issuecomment-…`, `#discussion_r…`, `#diff-…`).
 
@@ -38,6 +38,7 @@ pub(crate) fn parse(text: &str) -> Option<ItemLink> {
     let (key, target) = match kind {
         "pull" => (ItemKey::change(KIND, &host, &path, number), in_pull_request(&tail)),
         "issues" => (ItemKey::issue(KIND, &host, &path, number), comment(&tail)),
+        "stack" => (ItemKey::stack(KIND, &host, &path, number), None),
         _ => return None,
     };
     Some(ItemLink {
@@ -146,6 +147,18 @@ mod tests {
             assert_eq!(target(&format!("{PULL}{tail}")), None, "{tail}");
             assert_eq!(target(&format!("{ISSUE}{tail}")), None, "{tail}");
         }
+    }
+
+    #[test]
+    fn a_stack_is_an_item_whatever_follows_its_number() {
+        for tail in ["", "/", "?w=1", "#issuecomment-1"] {
+            let url = format!("https://github.com/acme/widget/stack/56{tail}");
+            let link = parse(&url).unwrap_or_else(|| panic!("no link: {url}"));
+            assert_eq!(link.key, ItemKey::stack(KIND, "github.com", "acme/widget", 56), "{url}");
+            assert_eq!((link.target, link.url), (None, url));
+        }
+        assert_eq!(parse("https://github.com/acme/widget/stack/new"), None);
+        assert_eq!(parse("https://gitlab.com/acme/widget/stack/56"), None);
     }
 
     #[test]

@@ -14,7 +14,8 @@ pub struct Item {
     pub connection: String,
     /// Its type.
     pub item_type: ItemType,
-    /// Its title, as written by its author (untrusted).
+    /// Its title, as written by its author (untrusted); a stack has none, its source says what it
+    /// is instead ("Stack of 3 pull requests").
     pub title: String,
     /// Its state.
     pub state: ItemState,
@@ -33,8 +34,20 @@ pub struct Item {
     pub updated_at: Timestamp,
     /// Its labels.
     pub labels: Vec<Label>,
+    /// How far it is, for a stack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<StackProgress>,
     /// What only its kind reads.
     pub ext: Option<serde_json::Value>,
+}
+
+/// How far a stack of changes is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StackProgress {
+    /// How many changes it holds.
+    pub changes: u32,
+    /// How many of them are merged.
+    pub merged: u32,
 }
 
 /// The type of an item.
@@ -59,6 +72,8 @@ pub enum ItemType {
     Milestone,
     /// A commit (and its statuses).
     Commit,
+    /// A stack of changes, each made on the one before.
+    Stack,
 }
 
 /// The state of an item, as far as every kind agrees.
@@ -114,6 +129,7 @@ impl ItemType {
             Self::Release => "release",
             Self::Milestone => "milestone",
             Self::Commit => "commit",
+            Self::Stack => "stack",
         }
     }
 }
@@ -188,6 +204,7 @@ mod tests {
             ItemType::PullRequest,
             ItemType::MergeRequest,
             ItemType::Commit,
+            ItemType::Stack,
         ] {
             assert_eq!(serde_json::to_value(item_type).unwrap(), item_type.as_str());
             assert_eq!(item_type.as_str().parse::<ItemType>().unwrap(), item_type);

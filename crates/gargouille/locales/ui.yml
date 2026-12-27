@@ -790,6 +790,8 @@ item.kind.milestone:
   en: milestone
 item.kind.commit:
   en: commit
+item.kind.stack:
+  en: stack
 state.open:
   en: Open
 state.draft:

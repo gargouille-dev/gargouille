@@ -111,7 +111,8 @@ fn is_change(item_type: ItemType) -> bool {
         | ItemType::Advisory
         | ItemType::Release
         | ItemType::Milestone
-        | ItemType::Commit => false,
+        | ItemType::Commit
+        | ItemType::Stack => false,
     }
 }
 

@@ -116,6 +116,7 @@ fn item(number: u64) -> Item {
         created_at: None,
         updated_at: Timestamp(1),
         labels: Vec::new(),
+        stack: None,
         ext: None,
         author_avatar: None,
     }

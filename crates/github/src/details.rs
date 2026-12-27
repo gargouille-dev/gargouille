@@ -11,7 +11,7 @@ use gargouille_source::http::{Method, Request, Transport, last_pages};
 use gargouille_source::{Error, Fetched, Result, Validator};
 
 use crate::me::Me;
-use crate::{GitHubConnector, KIND, api};
+use crate::{GitHubConnector, KIND, api, stacks};
 
 /// The latest comments kept: the rows count them from the source's total.
 const COMMENTS: usize = gargouille_model::LATEST_COMMENTS;
@@ -126,6 +126,7 @@ pub(crate) async fn pull_request(
             files: pull.changed_files,
         }),
     ];
+    sections.extend(stacks::place(connector, repository, &pull));
     let comments = with_reviews(comments, &reviews, &on_code);
     let reviews = reviews_of(&pull, reviews, me.as_deref(), owner);
     let mut checks: Vec<Check> = runs

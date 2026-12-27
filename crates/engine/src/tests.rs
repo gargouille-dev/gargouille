@@ -584,6 +584,7 @@ fn entry(number: u64, reason: Reason, updated_at: Timestamp) -> FeedEntry {
             created_at: None,
             updated_at,
             labels: Vec::new(),
+            stack: None,
             ext: None,
             author_avatar: None,
         },

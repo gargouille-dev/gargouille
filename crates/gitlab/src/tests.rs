@@ -1025,6 +1025,7 @@ fn an_item(key: ItemKey, item_type: ItemType, state: ItemState) -> gargouille_mo
         created_at: None,
         updated_at: gargouille_model::Timestamp(0),
         labels: Vec::new(),
+        stack: None,
         ext: None,
         author_avatar: None,
     }
@@ -1652,6 +1653,7 @@ fn open_merge_requests_that_need_me_are_read_in_the_background() {
         created_at: None,
         updated_at: gargouille_model::Timestamp(0),
         labels: Vec::new(),
+        stack: None,
         ext: None,
         author_avatar: None,
     };

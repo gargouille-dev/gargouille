@@ -10,7 +10,7 @@ CREATE TABLE items (
   kind           TEXT NOT NULL,                 -- source kind: github, gitlab, jira
   host           TEXT NOT NULL,                 -- github.com, gitlab.acme.com, issues.redhat.com
   connection     TEXT NOT NULL,                 -- connection id (sources.toml) that last read it: its tokens
-  item_type      TEXT NOT NULL CHECK (item_type IN ('issue','pull_request','merge_request','ticket','discussion','advisory','release','milestone','commit')),
+  item_type      TEXT NOT NULL CHECK (item_type IN ('issue','pull_request','merge_request','ticket','discussion','advisory','release','milestone','commit','stack')),
   container      TEXT,                          -- acme/widget, group/app, OCPBUGS
   number         TEXT NOT NULL,                 -- 12, 34, OCPBUGS-1, a tag, a sha
   title          TEXT NOT NULL,
@@ -21,6 +21,8 @@ CREATE TABLE items (
   author_avatar  TEXT,                          -- the author's picture (a URL), where the source keeps it
   created_at     INTEGER,
   updated_at     INTEGER NOT NULL,              -- source's update time: re-briefs, "comes back after done"
+  stack_changes  INTEGER CHECK (stack_changes >= 0),  -- a stack's: how many changes it holds
+  stack_merged   INTEGER CHECK ((stack_merged IS NULL) = (stack_changes IS NULL)),  -- how many are merged
   ext            TEXT CHECK (ext IS NULL OR json_valid(ext)),  -- what only this kind reads; small
   validator      TEXT,                          -- what identifies it as last read on its own (an ETag): a conditional read; feeds leave it
   read_at        INTEGER,                       -- when it was last read on its own, changed or not

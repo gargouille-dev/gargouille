@@ -117,13 +117,13 @@ pub fn reference(kinds: &[Arc<dyn SourceKind>], key: &ItemKey) -> String {
         .map_or_else(|| plain_reference(key), |kind| kind.reference(key))
 }
 
-/// `key` written the most common way, without its source and host: `owner/repo#12` for an issue
-/// and a pull request alike, a ticket's own key. What [`SourceKind::reference`] does unless a
+/// `key` written the most common way, without its source and host: `owner/repo#12` for an issue,
+/// a pull request and a stack alike, a ticket's own key. What [`SourceKind::reference`] does unless a
 /// kind writes otherwise.
 #[must_use]
 pub fn plain_reference(key: &ItemKey) -> String {
     match key.item() {
-        ItemRef::Issue(number) | ItemRef::Change(number) => format!("{}#{number}", key.path()),
+        ItemRef::Issue(number) | ItemRef::Change(number) | ItemRef::Stack(number) => format!("{}#{number}", key.path()),
         ItemRef::Ticket(ticket) => ticket.clone(),
     }
 }

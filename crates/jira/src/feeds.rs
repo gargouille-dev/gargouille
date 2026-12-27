@@ -311,6 +311,7 @@ pub(crate) fn item(connector: &JiraConnector, issue: api::Issue) -> Item {
             .into_iter()
             .map(|name| Label { name, color: None })
             .collect(),
+        stack: None,
         ext: None,
     }
 }

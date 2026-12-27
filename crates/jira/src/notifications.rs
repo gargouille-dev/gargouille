@@ -483,6 +483,7 @@ fn entry(connector: &JiraConnector, ticket: &Ticket, stored: bool) -> FeedEntry 
             created_at: None,
             updated_at: ticket.at,
             labels: Vec::new(),
+            stack: None,
             ext: None,
             author_avatar: None,
         },
