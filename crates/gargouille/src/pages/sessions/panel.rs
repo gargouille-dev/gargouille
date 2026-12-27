@@ -526,40 +526,7 @@ impl SessionPanel {
                 self.forms.insert(id, form);
             }
         }
-        // An image an agent just read or edited shows as it is now, not as an earlier call's.
-        for entry in &entries {
-            let Entry::ToolCall(call) = &entry.entry else { continue };
-            let images = conversation::images_of(call);
-            // Only a call that says some is told: one still running may end in the same instant.
-            if !images.is_empty() && self.images_told.insert(entry.seq, entry.updated_at) != Some(entry.updated_at) {
-                for path in images {
-                    for origin in [
-                        Origin::File(path.to_owned()),
-                        Origin::Shown {
-                            path: path.to_owned(),
-                            folders: Arc::clone(&self.context.files),
-                        },
-                    ] {
-                        file_changed(&origin, cx);
-                    }
-                }
-            }
-        }
-        // So does one a message shows, once: the message may still be growing after it.
-        for entry in &entries {
-            let changed = Some(&entry.updated_at) != self.files_told.get(&entry.seq).map(|(at, _)| at);
-            if !changed {
-                continue;
-            }
-            let files = conversation::files_shown(&entry.entry, &self.context.files);
-            let told = self
-                .files_told
-                .insert(entry.seq, (entry.updated_at, files.len()))
-                .map_or(0, |(_, told)| told);
-            for origin in files.iter().skip(told) {
-                file_changed(origin, cx);
-            }
-        }
+        self.read_changed_files(&entries, cx);
         // Tool calls' bodies, read once shown (again when the call changed).
         for entry in &entries {
             let small = entry.body_bytes.is_some_and(|bytes| bytes <= BODY_SHOWN);
@@ -594,6 +561,45 @@ impl SessionPanel {
         self.read_support(cx);
         self.rebuild_rows(cx);
         self.send_queued(window, cx);
+    }
+
+    /// The image files the agent's tool calls and messages in `entries` just named, read again
+    /// when next shown.
+    fn read_changed_files(&mut self, entries: &[gargouille_model::agent::TranscriptEntry], cx: &mut Context<Self>) {
+        // An image an agent just read or edited shows as it is now, not as an earlier call's.
+        for entry in entries {
+            let Entry::ToolCall(call) = &entry.entry else { continue };
+            let images = conversation::images_of(call);
+            // Only a call that says some is told: one still running may end in the same instant.
+            if !images.is_empty() && self.images_told.insert(entry.seq, entry.updated_at) != Some(entry.updated_at) {
+                for path in images {
+                    for origin in [
+                        Origin::File(path.to_owned()),
+                        Origin::Shown {
+                            path: path.to_owned(),
+                            folders: Arc::clone(&self.context.files),
+                        },
+                    ] {
+                        file_changed(&origin, cx);
+                    }
+                }
+            }
+        }
+        // So does one a message shows, once: the message may still be growing after it.
+        for entry in entries {
+            let changed = Some(&entry.updated_at) != self.files_told.get(&entry.seq).map(|(at, _)| at);
+            if !changed {
+                continue;
+            }
+            let files = conversation::files_shown(&entry.entry, &self.context.files);
+            let told = self
+                .files_told
+                .insert(entry.seq, (entry.updated_at, files.len()))
+                .map_or(0, |(_, told)| told);
+            for origin in files.iter().skip(told) {
+                file_changed(origin, cx);
+            }
+        }
     }
 
     /// The images the user's messages in `entries` sent, read once to show them. Those of
