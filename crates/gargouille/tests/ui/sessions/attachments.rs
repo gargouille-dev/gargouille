@@ -374,16 +374,38 @@ fn a_file_an_agents_message_shows_draws_and_opens(cx: &mut TestAppContext) {
         .unwrap();
     wait_until(cx, window, |window, cx| preview_caption(window, cx).is_none());
 
-    // Changed, then read by the agent: the message shows it as it is now.
+    // Written again by no tool call, then shown again: as it is now.
     std::fs::write(&shot, screenshot_png().bytes()).unwrap();
-    send(cx, window, &workspace, key, &format!("read-file {}", shot.display()));
-    let shown = shots(cx, 1).remove(0);
+    send(cx, window, &workspace, key, &said);
+    let again = shots(cx, 2).remove(1);
+    let wide = |cx: &mut TestAppContext, image: gpui_kit::ElementId| {
+        wait_until(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find(image.clone())
+                .is_some_and(|image| f32::from(image.bounds().size.width) > 100.)
+        });
+    };
+    wide(cx, again);
+
+    // Shown before it is there, then once it is: the failure is not kept for the second.
+    let late = dir.0.join("late shot.png");
+    let said = format!(
+        "/say ![Shot](<file:///{}>)",
+        late.display().to_string().trim_start_matches('/')
+    );
+    send(cx, window, &workspace, key, &said);
     wait_until(cx, window, |window, cx| {
         window.render_frame(cx);
         window
-            .try_find(shown.clone())
-            .is_some_and(|image| f32::from(image.bounds().size.width) > 100.)
+            .find_all_by_role(Role::Link)
+            .iter()
+            .any(|link| link.label() == Some("Shot · Couldn't load"))
     });
+    std::fs::write(&late, screenshot_png().bytes()).unwrap();
+    send(cx, window, &workspace, key, &said);
+    let there = shots(cx, 3).remove(2);
+    wide(cx, there);
 }
 
 #[gpui_kit::test]

@@ -264,7 +264,8 @@ impl SessionPanel {
             agent: agent.clone(),
             about: item,
             home: model.read(cx).home().cloned(),
-            files: conversation::shown_from(model.read(cx).summary()),
+            session: model.read(cx).key(),
+            folders: conversation::shown_from(model.read(cx).summary()),
             panel: cx.entity().downgrade(),
             bodies: HashMap::new(),
             refused: HashMap::new(),
@@ -485,13 +486,13 @@ impl SessionPanel {
         // read, and where its files show from, are known now.
         let item = self.context.about.clone().or_else(|| about(&self.model, cx));
         let home = self.model.read(cx).home().cloned();
-        let files = conversation::shown_from(self.model.read(cx).summary());
-        if self.context.about != item || self.context.home != home || self.context.files != files {
+        let folders = conversation::shown_from(self.model.read(cx).summary());
+        if self.context.about != item || self.context.home != home || self.context.folders != folders {
             self.composer.update(cx, |composer, _| composer.set_home(home.clone()));
             self.context = Rc::new(conversation::Context {
                 about: item,
                 home,
-                files,
+                folders,
                 ..self.context_now()
             });
             self.scroller.update(cx, |scroller, cx| scroller.remeasure(cx));
@@ -528,7 +529,7 @@ impl SessionPanel {
             // Only a call that says some is told: one still running may end in the same instant.
             if !images.is_empty() && self.images_told.insert(entry.seq, entry.updated_at) != Some(entry.updated_at) {
                 for path in images {
-                    crate::parts::images::file_changed(path, &self.context.files, cx);
+                    crate::parts::images::file_changed(path, cx);
                 }
             }
         }
@@ -680,7 +681,8 @@ impl SessionPanel {
             agent: self.agent.clone(),
             about: self.context.about.clone(),
             home: self.context.home.clone(),
-            files: Arc::clone(&self.context.files),
+            session: self.context.session,
+            folders: Arc::clone(&self.context.folders),
             panel: self.context.panel.clone(),
             bodies: self.bodies.clone(),
             refused: self.refused.clone(),

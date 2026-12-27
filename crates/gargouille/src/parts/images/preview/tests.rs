@@ -1,5 +1,7 @@
 //! Which images open together, on which, and what they are called.
 
+use gargouille_model::agent::SessionKey;
+
 use super::*;
 
 fn alt(url: &str, alt: Option<&str>) -> TextImage {
@@ -43,7 +45,10 @@ fn it_opens_on_the_image_activated_among_all_in_order() {
 #[test]
 fn a_file_shows_only_in_a_text_that_may_show_some() {
     let folder = std::env::temp_dir().join("work");
-    let folders: Folders = [folder.clone()].into();
+    let files = Files {
+        folders: [folder.clone()].into(),
+        entry: (SessionKey(1), 7),
+    };
     let path = folder.join("my shot.png");
     let said = format!(
         "![Shot]({}) ![Web](https://e.com/a.png)",
@@ -53,19 +58,19 @@ fn a_file_shows_only_in_a_text_that_may_show_some() {
     let agents = Gallery::new([Shows::Text {
         text: said.clone().into(),
         home: None,
-        files: Some(Arc::clone(&folders)),
+        files: Some(files.clone()),
     }]);
     let (shown, _) = agents.images(0, 0);
     assert_eq!(names(&shown), ["Shot", "Web"]);
     let file = Origin::Shown {
         path,
-        folders: Arc::clone(&folders),
+        files: files.clone(),
     };
     assert_eq!(shown[0].origin, file);
     assert!(matches!(shown[1].origin, Origin::Web { .. }));
     // One no machine has is a file that can't be read, never an address to ask the web for.
     let none = SharedUri::from("file:///%FF.png");
-    assert!(matches!(origin(&none, None, Some(&folders)), Origin::Shown { .. }));
+    assert!(matches!(origin(&none, None, Some(&files)), Origin::Shown { .. }));
 }
 
 #[test]

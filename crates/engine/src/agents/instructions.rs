@@ -35,7 +35,7 @@ needed. The user sees this list as the session's plan.
 To show the user a local image (PNG, JPEG, GIF, WebP) when it helps, use its absolute path, from \
 the session's folders or the temporary folder:
 
-![What it shows](file:///absolute/path/to/image.png)
+![What it shows](<file:///absolute/path/to/image.png>)
 
 ## References
 
@@ -97,7 +97,7 @@ mod tests {
             "keep it current",
             "plan",
             "bare",
-            "\n![What it shows](file:///absolute/path/to/image.png)\n",
+            "\n![What it shows](<file:///absolute/path/to/image.png>)\n",
             "owner/repo#123",
             "PROJ-123",
         ] {

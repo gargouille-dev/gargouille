@@ -34,7 +34,7 @@ use std::time::Instant;
 
 use gargouille_engine::{Engine, Error, IMAGE_RETRY, Image, ImageFormat, ImageOutcome, ImageProblem};
 use gargouille_model::ItemKey;
-use gargouille_model::agent::MAX_ATTACHMENT_BYTES;
+use gargouille_model::agent::{MAX_ATTACHMENT_BYTES, SessionKey};
 use gargouille_ui::ImageLoad;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, DevicePixels, EntityId, Global, RenderImage, SharedString, Size, Window,
@@ -71,6 +71,15 @@ impl Global for Images {}
 /// temporary one.
 pub(crate) type Folders = Arc<[PathBuf]>;
 
+/// What an agent's text may show of this machine's files, and whose text it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Files {
+    pub(crate) folders: Folders,
+    /// The session, and its entry. Each entry's files are read for it: one written again since
+    /// an earlier message showed it, or that was not there yet, shows as it is now.
+    pub(crate) entry: (SessionKey, i64),
+}
+
 /// Where an image comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -81,8 +90,8 @@ pub(crate) enum Origin {
     Held(Arc<gpui_kit::Image>),
     /// A file the user attached, or an agent says it read or edited.
     File(PathBuf),
-    /// A file an agent's text shows, drawn only from these folders ([`Folders`]).
-    Shown { path: PathBuf, folders: Folders },
+    /// A file an agent's text shows, drawn only from the folders `files` says.
+    Shown { path: PathBuf, files: Files },
 }
 
 impl Origin {
@@ -92,8 +101,8 @@ impl Origin {
             Self::Web { url, .. } => url.to_string(),
             Self::Held(image) => format!("held:{}", image.id()),
             Self::File(path) => format!("file:{}", path.display()),
-            // One session's folders say nothing of what another's may show.
-            Self::Shown { path, folders } => format!("shown:{}:{folders:?}", path.display()),
+            // The folders too: those of a session not read yet refuse files it may show.
+            Self::Shown { path, files } => format!("shown:{files:?}:{}", path.display()),
         }
     }
 }
@@ -119,18 +128,11 @@ pub(crate) fn pixels_of(
     images.pixels(origin, size, window, cx)
 }
 
-/// Reads the file at `path` again when it is next shown, a text showing those of `folders`
-/// included: it changed.
-pub(crate) fn file_changed(path: &Path, folders: &Folders, cx: &mut App) {
-    let shown = Origin::Shown {
-        path: path.to_owned(),
-        folders: Arc::clone(folders),
-    };
-    for origin in [Origin::File(path.to_owned()), shown] {
-        if let Some(images) = cx.try_global::<Images>() {
-            let settled = images.0.slots().forget(&origin.key());
-            settled.apply(cx);
-        }
+/// Reads the file at `path` again when it is next shown: it changed.
+pub(crate) fn file_changed(path: &Path, cx: &mut App) {
+    if let Some(images) = cx.try_global::<Images>() {
+        let settled = images.0.slots().forget(&Origin::File(path.to_owned()).key());
+        settled.apply(cx);
     }
 }
 
@@ -222,6 +224,15 @@ struct Read {
     size: (u32, u32),
     /// What it weighs undecoded, in bytes.
     bytes: usize,
+}
+
+impl Read {
+    fn of(image: &Image) -> Result<Self, ImageProblem> {
+        Ok(Self {
+            size: measure(image.format, &image.bytes)?,
+            bytes: image.bytes.len(),
+        })
+    }
 }
 
 /// An image's pixels, kept.
@@ -368,6 +379,14 @@ impl Slots {
                 dropped: Vec::new(),
             },
             _ => Settled::default(),
+        }
+    }
+
+    /// Keeps what `url` is now, read again to be decoded: a file may have changed since, and pixels
+    /// are enough or too few by its own size.
+    fn reread(&mut self, url: &str, read: Read) {
+        if let Some(Slot::Here(here)) = self.by_url.get_mut(url) {
+            here.read = read;
         }
     }
 
@@ -551,7 +570,7 @@ impl AppImages {
                 Ok(reading) => outcome(reading.await),
                 Err(Origin::Held(image)) => held(&image.bytes).into(),
                 Err(Origin::File(path)) => file(&path).into(),
-                Err(Origin::Shown { path, folders }) => shown(&path, &folders).into(),
+                Err(Origin::Shown { path, files }) => shown(&path, &files.folders).into(),
                 Err(Origin::Web { .. }) => Outcome::Failed(ImageProblem::Unavailable),
             }
         }
@@ -604,12 +623,7 @@ impl AppImages {
             let read = cx
                 .background_spawn(async move {
                     match reading.await {
-                        Outcome::Got(image) => measure(image.format, &image.bytes)
-                            .map(|size| Read {
-                                size,
-                                bytes: image.bytes.len(),
-                            })
-                            .into(),
+                        Outcome::Got(image) => Read::of(&image).into(),
                         Outcome::Failed(problem) => Outcome::Failed(problem),
                         Outcome::AskFirst => Outcome::AskFirst,
                     }
@@ -633,21 +647,28 @@ impl AppImages {
         )]
         cx.spawn(async move |cx| {
             let alone = Arc::clone(&images);
-            let decoded = cx
+            let (read, decoded) = cx
                 .background_spawn(async move {
                     match reading.await {
                         Outcome::Got(image) => {
                             let _guard = alone.decoding.lock().await;
-                            decode(image.format, &image.bytes, width)
-                                .map(|frames| Arc::new(RenderImage::new(frames)))
-                                .into()
+                            let read = Read::of(&image).ok();
+                            let decoded = decode(image.format, &image.bytes, width)
+                                .map(|frames| Arc::new(RenderImage::new(frames)));
+                            (read, decoded.into())
                         }
-                        Outcome::Failed(problem) => Outcome::Failed(problem),
-                        Outcome::AskFirst => Outcome::AskFirst,
+                        Outcome::Failed(problem) => (None, Outcome::Failed(problem)),
+                        Outcome::AskFirst => (None, Outcome::AskFirst),
                     }
                 })
                 .await;
-            let settled = images.slots().settle_pixels(&origin.key(), decoded);
+            let settled = {
+                let mut slots = images.slots();
+                if let Some(read) = read {
+                    slots.reread(&origin.key(), read);
+                }
+                slots.settle_pixels(&origin.key(), decoded)
+            };
             cx.update(|cx| settled.apply(cx));
         })
         .detach();

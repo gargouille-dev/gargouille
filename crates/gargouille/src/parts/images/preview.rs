@@ -22,18 +22,18 @@ use gargouille_ui::{
 };
 use gpui_kit::{App, ClipboardItem, DevicePixels, RenderImage, SharedString, SharedUri, Size, Window};
 
-use super::{AppImages, Folders, Images, Origin, Outcome, loading, why};
+use super::{AppImages, Files, Images, Origin, Outcome, loading, why};
 use crate::common::words::{bytes_said, text};
 
 /// What shows images: a text, or an image on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Shows {
     /// A text in Markdown, as it is drawn, about `home`, or about no item. It may show files of
-    /// this machine from `files` only: `None` for any text but an agent's.
+    /// this machine as `files` says: `None` for any text but an agent's.
     Text {
         text: SharedString,
         home: Option<ItemKey>,
-        files: Option<Folders>,
+        files: Option<Files>,
     },
     /// An image attached to a message, its name.
     Image { name: SharedString, origin: Origin },
@@ -116,7 +116,7 @@ impl Gallery {
 }
 
 /// Where the images of a text that may show `files` are.
-fn from(files: Option<&Folders>) -> ImagesFrom {
+fn from(files: Option<&Files>) -> ImagesFrom {
     match files {
         Some(_) => ImagesFrom::WebAndFiles,
         None => ImagesFrom::Web,
@@ -124,12 +124,12 @@ fn from(files: Option<&Folders>) -> ImagesFrom {
 }
 
 /// The image at `url` in a text about `home`, which may show `files`.
-fn origin(url: &SharedUri, home: Option<&ItemKey>, files: Option<&Folders>) -> Origin {
+fn origin(url: &SharedUri, home: Option<&ItemKey>, files: Option<&Files>) -> Origin {
     match files {
         // One that names no file here (`/tmp/a.png` on Windows) can't be read: never asked of the web.
-        Some(folders) if is_file_uri(url) => Origin::Shown {
+        Some(files) if is_file_uri(url) => Origin::Shown {
             path: file_path(url).unwrap_or_default(),
-            folders: Arc::clone(folders),
+            files: files.clone(),
         },
         _ => Origin::Web {
             url: url.to_string().into(),
@@ -356,7 +356,7 @@ fn labels() -> ImagePreviewLabels {
 struct Loader {
     images: Arc<AppImages>,
     home: Option<ItemKey>,
-    files: Option<Folders>,
+    files: Option<Files>,
     gallery: Gallery,
     at: usize,
 }
