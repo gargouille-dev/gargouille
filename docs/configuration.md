@@ -29,7 +29,7 @@ by it; it has a required `version` too.
 
 ## `settings.toml`
 
-[settings.toml](configuration/settings.md): where new sessions' folders are made, how the windows look; changed by Settings › Agents and Settings › Appearance.
+[settings.toml](configuration/settings.md): where new sessions' folders are made, how the windows look, whether the app updates itself; changed by Settings › Agents, Settings › Appearance and the version's menu.
 
 ## `ui.toml`
 

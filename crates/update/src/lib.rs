@@ -16,17 +16,27 @@ use std::sync::Arc;
 pub use channel::Channel;
 #[cfg(feature = "self-update")]
 pub use packager::PackagerUpdater;
-pub use state::{UpdateState, UpdateStatus};
+pub use state::{CHECK_EVERY, Checked, LastCheck, UpdateState, UpdateStatus};
 
 /// How this copy of the app gets its new versions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum Updates {
     /// It updates itself.
-    Itself,
+    Itself(Arc<dyn Updater>),
     /// A package manager does, with everything else: the command that does it now.
     Command(&'static str),
     /// Nobody does: it was built from source.
     Nobody,
+}
+
+impl fmt::Debug for Updates {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Itself(_) => f.write_str("Itself"),
+            Self::Command(command) => f.debug_tuple("Command").field(command).finish(),
+            Self::Nobody => f.write_str("Nobody"),
+        }
+    }
 }
 
 /// Checks for a newer version and installs it. Methods block: [`UpdateState`] calls them off
@@ -39,13 +49,60 @@ pub trait Updater: Send + Sync {
     /// When the manifest cannot be fetched or read.
     fn check(&self) -> anyhow::Result<Option<Release>>;
 
-    /// Downloads `release`, verifies its signature and installs it. On Windows the installer
-    /// replaces the app, and this process exits.
+    /// Downloads `release` and verifies its signature. `progress` is told how much of it came, in
+    /// percent, each time that changes; never when its size is not known.
     ///
     /// # Errors
     ///
-    /// When the download, the signature or the installation fails.
-    fn install(&self, release: &Release) -> anyhow::Result<()>;
+    /// When the download fails, or the signature is not the release key's for that version.
+    fn download(&self, release: &Release, progress: &dyn Fn(u8)) -> anyhow::Result<Package>;
+
+    /// Installs `package`. On Windows its installer replaces the app, and this process exits.
+    ///
+    /// # Errors
+    ///
+    /// When the installation fails.
+    fn install(&self, package: Package) -> anyhow::Result<()>;
+
+    /// Whether the app can be replaced while it runs, what runs staying as it is until a restart.
+    /// Otherwise it has to quit first.
+    fn replaces_running_app(&self) -> bool;
+}
+
+/// A release downloaded, its signature verified.
+#[derive(Clone)]
+pub struct Package {
+    release: Release,
+    bytes: Vec<u8>,
+}
+
+impl Package {
+    /// `release` as downloaded by the [`Updater`] that found it, once verified.
+    #[must_use]
+    pub fn new(release: Release, bytes: Vec<u8>) -> Self {
+        Self { release, bytes }
+    }
+
+    /// The release it installs.
+    #[must_use]
+    pub fn release(&self) -> &Release {
+        &self.release
+    }
+
+    /// The release and the package's content.
+    #[must_use]
+    pub fn into_parts(self) -> (Release, Vec<u8>) {
+        (self.release, self.bytes)
+    }
+}
+
+impl fmt::Debug for Package {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Package")
+            .field("release", &self.release)
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
 }
 
 /// A release newer than the running app.

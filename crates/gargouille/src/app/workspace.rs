@@ -33,7 +33,7 @@ use crate::parts::images;
 use crate::shell::{
     MayClose, Place, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome, page_least_width, version,
 };
-use crate::state::{AgentsStore, Bridge, ConnectionsStore, EngineFilesChanged, EngineRunner, ProvidersStore};
+use crate::state::{AgentsStore, Bridge, ConnectionsStore, EngineFilesChanged, EngineRunner, ProvidersStore, Updating};
 use crate::{Setup, text};
 
 /// How long the window waits after the side panels stop being resized before it saves their width.
@@ -122,6 +122,12 @@ pub(crate) fn open_window(
             let engine_files = cx.subscribe(&connections, |workspace: &mut Workspace, _, EngineFilesChanged, cx| {
                 workspace.restart(cx);
             });
+            let updates = match Updating::global(cx) {
+                Updating::Itself(state) => Some(cx.subscribe_in(&state, window, |_, state, checked, window, cx| {
+                    version::tell(state, checked, window, cx);
+                })),
+                Updating::Command(_) | Updating::Nobody => None,
+            };
             let focus = cx.focus_handle();
             let stores = Stores {
                 connections: connections.clone(),
@@ -163,6 +169,7 @@ pub(crate) fn open_window(
                 _focus_lost: focus_lost,
                 _appearance: appearance,
                 _activation: activation,
+                _updates: updates,
             };
             // Something has the focus, so the window's shortcuts reach the workspace.
             window.focus(&workspace.focus, cx);
@@ -234,6 +241,8 @@ pub struct Workspace {
     _appearance: Subscription,
     /// Its coming forward: the system's reduced motion read again.
     _activation: Subscription,
+    /// What the checks for updates asked for found, told in the window.
+    _updates: Option<Subscription>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -520,9 +529,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &OpenSettings, window, cx| {
                 workspace.open_settings(window, cx);
             }))
-            .on_action(cx.listener(|workspace, _: &CheckForUpdates, window, cx| {
-                version::check(workspace.setup.updates, window, cx);
-            }))
+            .on_action(|_: &CheckForUpdates, window, cx| version::check(window, cx))
             .on_action(cx.listener(|workspace, _: &ShowInbox, window, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Inbox, window, cx));
             }))

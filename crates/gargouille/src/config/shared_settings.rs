@@ -11,7 +11,9 @@ use gargouille_ui::theme::{self, ReduceMotionPreference};
 use gargouille_ui::tokens::{self, ActiveDensity as _};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Pixels, SharedString, Task, WindowAppearance};
 
-use crate::config::app_settings::{AppSettings, AppSettingsFile, Appearance, Density, DiscussionOrder, Theme};
+use crate::config::app_settings::{
+    AppSettings, AppSettingsFile, Appearance, AutomaticUpdates, Density, DiscussionOrder, Theme,
+};
 
 /// `settings.toml`, read once and shared: Settings shows and changes it, the windows look as its
 /// `[appearance]` says.
@@ -156,6 +158,17 @@ impl SharedSettings {
     pub fn set_discussion_order(&mut self, order: DiscussionOrder, cx: &mut Context<Self>) -> std::io::Result<()> {
         let mut settings = self.file.settings().clone();
         settings.discussion_order = order;
+        self.save(settings, cx)
+    }
+
+    /// Has the app look for newer versions by itself, or not, the rest as it is now, and writes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`SharedSettings::save`].
+    pub fn set_automatic_updates(&mut self, automatic: bool, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let mut settings = self.file.settings().clone();
+        settings.automatic_updates = AutomaticUpdates(automatic);
         self.save(settings, cx)
     }
 

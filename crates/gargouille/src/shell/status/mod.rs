@@ -230,7 +230,7 @@ fn problem(status: &Status, now: Timestamp) -> Option<SharedString> {
 }
 
 /// `key` with how long ago `at` was: just now, minutes, hours.
-fn ago(key: &str, at: Timestamp, now: Timestamp) -> SharedString {
+pub(super) fn ago(key: &str, at: Timestamp, now: Timestamp) -> SharedString {
     let minutes = (now.0 - at.0).max(0) / 60_000;
     let (now_key, minutes_key, hours_key) = (format!("{key}.now"), format!("{key}.minutes"), format!("{key}.hours"));
     let line = match minutes {

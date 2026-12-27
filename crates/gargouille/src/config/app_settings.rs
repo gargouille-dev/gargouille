@@ -3,7 +3,8 @@
 //! (`[sessions] root`), the folders the user's own git clones are looked for in
 //! (`[sessions] clone_roots`), and how the windows look (`[appearance]`: the theme, the density,
 //! the text size, the code font and whether motion is reduced), and the order an item's
-//! discussion reads in (`[discussion] order`). Read at start, written by the
+//! discussion reads in (`[discussion] order`), and whether the app looks for newer versions of itself
+//! (`[updates] automatic`). Read at start, written by the
 //! app when the user changes it; like every file of Gargouille's, it has a required `version`
 //! (docs/configuration.md).
 
@@ -42,6 +43,19 @@ pub struct AppSettings {
     pub appearance: Appearance,
     /// The order an item's discussion reads in, the comment editor on the side of the newest.
     pub discussion_order: DiscussionOrder,
+    /// The app looks for newer versions of itself: `[updates] automatic`, on unless set. Without
+    /// effect where it doesn't update itself.
+    pub automatic_updates: AutomaticUpdates,
+}
+
+/// Whether the app looks for newer versions by itself: `[updates] automatic`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutomaticUpdates(pub bool);
+
+impl Default for AutomaticUpdates {
+    fn default() -> Self {
+        Self(true)
+    }
 }
 
 /// The order an item's discussion reads in: `[discussion] order`.
@@ -176,6 +190,7 @@ struct File {
     sessions: Option<Sessions>,
     appearance: Option<AppearanceTable>,
     discussion: Option<DiscussionTable>,
+    updates: Option<UpdatesTable>,
     /// Anything else (`version` included, read first): a newer version's additions, or a typo.
     #[serde(flatten)]
     other: toml::Table,
@@ -194,6 +209,14 @@ struct Sessions {
 #[derive(Deserialize)]
 struct DiscussionTable {
     order: Option<DiscussionOrder>,
+    #[serde(flatten)]
+    other: toml::Table,
+}
+
+/// Its `[updates]` table.
+#[derive(Deserialize)]
+struct UpdatesTable {
+    automatic: Option<bool>,
     #[serde(flatten)]
     other: toml::Table,
 }
@@ -286,12 +309,20 @@ impl VersionedFile for AppSettings {
             }
             None => DiscussionOrder::default(),
         };
+        let automatic_updates = match file.updates {
+            Some(table) => {
+                warnings.extend(unknown_keys(Self::FILE, "updates.", &table.other));
+                table.automatic.map_or_default(AutomaticUpdates)
+            }
+            None => AutomaticUpdates::default(),
+        };
         Ok((
             Self {
                 sessions_root: root,
                 clone_roots,
                 appearance,
                 discussion_order,
+                automatic_updates,
             },
             warnings,
         ))
@@ -335,6 +366,8 @@ impl VersionedFile for AppSettings {
         set_or_remove(document, "sessions", "clone_roots", clone_roots);
         let order = (self.discussion_order != DiscussionOrder::default()).then(|| self.discussion_order.as_str());
         set_or_remove(document, "discussion", "order", order.map(toml_edit::value));
+        let automatic = (self.automatic_updates != AutomaticUpdates::default()).then_some(self.automatic_updates.0);
+        set_or_remove(document, "updates", "automatic", automatic.map(toml_edit::value));
     }
 }
 
@@ -562,6 +595,18 @@ mod tests {
             allowed.to_toml(),
             "version = 1\n\n[appearance]\nreduce_motion = false\n"
         );
+    }
+
+    #[test]
+    fn updates_are_automatic_unless_turned_off_and_the_default_is_no_key() {
+        assert!(AppSettings::default().automatic_updates.0);
+        let off = "version = 1\n\n[updates]\nautomatic = false\n";
+        let (settings, warnings) = AppSettings::parse(off).unwrap();
+        assert!(!settings.automatic_updates.0);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(settings.to_toml(), off);
+        let (on, _) = AppSettings::parse("version = 1\n[updates]\nautomatic = true\n").unwrap();
+        assert_eq!(on, AppSettings::default());
     }
 
     #[test]
