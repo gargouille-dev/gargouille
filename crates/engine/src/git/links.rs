@@ -2,6 +2,9 @@
 //! input), and the items of any kind its agent names in its last message, usually its summary
 //! (#1026). Each source finds its own references
 //! ([`find_references`](gargouille_source::find_references)). Offered for linking, never linked.
+//!
+//! A stack of changes is one item however many it holds: named among many of them (what opening
+//! it prints), it is the work, and they are not a listing's.
 
 use std::collections::HashSet;
 
@@ -10,7 +13,7 @@ use gargouille_model::{Container, ItemKey, ItemRef};
 use gargouille_source::ReferenceContext;
 
 use crate::agents::{home, said};
-use crate::{Result, Shared, fetch};
+use crate::{Result, Shared, fetch, stacks};
 
 /// How many items one turn's tool calls offer, at most: a short list to choose from.
 const OFFERED: usize = 10;
@@ -82,12 +85,12 @@ pub(crate) fn in_tool_calls(shared: &Shared, worked: &Worked, known: &HashSet<It
         hosts: shared.source_hosts(),
         containers: Vec::new(),
     };
-    // Only what is surely a pull or merge request: a bare `#12` may be an issue.
+    // Only what is surely a pull or merge request, or a stack of them: a bare `#12` may be an issue.
     let changes = |text: &str| -> Vec<ItemKey> {
         let mut named = Vec::new();
         for reference in gargouille_source::find_references(&shared.kinds, text, &context) {
             if let Some(candidate) = reference.candidates.first()
-                && matches!(candidate.item(), ItemRef::Change(_))
+                && matches!(candidate.item(), ItemRef::Change(_) | ItemRef::Stack(_))
                 && !named.contains(candidate)
             {
                 named.push(candidate.clone());
@@ -109,9 +112,9 @@ pub(crate) fn in_tool_calls(shared: &Shared, worked: &Worked, known: &HashSet<It
                 }
                 all
             });
-        for named in [given, printed] {
+        for mut named in [given, printed] {
             if named.len() > NAMED_BY_WORK {
-                continue;
+                named = work_of(named);
             }
             for item in named {
                 if found.len() < OFFERED && !known.contains(&item) && !found.contains(&item) {
@@ -123,6 +126,11 @@ pub(crate) fn in_tool_calls(shared: &Shared, worked: &Worked, known: &HashSet<It
     found
 }
 
+/// How many items a message may name and still have those not stored read from their source, to
+/// find the stack among them: a summary names a stack and some of its changes, each by a number that
+/// does not say what it is. More is a changelog, a list.
+const READ_FOR_A_STACK: usize = 20;
+
 /// What the agent names in its last message, none of it known to the session.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Named {
@@ -131,10 +139,24 @@ pub(crate) struct Named {
     /// Those that are not, each as its candidates (a number may be an issue's or a pull
     /// request's): their source tells which it is ([`fetch::named`]).
     pub(crate) unread: Vec<Vec<ItemKey>>,
+    /// It names more than its work ([`NAMED_BY_WORK`]): only the stacks among them may be offered
+    /// ([`work_of`]).
+    pub(crate) listing: bool,
 }
 
-/// The items, of any kind, the last message of `worked` names: none when it names more than
-/// [`NAMED_BY_WORK`], nor any `known` already. Reads the store only.
+/// What a message that names `items`, more than its work, is about: the stacks among them, unless
+/// they are a list too.
+pub(crate) fn work_of(mut items: Vec<ItemKey>) -> Vec<ItemKey> {
+    items.retain(stacks::is_stack);
+    if items.len() > NAMED_BY_WORK {
+        items.clear();
+    }
+    items
+}
+
+/// The items, of any kind, the last message of `worked` names, none `known` already. Naming more
+/// than [`NAMED_BY_WORK`], it is a listing, whose stacks alone count; past [`READ_FOR_A_STACK`],
+/// those stored or linked to. Reads the store only.
 pub(crate) async fn in_last_message(shared: &Shared, worked: &Worked, known: &HashSet<ItemKey>) -> Result<Named> {
     let Some(last) = &worked.said else {
         return Ok(Named::default());
@@ -145,9 +167,8 @@ pub(crate) async fn in_last_message(shared: &Shared, worked: &Worked, known: &Ha
             .into_iter()
             .map(|found| found.candidates),
     );
-    if named.len() > NAMED_BY_WORK {
-        return Ok(Named::default());
-    }
+    let count = named.len();
+    let listing = count > NAMED_BY_WORK;
     named.retain(|candidates| !candidates.iter().any(|candidate| known.contains(candidate)));
     if named.is_empty() {
         return Ok(Named::default());
@@ -155,10 +176,16 @@ pub(crate) async fn in_last_message(shared: &Shared, worked: &Worked, known: &Ha
     shared
         .store(move |store| {
             store.read(|r| {
-                let mut found = Named::default();
+                let mut found = Named {
+                    listing,
+                    ..Named::default()
+                };
                 for candidates in named {
                     match fetch::stored(r, &candidates)? {
                         Some(item) => found.stored.push(item),
+                        // Only what may be a stack, of a listing; of a long one, only what is.
+                        None if listing && !candidates.iter().any(stacks::is_stack) => {}
+                        None if count > READ_FOR_A_STACK && !candidates.iter().all(stacks::is_stack) => {}
                         None => found.unread.push(candidates),
                     }
                 }
@@ -186,7 +213,8 @@ fn distinct(named: impl IntoIterator<Item = Vec<ItemKey>>) -> Vec<Vec<ItemKey>> 
 }
 
 /// What session `key` knows already, never offered again nor counted in a turn's few: its links,
-/// whatever their state (offered, linked, dismissed), and the item it is about.
+/// whatever their state (offered, linked, dismissed), the item it is about, and the changes of
+/// the stacks among them.
 pub(crate) async fn known(shared: &Shared, key: SessionKey) -> Result<HashSet<ItemKey>> {
     shared
         .store(move |store| {
@@ -195,6 +223,7 @@ pub(crate) async fn known(shared: &Shared, key: SessionKey) -> Result<HashSet<It
                 if let Some(SessionAbout::Item(item)) = r.session(key)?.and_then(|session| session.about) {
                     known.insert(item);
                 }
+                known.extend(stacks::changes_of(r, &known)?);
                 Ok(known)
             })
         })

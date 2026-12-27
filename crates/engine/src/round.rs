@@ -14,7 +14,7 @@
 use gargouille_model::agent::{
     BackgroundWork, SessionKey, SessionSummary, SubagentProgress, Transcript, TranscriptEntry, Window,
 };
-use gargouille_model::{Container, Item, ItemKey, Revision};
+use gargouille_model::{Container, Item, ItemKey, Revision, Stack};
 use gargouille_source::ReferenceContext;
 use gargouille_store::EntryRow;
 
@@ -22,7 +22,7 @@ use crate::agents::home;
 use crate::inbox::{self, InboxList, InboxQuery, InboxRow, ItemView, Known, StoredItem};
 use crate::palette::{self, PaletteResults};
 use crate::views::{self, ViewDefinition, ViewId, ViewInfo, ViewRow};
-use crate::{Error, Result, Shared, briefs};
+use crate::{Error, Result, Shared, briefs, stacks};
 
 /// What a round reads; what it leaves empty or `false` is not read.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -37,6 +37,9 @@ pub struct RoundQuery {
     pub view_rows: Vec<ViewId>,
     /// These items, stored, by their key (what no list holds); never read from a source.
     pub stored_items: Vec<ItemKey>,
+    /// What these stacks of changes hold, as last read; never read from a source
+    /// ([`crate::Engine::stacks`] does).
+    pub stacks: Vec<ItemKey>,
     /// What texts are read against ([`crate::Engine::reference_context`], with no item of their
     /// own).
     pub reference_context: bool,
@@ -69,6 +72,8 @@ pub struct Round {
     pub view_rows: Vec<(ViewId, Result<Vec<ViewRow>>)>,
     /// The items stored among those asked for by their key.
     pub stored_items: Result<Vec<Item>>,
+    /// What the stacks asked for hold: those whose details are stored.
+    pub stacks: Result<Vec<(ItemKey, Stack)>>,
     /// What texts are read against.
     pub reference_context: Option<ReferenceContext>,
     /// Each item as its panel shows it; `None` when it is not stored.
@@ -108,6 +113,7 @@ struct StoreState {
     /// The views the user made, when asked; why they could not be read.
     saved: std::result::Result<Vec<(i64, ViewDefinition)>, String>,
     stored_items: Result<Vec<Item>>,
+    stacks: Result<Vec<(ItemKey, Stack)>>,
     items: Vec<(ItemKey, Result<StoredItem>)>,
     sessions: Option<Result<Vec<SessionSummary>>>,
     subagents: Vec<(SessionKey, Result<Vec<SubagentProgress>>)>,
@@ -153,6 +159,7 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
         entries,
         saved,
         stored_items,
+        stacks,
         items: stored_of_items,
         sessions,
         subagents,
@@ -220,6 +227,7 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
         views,
         view_rows,
         stored_items,
+        stacks,
         reference_context,
         items,
         sessions,
@@ -275,6 +283,15 @@ fn read_stored(
         .filter_map(|key| r.item(key).transpose())
         .collect::<gargouille_store::Result<Vec<Item>>>()
         .map_err(Error::from);
+    let stacks = query
+        .stacks
+        .iter()
+        .filter_map(|key| {
+            let stack = stacks::stored(r, key).transpose()?;
+            Some(stack.map(|stack| (key.clone(), stack)))
+        })
+        .collect::<gargouille_store::Result<Vec<_>>>()
+        .map_err(Error::from);
     let feeds: &[EntryRow] = entries.as_ref().map_or(&[], |(entries, _)| entries);
     let items = query
         .items
@@ -314,6 +331,7 @@ fn read_stored(
         entries,
         saved,
         stored_items,
+        stacks,
         items,
         sessions,
         subagents,

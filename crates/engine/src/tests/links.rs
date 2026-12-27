@@ -82,14 +82,13 @@ fn a_message_naming_more_than_three_items_offers_none() {
     let script = Arc::new(Script::default());
     let (engine, session) = started(&dir, &script, Vec::new());
 
-    // One not stored counts, and is not asked for.
+    // One not stored counts.
     prompt(
         &engine,
         session,
         "/say acme/widget#1, acme/widget#2, acme/widget#3 and acme/widget#40",
     );
     assert_eq!(offered(&engine, session), []);
-    assert!(script.looked_up.lock().unwrap().is_empty());
 
     // Three, one of them twice.
     let link = "https://example.com/acme/widget/pull/1";
@@ -136,7 +135,14 @@ fn an_item_not_stored_is_read_then_offered_as_what_it_is() {
     assert_eq!(offered(&engine, session), [key(21), issue(20)]);
     assert_eq!(
         *script.looked_up.lock().unwrap(),
-        [issue(22), key(22), issue(20), issue(21), key(21)]
+        [
+            issue(22),
+            key(22),
+            ItemKey::stack("fake", "example.com", "acme/widget", 22),
+            issue(20),
+            issue(21),
+            key(21)
+        ]
     );
 }
 

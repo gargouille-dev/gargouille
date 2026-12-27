@@ -452,34 +452,41 @@ pub(crate) async fn worked(shared: &Shared, key: SessionKey) -> Worked {
 }
 
 /// Offers for linking what session `key`'s agent `worked` on: the pull or merge requests in its tool
-/// calls, the items in its last message, but for those not stored: returned, each as its
-/// candidates, to [`offer_unread`]. The session's lock is held.
-async fn offer_stored(shared: &Shared, key: SessionKey, worked: &Worked) -> Vec<Vec<ItemKey>> {
+/// calls, the items in its last message. What is left of that message is returned to
+/// [`offer_unread`]: the items not stored, and all of a listing, only what it is about being
+/// offered, told once the whole of it is read. The session's lock is held.
+async fn offer_stored(shared: &Shared, key: SessionKey, worked: &Worked) -> links::Named {
     // What the session knows already uses up none of these few.
     let mut known = known_links(shared, key).await;
     let mut found = links::in_tool_calls(shared, worked, &known);
     // Offered already: not read from its source to tell what it is.
     known.extend(found.iter().cloned());
-    let named = links::in_last_message(shared, worked, &known)
+    let mut named = links::in_last_message(shared, worked, &known)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(%key, "cannot find the items the agent named: {error}");
             links::Named::default()
         });
-    found.extend(named.stored);
+    if !named.listing {
+        found.append(&mut named.stored);
+    }
     suggest(shared, key, found).await;
-    named.unread
+    named
 }
 
-/// Offers those of `unread` ([`offer_stored`]) their source has. The session's lock is not held: the
-/// next prompt does not wait for a forge.
-async fn offer_unread(shared: &Shared, key: SessionKey, unread: Vec<Vec<ItemKey>>) {
-    let mut read = Vec::new();
-    for candidates in &unread {
+/// Offers what is left of `named` ([`offer_stored`]): those its source has, or the stacks among
+/// them when it is a listing. The session's lock is not held: the next prompt does not wait for a
+/// forge.
+async fn offer_unread(shared: &Shared, key: SessionKey, named: links::Named) {
+    let mut read = named.stored;
+    for candidates in &named.unread {
         match crate::fetch::named(shared, candidates).await {
             Ok(item) => read.extend(item),
             Err(error) => tracing::debug!(%key, "cannot read an item the agent named: {error}"),
         }
+    }
+    if named.listing {
+        read = links::work_of(read);
     }
     if read.is_empty() {
         return;

@@ -54,6 +54,7 @@ mod review;
 mod round;
 mod search;
 mod sources_file;
+mod stacks;
 mod sync;
 mod tokens;
 mod views;
@@ -1185,10 +1186,17 @@ impl Engine {
     pub fn refresh_items(&self, keys: Vec<ItemKey>) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                items::refresh(&shared, None, keys).await;
+                items::refresh(&shared, None, keys, Vec::new()).await;
                 Ok(())
             })
         })
+    }
+
+    /// What the stacks of changes among `keys` hold, in their order, as last read: their changes
+    /// from the bottom up. One never read is left out and read in the background: a change is
+    /// published once it is there.
+    pub fn stacks(&self, keys: Vec<ItemKey>) -> Handle<Vec<(ItemKey, gargouille_model::Stack)>> {
+        self.spawn(move |shared| Box::pin(async move { stacks::of(&shared, keys).await }))
     }
 
     /// Writes again the briefs the model failed to write ([`BriefsStatus::failed`]), in a round
@@ -2160,6 +2168,12 @@ async fn refresh_opened(shared: Arc<Shared>, key: ItemKey) -> Result<()> {
     // kept when they could not be): the change says when they are there.
     tokio::spawn(avatars::opened(Arc::clone(&shared), key.clone()));
     refreshed?;
+    let (following, change) = (Arc::clone(&shared), key.clone());
+    tokio::spawn(async move {
+        if let Err(error) = stacks::follow(&following, change).await {
+            tracing::info!("cannot read the stack an item is in again: {error}");
+        }
+    });
     // What the details say may change its brief: briefed next, from them, in the background (by
     // the round running, when one runs).
     briefs::opened(&shared, key);

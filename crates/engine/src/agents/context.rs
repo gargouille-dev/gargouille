@@ -27,7 +27,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use gargouille_model::agent::{PromptContent, ResourceBody, SessionKey};
-use gargouille_model::{Item, ItemKey, ItemState, ItemType, Section, fence, is_web_url};
+use gargouille_model::{Item, ItemKey, ItemState, ItemType, Section, Stack, StackedChecks, fence, is_web_url};
 
 use crate::{Result, Shared};
 
@@ -344,23 +344,7 @@ pub(crate) fn render(reference: &str, item: &Item, sections: Option<&[Section]>,
     }
     let sections = sections.unwrap_or_default();
     // Its fields first (branches and changes, a ticket's fields), then what was written.
-    let lines: Vec<String> = sections
-        .iter()
-        .flat_map(|section| match section {
-            Section::Facts(facts) => facts
-                .iter()
-                .map(|fact| format!("{}: {}", fact.label, fact.value))
-                .collect(),
-            Section::Changes(size) => vec![format!(
-                "changes: +{} −{} in {} {}",
-                size.added,
-                size.removed,
-                size.files,
-                if size.files == 1 { "file" } else { "files" }
-            )],
-            _ => Vec::new(),
-        })
-        .collect();
+    let lines = fields(sections);
     if !lines.is_empty() {
         out.push(&format!(
             "\n## Fields\n\n{}\n",
@@ -375,6 +359,7 @@ pub(crate) fn render(reference: &str, item: &Item, sections: Option<&[Section]>,
                     fenced("description", "", text, MAX_DESCRIPTION_BYTES)
                 ));
             }
+            Section::Stack(stack) => out.push(&stack_said(stack)),
             Section::Merge(merge) => out.push(&format!("\n## Merge\n\n{}\n", merge_said(&merge.status))),
             Section::Checks(checks) if !checks.is_empty() => out.push(&checks_said(checks)),
             Section::Reviews(reviews) if !reviews.is_empty() => {
@@ -406,6 +391,59 @@ pub(crate) fn render(reference: &str, item: &Item, sections: Option<&[Section]>,
         .collect();
     out.comments(&comments);
     Some(out.finish())
+}
+
+/// An item's fields, a line each: its facts, how much a change changes, the stack it is in.
+fn fields(sections: &[Section]) -> Vec<String> {
+    sections
+        .iter()
+        .flat_map(|section| match section {
+            Section::Facts(facts) => facts
+                .iter()
+                .map(|fact| format!("{}: {}", fact.label, fact.value))
+                .collect(),
+            Section::Changes(size) => vec![format!(
+                "changes: +{} −{} in {} {}",
+                size.added,
+                size.removed,
+                size.files,
+                if size.files == 1 { "file" } else { "files" }
+            )],
+            Section::InStack(place) => vec![format!(
+                "stack: {}, {} of {} from the bottom",
+                gargouille_source::plain_reference(&place.stack),
+                place.position,
+                place.size
+            )],
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// The changes of `stack`, in the order they are merged, one a line; the ones past the room of a
+/// short text are cut, as said there.
+fn stack_said(stack: &Stack) -> String {
+    let mut lines = format!("base: {}", stack.base);
+    for (at, change) in stack.changes.iter().enumerate() {
+        let checks = match change.checks {
+            Some(StackedChecks::Running) => ", checks running",
+            Some(StackedChecks::Failed) => ", checks failed",
+            Some(StackedChecks::Passed) => ", checks passed",
+            None => "",
+        };
+        let _ = write!(
+            lines,
+            "\n{}. {} ({}{checks}): {}",
+            at + 1,
+            gargouille_source::plain_reference(&change.key),
+            state_name(change.state),
+            change.title
+        );
+    }
+    format!(
+        "\n## Changes, from the bottom up\n\nEach is made on the one before it, and they are merged in this order.\n\n{}\n",
+        fenced("changes", "", &lines, MAX_DESCRIPTION_BYTES)
+    )
 }
 
 /// An item's text, growing up to its bound: a part that does not fit is left out and counted.
