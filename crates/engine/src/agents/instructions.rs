@@ -32,15 +32,10 @@ needed. The user sees this list as the session's plan.
 
 ## Images
 
-Your messages can show images from local files. Write a Markdown image, alone on its line, with \
-the file's absolute path as a file:// URL:
+To show the user a local image (PNG, JPEG, GIF, WebP) when it helps, use its absolute path, from \
+the session's folders or the temporary folder:
 
 ![What it shows](file:///absolute/path/to/image.png)
-
-When seeing something would help the user more than reading about it, show it this way instead of \
-only giving its path. Save the file first, in the session's folders or the system's temporary \
-folder, and write a space in its path as %20. PNG, JPEG, GIF and WebP files show; convert \
-anything else, such as an SVG, to one of them.
 
 ## References
 
