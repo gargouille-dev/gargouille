@@ -134,6 +134,14 @@ Read this to work on live item chips and references in text, Markdown images, or
   step's line, and open together in the preview: each
   as its file is now, read again when a later call names it, not shown once it is gone. What a
   command wrote is not looked for: no tool call names it.
+- **An agent's text shows files** (`![alt](file:///…)`): a message, a plan or a thought, never the
+  user's own message nor what a forge says, whose `file:` images stay their alt text (the kit's
+  `ImagesFrom`, said by the loader). Its instructions (`agents::instructions`) give it the
+  syntax. The file is read unasked, from the session's folder, its additional directories and the
+  temporary folder only, links followed first (`Origin::Shown`); another host's
+  (`file://host/…`) never. No copy is kept, and each entry reads
+  its files for itself: a file written again shows as it is now in the next message that shows it,
+  and in an earlier one once the preview opens on it. Gone, it says it couldn't load.
 
 - **People to mention** (what follows an `@` in a comment): `Engine::people(item, text)` asks
   `Connector::people` through the first connection of the item's kind and host that may be

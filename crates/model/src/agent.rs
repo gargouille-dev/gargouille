@@ -43,7 +43,7 @@ pub use config::{
 pub use info::{Command, CompactionStatus, Cost, NoticeSeverity, Patch, SummaryContent};
 pub use prompt::{
     Data, MAX_BLOCK_BYTES, MAX_PROMPT_BYTES, PromptBlock, PromptContent, PromptError, PromptKind, PromptProblem,
-    ResourceBody, Unsupported, file_uri, uri_name,
+    ResourceBody, Unsupported, file_path, file_uri, is_file_uri, uri_name,
 };
 pub use provider::{
     AgentProvider, HeaderValue, ModelAccess, ProviderAccess, ProviderForm, ProviderRoute, ProviderSetting,

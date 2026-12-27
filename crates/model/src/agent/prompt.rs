@@ -353,7 +353,41 @@ pub fn file_uri(path: &std::path::Path) -> Option<String> {
 pub fn uri_name(uri: &str) -> Option<String> {
     let path = uri.split(['?', '#']).next().unwrap_or_default();
     let segment = path.rsplit('/').next().filter(|segment| !segment.is_empty())?;
-    let bytes = segment.as_bytes();
+    Some(String::from_utf8_lossy(&percent_decoded(segment)).into_owned())
+}
+
+/// Whether `uri` is a `file:` one: of a file, whether or not this machine has it.
+#[must_use]
+pub fn is_file_uri(uri: &str) -> bool {
+    const SCHEME: &str = "file://";
+    uri.get(..SCHEME.len())
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
+}
+
+/// The file of this machine a `file:///…` URI names, its path percent-decoded: one [`file_uri`]
+/// makes, or one written by hand (a space, a `#` or a stray `%` is itself). `None` for
+/// another host's (`file://host/…`, a Windows share), a path that is not absolute here or not
+/// UTF-8, or any other URI.
+#[must_use]
+pub fn file_path(uri: &str) -> Option<std::path::PathBuf> {
+    use std::path::{Component, Path, Prefix};
+    let path = uri
+        .get("file:///".len()..)
+        .filter(|path| is_file_uri(uri) && uri.as_bytes()[7] == b'/' && !path.is_empty())?;
+    let path = String::from_utf8(percent_decoded(path)).ok()?;
+    // `file:///C:/work` is `C:/work` on Windows; `file:///work` is `/work` elsewhere.
+    let path = if cfg!(windows) { path } else { format!("/{path}") };
+    let path = Path::new(&path);
+    let here = match path.components().next()? {
+        Component::Prefix(prefix) => matches!(prefix.kind(), Prefix::Disk(_)),
+        _ => true,
+    };
+    (here && path.is_absolute()).then(|| path.to_owned())
+}
+
+/// The bytes `text` percent-encodes; a stray `%` is itself.
+fn percent_decoded(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
@@ -370,7 +404,7 @@ pub fn uri_name(uri: &str) -> Option<String> {
             at += 1;
         }
     }
-    Some(String::from_utf8_lossy(&decoded).into_owned())
+    decoded
 }
 
 /// Why a block is not fit to send ([`PromptContent::problem`]).
@@ -619,6 +653,27 @@ mod tests {
         assert_eq!(uri_name("file:///x/%FFa%2").as_deref(), Some("\u{fffd}a%2"));
         assert_eq!(uri_name("file:///dir/"), None);
         assert_eq!(uri_name(""), None);
+    }
+
+    #[test]
+    fn a_files_path_is_read_back_from_its_uri_and_only_this_machines() {
+        let path = std::env::temp_dir().join("my work").join("a#b%c é.png");
+        assert_eq!(file_path(&file_uri(&path).unwrap()), Some(path.clone()));
+        // Written by hand: nothing encoded.
+        let by_hand = format!("FILE:///{}", path.display().to_string().trim_start_matches('/'));
+        assert_eq!(file_path(&by_hand), Some(path));
+        for other in [
+            "file://host/share/a.png",
+            "file:///",
+            "file://",
+            "file:/a.png",
+            "https://example.com/a.png",
+            "/a.png",
+            "file:///%FF.png",
+            "",
+        ] {
+            assert_eq!(file_path(other), None, "{other}");
+        }
     }
 
     fn image(data: &[u8], mime: &str) -> PromptContent {

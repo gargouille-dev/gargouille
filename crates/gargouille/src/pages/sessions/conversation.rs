@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use gargouille_model::agent::{
     CloseReason, CompactionStatus, Entry, MessageRole, NoticeSeverity, PermissionAnswer, PermissionRequest, Plan,
-    PromptBlock, Question, QuestionAnswer, RequestId, ToolCall, ToolCallContent, ToolKind, ToolStatus, TranscriptEntry,
-    is_image_file,
+    PromptBlock, Question, QuestionAnswer, RequestId, SessionKey, SessionSummary, ToolCall, ToolCallContent, ToolKind,
+    ToolStatus, TranscriptEntry, is_file_uri, is_image_file,
 };
 use gargouille_model::{Container, ItemKey, Timestamp, UserAction};
 use gargouille_ui::theme::ActiveColors as _;
@@ -31,8 +31,8 @@ use gpui_kit::{
 
 use super::attachments::{self, SentAttachment};
 use super::panel::SessionPanel;
-use crate::parts::images::Origin;
 use crate::parts::images::preview::{Gallery, Shows};
+use crate::parts::images::{Files, Folders, Origin};
 use crate::parts::item::{BriefCard, EventShown, ItemPanel, Lead};
 use crate::text;
 
@@ -354,7 +354,7 @@ fn message_row(seq: i64, role: MessageRole, text: &str, content: &[PromptBlock])
     let links: Vec<(SharedString, SharedString)> = content
         .iter()
         .filter_map(|block| match block {
-            PromptBlock::ResourceLink { name, uri, .. } if !attachments::is_file_uri(uri) => {
+            PromptBlock::ResourceLink { name, uri, .. } if !is_file_uri(uri) => {
                 Some((SharedString::from(name.clone()), SharedString::from(uri.clone())))
             }
             _ => None,
@@ -439,6 +439,7 @@ fn message_images(
     let mut shows = vec![Shows::Text {
         text: said.clone(),
         home: context.about.clone(),
+        files: None,
     }];
     for sent in attached.iter().filter(|sent| sent.image) {
         if let Some(image) = context.images.get(&(seq, sent.index)) {
@@ -538,6 +539,7 @@ pub(crate) fn kept_place(old: &[ConvRow], new: &[ConvRow], top: ListOffset) -> O
 
 /// What a row draws with: the session's words and what its handlers act on.
 pub(crate) struct Context {
+    pub(crate) session: SessionKey,
     pub(crate) agent: SharedString,
     /// The item the session is about.
     pub(crate) about: Option<ItemKey>,
@@ -545,6 +547,8 @@ pub(crate) struct Context {
     ///
     /// [`SessionModel::home`]: crate::state::SessionModel::home
     pub(crate) home: Option<Container>,
+    /// The folders the agent's texts may show files from ([`shown_from`]).
+    pub(crate) folders: Folders,
     pub(crate) panel: WeakEntity<SessionPanel>,
     /// Tool calls' bodies read so far, by entry.
     pub(crate) bodies: HashMap<i64, ToolCallContent>,
@@ -708,20 +712,31 @@ fn entry_id(kind: &str, seq: i64) -> ElementId {
 
 /// The plan of entry `seq`, written as Markdown ([`agent_text`]).
 fn markdown_plan(seq: i64, plan: &SharedString, context: &Context, cx: &App) -> Markdown {
-    agent_text(entry_id("plan", seq), plan.clone(), context, cx)
+    agent_text(entry_id("plan", seq), seq, plan.clone(), context, cx)
 }
 
 /// What was said in entry `seq` ([`agent_text`]).
 fn markdown(seq: i64, said: &SharedString, context: &Context, cx: &App) -> Markdown {
-    agent_text(entry_id("text", seq), said.clone(), context, cx)
+    agent_text(entry_id("text", seq), seq, said.clone(), context, cx)
 }
 
-/// Markdown the agent wrote (a message, a plan, a thought), its images opened together.
-fn agent_text(id: impl Into<ElementId>, said: impl Into<SharedString>, context: &Context, cx: &App) -> Markdown {
+/// Markdown the agent wrote in entry `seq` (a message, a plan, a thought), its images opened together: those on
+/// the web, and the files it shows.
+fn agent_text(
+    id: impl Into<ElementId>,
+    seq: i64,
+    said: impl Into<SharedString>,
+    context: &Context,
+    cx: &App,
+) -> Markdown {
     let said = said.into();
     let gallery = Gallery::new([Shows::Text {
         text: said.clone(),
         home: context.about.clone(),
+        files: Some(Files {
+            folders: Arc::clone(&context.folders),
+            entry: (context.session, seq),
+        }),
     }]);
     shown_text(id, said, &gallery, context, cx)
 }
@@ -768,6 +783,24 @@ pub(super) fn images_of(call: &ToolCall) -> Vec<&Path> {
         }
     }
     images
+}
+
+/// The folders an agent's texts may show files from: those its session works in, and the
+/// system's temporary one, where agents write what is not the user's to keep.
+pub(super) fn shown_from(session: Option<&SessionSummary>) -> Folders {
+    let temporary = std::env::temp_dir();
+    // What an agent calls the temporary folder, whatever this app was given as its own.
+    let unix = Path::new("/tmp");
+    let mut folders = Vec::new();
+    if cfg!(unix) && temporary != unix {
+        folders.push(unix.to_owned());
+    }
+    folders.push(temporary);
+    if let Some(session) = session {
+        folders.push(session.folder.clone());
+        folders.extend(session.additional_directories.iter().cloned());
+    }
+    folders.into()
 }
 
 /// The images the agent read or edited in a trace's steps, opened together.
@@ -877,7 +910,7 @@ fn trace(
             Entry::Message { text: thought, .. } => {
                 TraceLine::new(id.clone(), text("session.thought"), LineStatus::Done)
                     .icon(IconName::Brain)
-                    .detail(agent_text((id, "text"), thought.clone(), context, cx))
+                    .detail(agent_text((id, "text"), step.seq, thought.clone(), context, cx))
             }
             Entry::Terminal(terminal) => {
                 let line = TraceLine::new(

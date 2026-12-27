@@ -8,7 +8,8 @@
 //! `preview` over the window, on it, the others shown with it a step away.
 //!
 //! **Not on the web.** What the user attaches to a message (an image pasted, a file) and what
-//! their messages sent (`Origin`) are kept, decoded and previewed the same way.
+//! their messages sent (`Origin`) are kept, decoded and previewed the same way; so is a file an
+//! agent's text shows (`![alt](file:///…)`), from its session's folders and the temporary one only.
 //!
 //! **Two steps.** Once read, an image's size is known from its header: enough to lay the text
 //! out. Its pixels are decoded only when the kit draws it, on screen or a screen away, off the UI
@@ -33,7 +34,7 @@ use std::time::Instant;
 
 use gargouille_engine::{Engine, Error, IMAGE_RETRY, Image, ImageFormat, ImageOutcome, ImageProblem};
 use gargouille_model::ItemKey;
-use gargouille_model::agent::MAX_ATTACHMENT_BYTES;
+use gargouille_model::agent::{MAX_ATTACHMENT_BYTES, SessionKey};
 use gargouille_ui::ImageLoad;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, DevicePixels, EntityId, Global, RenderImage, SharedString, Size, Window,
@@ -66,6 +67,19 @@ pub struct Images(pub Arc<AppImages>);
 
 impl Global for Images {}
 
+/// The folders an agent's text may show files from, absolute: its session's, and the system's
+/// temporary one.
+pub(crate) type Folders = Arc<[PathBuf]>;
+
+/// What an agent's text may show of this machine's files, and whose text it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Files {
+    pub(crate) folders: Folders,
+    /// The session, and its entry. Each entry's files are read for it: one written again since
+    /// an earlier message showed it, or that was not there yet, shows as it is now.
+    pub(crate) entry: (SessionKey, i64),
+}
+
 /// Where an image comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -76,6 +90,8 @@ pub(crate) enum Origin {
     Held(Arc<gpui_kit::Image>),
     /// A file the user attached, or an agent says it read or edited.
     File(PathBuf),
+    /// A file an agent's text shows, drawn only from the folders `files` says.
+    Shown { path: PathBuf, files: Files },
 }
 
 impl Origin {
@@ -85,6 +101,8 @@ impl Origin {
             Self::Web { url, .. } => url.to_string(),
             Self::Held(image) => format!("held:{}", image.id()),
             Self::File(path) => format!("file:{}", path.display()),
+            // The folders too: those of a session not read yet refuse files it may show.
+            Self::Shown { path, files } => format!("shown:{files:?}:{}", path.display()),
         }
     }
 }
@@ -206,6 +224,15 @@ struct Read {
     size: (u32, u32),
     /// What it weighs undecoded, in bytes.
     bytes: usize,
+}
+
+impl Read {
+    fn of(image: &Image) -> Result<Self, ImageProblem> {
+        Ok(Self {
+            size: measure(image.format, &image.bytes)?,
+            bytes: image.bytes.len(),
+        })
+    }
 }
 
 /// An image's pixels, kept.
@@ -352,6 +379,14 @@ impl Slots {
                 dropped: Vec::new(),
             },
             _ => Settled::default(),
+        }
+    }
+
+    /// Keeps what `url` is now, read again to be decoded: a file may have changed since, and pixels
+    /// are enough or too few by its own size.
+    fn reread(&mut self, url: &str, read: Read) {
+        if let Some(Slot::Here(here)) = self.by_url.get_mut(url) {
+            here.read = read;
         }
     }
 
@@ -528,13 +563,14 @@ impl AppImages {
                 let asked = self.slots().asked.contains(url.as_ref());
                 Ok(self.engine.image(url.to_string(), home.clone(), asked))
             }
-            Origin::Held(_) | Origin::File(_) => Err(origin.clone()),
+            Origin::Held(_) | Origin::File(_) | Origin::Shown { .. } => Err(origin.clone()),
         };
         async move {
             match reading {
                 Ok(reading) => outcome(reading.await),
                 Err(Origin::Held(image)) => held(&image.bytes).into(),
                 Err(Origin::File(path)) => file(&path).into(),
+                Err(Origin::Shown { path, files }) => shown(&path, &files.folders).into(),
                 Err(Origin::Web { .. }) => Outcome::Failed(ImageProblem::Unavailable),
             }
         }
@@ -587,12 +623,7 @@ impl AppImages {
             let read = cx
                 .background_spawn(async move {
                     match reading.await {
-                        Outcome::Got(image) => measure(image.format, &image.bytes)
-                            .map(|size| Read {
-                                size,
-                                bytes: image.bytes.len(),
-                            })
-                            .into(),
+                        Outcome::Got(image) => Read::of(&image).into(),
                         Outcome::Failed(problem) => Outcome::Failed(problem),
                         Outcome::AskFirst => Outcome::AskFirst,
                     }
@@ -616,21 +647,28 @@ impl AppImages {
         )]
         cx.spawn(async move |cx| {
             let alone = Arc::clone(&images);
-            let decoded = cx
+            let (read, decoded) = cx
                 .background_spawn(async move {
                     match reading.await {
                         Outcome::Got(image) => {
                             let _guard = alone.decoding.lock().await;
-                            decode(image.format, &image.bytes, width)
-                                .map(|frames| Arc::new(RenderImage::new(frames)))
-                                .into()
+                            let read = Read::of(&image).ok();
+                            let decoded = decode(image.format, &image.bytes, width)
+                                .map(|frames| Arc::new(RenderImage::new(frames)));
+                            (read, decoded.into())
                         }
-                        Outcome::Failed(problem) => Outcome::Failed(problem),
-                        Outcome::AskFirst => Outcome::AskFirst,
+                        Outcome::Failed(problem) => (None, Outcome::Failed(problem)),
+                        Outcome::AskFirst => (None, Outcome::AskFirst),
                     }
                 })
                 .await;
-            let settled = images.slots().settle_pixels(&origin.key(), decoded);
+            let settled = {
+                let mut slots = images.slots();
+                if let Some(read) = read {
+                    slots.reread(&origin.key(), read);
+                }
+                slots.settle_pixels(&origin.key(), decoded)
+            };
             cx.update(|cx| settled.apply(cx));
         })
         .detach();
@@ -663,6 +701,19 @@ fn file(path: &Path) -> Result<Image, ImageProblem> {
         return Err(ImageProblem::TooLarge);
     }
     held(&bytes)
+}
+
+/// The image in the file at `path`, if it is in one of `folders` once links are followed.
+fn shown(path: &Path, folders: &[PathBuf]) -> Result<Image, ImageProblem> {
+    let path = path.canonicalize().map_err(|_| ImageProblem::Unavailable)?;
+    let within = folders
+        .iter()
+        .filter_map(|folder| folder.canonicalize().ok())
+        .any(|folder| path.starts_with(folder));
+    if !within {
+        return Err(ImageProblem::Unavailable);
+    }
+    file(&path)
 }
 
 /// What the engine's answer gives.

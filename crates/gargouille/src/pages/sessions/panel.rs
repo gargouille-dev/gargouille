@@ -264,6 +264,8 @@ impl SessionPanel {
             agent: agent.clone(),
             about: item,
             home: model.read(cx).home().cloned(),
+            session: model.read(cx).key(),
+            folders: conversation::shown_from(model.read(cx).summary()),
             panel: cx.entity().downgrade(),
             bodies: HashMap::new(),
             refused: HashMap::new(),
@@ -481,14 +483,16 @@ impl SessionPanel {
                 .update(cx, |composer, cx| composer.set_commands(commands, cx));
         }
         // Opened before the session was read: what it is about, and where its bare references are
-        // read, are known now.
+        // read, and where its files show from, are known now.
         let item = self.context.about.clone().or_else(|| about(&self.model, cx));
         let home = self.model.read(cx).home().cloned();
-        if self.context.about != item || self.context.home != home {
+        let folders = conversation::shown_from(self.model.read(cx).summary());
+        if self.context.about != item || self.context.home != home || self.context.folders != folders {
             self.composer.update(cx, |composer, _| composer.set_home(home.clone()));
             self.context = Rc::new(conversation::Context {
                 about: item,
                 home,
+                folders,
                 ..self.context_now()
             });
             self.scroller.update(cx, |scroller, cx| scroller.remeasure(cx));
@@ -677,6 +681,8 @@ impl SessionPanel {
             agent: self.agent.clone(),
             about: self.context.about.clone(),
             home: self.context.home.clone(),
+            session: self.context.session,
+            folders: Arc::clone(&self.context.folders),
             panel: self.context.panel.clone(),
             bodies: self.bodies.clone(),
             refused: self.refused.clone(),

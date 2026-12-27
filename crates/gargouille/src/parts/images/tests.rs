@@ -280,6 +280,22 @@ fn drawn_larger_it_is_decoded_again_its_pixels_there_meanwhile() {
 }
 
 #[test]
+fn a_file_now_smaller_than_it_was_is_decoded_once() {
+    let mut slots = read(&["a"], (1200, 800), DECODED_BYTES);
+    assert_eq!(slots.pixels("a", 1200, view(1)).1, Some(1200));
+    // Written again meanwhile: what was decoded is all there is.
+    slots.reread("a", a_read((100, 200)));
+    slots.settle_pixels("a", Outcome::Got(image(100, 200)));
+    let (kept, decode) = slots.pixels("a", 1200, view(1));
+    assert!(kept.is_some());
+    assert_eq!(decode, None, "never again for pixels it does not have");
+    let (ImageLoad::Ready(size), _) = slots.now("a", view(1)) else {
+        panic!("it is here");
+    };
+    assert_eq!((i32::from(size.width), i32::from(size.height)), (100, 200));
+}
+
+#[test]
 fn one_that_fails_says_why_and_is_not_read_again() {
     for problem in [
         ImageProblem::TooLarge,
@@ -331,4 +347,30 @@ fn an_image_forgotten_is_read_again_and_its_pixels_let_go() {
     assert_eq!(forgotten.views, [view(1)], "what shows it draws again");
     assert_eq!(slots.bytes("file:/a.png"), None);
     assert!(slots.now("file:/a.png", view(1)).1, "read again");
+}
+
+#[test]
+fn a_file_an_agent_shows_is_read_from_its_folders_only() {
+    let root = std::env::temp_dir().join(format!("gargouille-shown-{}", std::process::id()));
+    let (work, other) = (root.join("work"), root.join("other"));
+    std::fs::create_dir_all(work.join("shots")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let (mine, theirs, notes) = (work.join("shots/a.png"), other.join("b.png"), work.join("notes.md"));
+    std::fs::write(&mine, png(2, 2)).unwrap();
+    std::fs::write(&theirs, png(2, 2)).unwrap();
+    std::fs::write(&notes, "# Notes").unwrap();
+    let folders = [root.join("gone"), work.clone()];
+    let problem = |path: &std::path::Path| super::shown(path, &folders).err();
+    assert_eq!(problem(&mine), None);
+    assert_eq!(problem(&theirs), Some(ImageProblem::Unavailable));
+    assert_eq!(problem(&work.join("../other/b.png")), Some(ImageProblem::Unavailable));
+    assert_eq!(problem(&work.join("none.png")), Some(ImageProblem::Unavailable));
+    assert_eq!(problem(&notes), Some(ImageProblem::NotDrawn));
+    assert_eq!(problem(&work), Some(ImageProblem::NotDrawn), "a folder");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&theirs, work.join("link.png")).unwrap();
+        assert_eq!(problem(&work.join("link.png")), Some(ImageProblem::Unavailable));
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }

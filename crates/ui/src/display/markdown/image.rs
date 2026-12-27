@@ -48,11 +48,45 @@ pub enum ImageLoad {
     Failed(SharedString),
 }
 
+/// Where the images a text names may be, for them to draw: any other shows as its alt text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImagesFrom {
+    /// On the web (`http`, `https`): what any text may name.
+    #[default]
+    Web,
+    /// On the web, or in a file of this machine (`file:///…`, never another host's): only for a
+    /// text whose author may show the user's files.
+    WebAndFiles,
+}
+
+impl ImagesFrom {
+    /// Whether the image at `url` may draw.
+    pub(super) fn has(self, url: &str) -> bool {
+        opens(url) || (self == Self::WebAndFiles && is_file(url))
+    }
+}
+
+/// Whether `url` is a file's on this machine. A path's spaces may be written as they are.
+fn is_file(url: &str) -> bool {
+    const SCHEME: &str = "file:///";
+    url.get(..SCHEME.len())
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
+        && url.len() > SCHEME.len()
+        && !url.chars().any(char::is_control)
+}
+
 /// Where the images of a [`Markdown`](super::Markdown) come from: its owner, who fetches them
 /// off the UI thread (with whatever a host needs, a token, a cache, a size cap), never the kit.
 ///
-/// Only `http` and `https` addresses reach it; any other image shows as its alt text.
+/// Only addresses where it draws from ([`from`](ImageLoader::from)) reach it; any other image
+/// shows as its alt text.
 pub trait ImageLoader: Send + Sync + 'static {
+    /// Where the images it draws may be: on the web alone, unless it says otherwise. Always the
+    /// same.
+    fn from(&self) -> ImagesFrom {
+        ImagesFrom::Web
+    }
+
     /// The image at `url` now. Called while drawing: it never waits. While it is
     /// [`Loading`](ImageLoad::Loading), the loader draws the window again once it is here or
     /// failed, as gpui's assets do (`window.use_asset` notifies the view that asked).
@@ -212,10 +246,10 @@ pub(super) struct Picture {
 }
 
 impl Picture {
-    /// The image `node` shows, if it may be asked for: only on the web.
-    fn of(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<Self> {
+    /// The image `node` shows, if it may be asked for: only where images draw `from`.
+    fn of(node: &Node, from: ImagesFrom, cx: &MarkdownParseContext<'_>) -> Option<Self> {
         let Node::Image(image) = node else { return None };
-        if !opens(&image.url) {
+        if !from.has(&image.url) {
             return None;
         }
         Some(Self {
@@ -245,8 +279,8 @@ pub(super) fn image_words(node: &Node) -> Option<String> {
 /// The name of the nodes [`Images`] makes.
 const INLINE: &str = "image";
 
-/// Draws the images among words: through the loader when there is one and the image is on the
-/// web; as their words otherwise, never fetched.
+/// Draws the images among words: through the loader when there is one and the image is where it
+/// draws from; as their words otherwise, never fetched.
 pub(super) struct Images {
     /// The id of the piece of text it draws in: its images' ids start with it.
     pub(super) id: SharedString,
@@ -261,7 +295,10 @@ impl MarkdownPlugin for Images {
 
     fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
         let words = image_words(node)?;
-        let picture = self.loader.as_ref().and_then(|_| Picture::of(node, cx));
+        let picture = self
+            .loader
+            .as_ref()
+            .and_then(|loader| Picture::of(node, loader.from(), cx));
         Some(
             MarkdownNode::new(INLINE, picture)
                 .text(words.clone())
@@ -276,7 +313,7 @@ impl MarkdownPlugin for Images {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<InlineElement> {
-        // Without a loader or off the web: drawn as its words. An image among words reaches
+        // Without a loader, or not where it draws from: drawn as its words. An image among words reaches
         // the view once it has come (until then it is its alt link, which wraps), or as the
         // icon before its alt link when it can't be had; one that went since is its words
         // until the text is marked again.
@@ -353,7 +390,7 @@ impl MarkdownPlugin for BlockImages {
         let mut pictures = Vec::new();
         for child in &paragraph.children {
             match child {
-                Node::Image(_) => pictures.push(Picture::of(child, cx)?),
+                Node::Image(_) => pictures.push(Picture::of(child, self.loader.from(), cx)?),
                 Node::Text(text) if text.value.trim().is_empty() => {}
                 Node::Break(_) => {}
                 _ => return None,

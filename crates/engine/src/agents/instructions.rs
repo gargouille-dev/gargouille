@@ -1,6 +1,6 @@
 //! A session's system prompt as Gargouille makes it ([`system_prompt`]): Gargouille's own
-//! instructions ([`GARGOUILLE`]: plan with the todo list and keep it current, write references
-//! bare), then the session's own system prompt (the user's, given at its start or in
+//! instructions ([`GARGOUILLE`]: plan with the todo list and keep it current, show images from
+//! files, write references bare), then the session's own system prompt (the user's, given at its start or in
 //! `agents.toml`), then what the session is about (`context::session_context`: its items, their
 //! pages and what each source says of them, the forge's text fenced).
 //!
@@ -10,7 +10,8 @@
 //! command still leads it). Nothing here depends on which agent it is.
 
 /// What Gargouille asks of every session's agent: to plan with its todo list, which the session
-/// shows as its plan, to write references bare, the way the app turns them into items (#876), and to
+/// shows as its plan, to show the user images as the conversation draws them (a file's
+/// `file:///` address, from the folders the app reads them from), to write references bare, the way the app turns them into items (#876), and to
 /// number anything else without their signs.
 /// The examples are not in code spans: the agent is asked not to write references in them.
 pub(crate) const GARGOUILLE: &str = "\
@@ -28,6 +29,13 @@ Plan your work with your todo list (your todo or task tool) before you start on 
 takes more than a step or two, and keep it current as you go: mark a step in progress when you \
 start it and done as soon as it is, add the steps you discover, and remove the ones no longer \
 needed. The user sees this list as the session's plan.
+
+## Images
+
+To show the user a local image (PNG, JPEG, GIF, WebP) when it helps, use its absolute path, from \
+the session's folders or the temporary folder:
+
+![What it shows](<file:///absolute/path/to/image.png>)
 
 ## References
 
@@ -89,6 +97,7 @@ mod tests {
             "keep it current",
             "plan",
             "bare",
+            "\n![What it shows](<file:///absolute/path/to/image.png>)\n",
             "owner/repo#123",
             "PROJ-123",
         ] {

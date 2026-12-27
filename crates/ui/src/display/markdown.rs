@@ -17,7 +17,7 @@ use gpui_kit::{App, ElementId, Role, SharedString, SharedUri, TestSupportExt as 
 mod html;
 mod image;
 
-pub use image::{ImageLoad, ImageLoader};
+pub use image::{ImageLoad, ImageLoader, ImagesFrom};
 pub(crate) use image::{pixels, side};
 
 use crate::ItemChip;
@@ -59,7 +59,8 @@ pub struct Markdown {
     depth: u8,
 }
 
-/// An image a [`Markdown`] draws, or would once it has come: on the web, and not in a link.
+/// An image a [`Markdown`] draws, or would once it has come: where its loader draws from
+/// ([`ImagesFrom`]), and not in a link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextImage {
     /// Where it is.
@@ -103,10 +104,11 @@ impl Markdown {
 
     /// The images `source` shows, in reading order, those of its folds (`<details>`) among them:
     /// read as it is drawn, so an image's place here is the one
-    /// [`ImageLoader::open`] says. The same image twice is there twice.
+    /// [`ImageLoader::open`] says. The same image twice is there twice. `from` is what the
+    /// loader it is drawn with says ([`ImageLoader::from`]).
     #[must_use]
-    pub fn images_in(source: &str) -> Vec<TextImage> {
-        images_in(source, 0)
+    pub fn images_in(source: &str, from: ImagesFrom) -> Vec<TextImage> {
+        images_in(source, from, 0)
     }
 
     /// Where bare references are read, a repository or that of the item the text is about (its
@@ -145,7 +147,7 @@ impl Markdown {
             self.text.clone(),
             home.cloned(),
             live::references_revision(cx),
-            images.is_some(),
+            images.map(ImageLoader::from),
             self.first,
         );
         let cache = window.use_keyed_state((self.id.clone(), "marked"), cx, |_, _| None::<Marked>);
@@ -287,17 +289,17 @@ fn parts_of(text: &str, depth: u8) -> Vec<Part> {
 }
 
 /// [`Markdown::images_in`], for a text `depth` folds deep.
-fn images_in(text: &str, depth: u8) -> Vec<TextImage> {
+fn images_in(text: &str, from: ImagesFrom, depth: u8) -> Vec<TextImage> {
     parts_of(text, depth)
         .into_iter()
         .flat_map(|part| match part {
             Part::Text(text) => {
                 let source = html::to_markdown(&text);
-                rewrites(&source, |_| Vec::new())
+                rewrites(&source, from, |_| Vec::new())
                     .unwrap_or_default()
                     .into_iter()
                     .filter_map(|(_, rewrite)| match rewrite {
-                        Rewrite::Image(image) if image.shows() => Some(TextImage {
+                        Rewrite::Image(image) if image.shows => Some(TextImage {
                             url: image.url.into(),
                             alt: (!image.alt.trim().is_empty()).then(|| image.alt.into()),
                         }),
@@ -305,7 +307,7 @@ fn images_in(text: &str, depth: u8) -> Vec<TextImage> {
                     })
                     .collect()
             }
-            Part::Details { body, .. } => images_in(&body, depth + 1),
+            Part::Details { body, .. } => images_in(&body, from, depth + 1),
         })
         .collect()
 }
@@ -320,13 +322,14 @@ fn cut_and_mark(
     window: &mut Window,
     cx: &mut App,
 ) -> (Vec<Piece>, Asked) {
+    let from = images.map_or_else(ImagesFrom::default, ImageLoader::from);
     let mut asked = Asked::default();
     let pieces = parts_of(text, depth)
         .into_iter()
         .map(|part| match part {
             Part::Text(text) => {
                 let source = html::to_markdown(&text);
-                let mut found = rewrites(&source, |text| live::find_references(text, home, cx));
+                let mut found = rewrites(&source, from, |text| live::find_references(text, home, cx));
                 // An item nobody knows stays what the author wrote: words, or a link that opens.
                 if let Some(found) = &mut found {
                     found.retain(|(_, rewrite)| {
@@ -352,7 +355,7 @@ fn cut_and_mark(
             }
             Part::Details { summary, open, body } => {
                 let start = first;
-                first += images_in(&body, depth + 1).len();
+                first += images_in(&body, from, depth + 1).len();
                 Piece::Details {
                     summary: summary.into(),
                     open,
@@ -631,7 +634,7 @@ fn strip_tags(html: &str) -> String {
 
 /// A text cut by [`split_details`] and marked by [`mark`], and what it was made from.
 struct Marked {
-    key: (SharedString, Option<Container>, u64, bool, usize),
+    key: (SharedString, Option<Container>, u64, Option<ImagesFrom>, usize),
     pieces: Vec<Piece>,
     asked: Rc<Asked>,
 }
@@ -702,23 +705,22 @@ struct Image {
     url: String,
     /// Not in a link: it may become one.
     linked: bool,
+    /// Whether it draws as an image once it has come, given a loader: where that one draws from
+    /// ([`ImagesFrom`]), and not in a link, which stays the author's.
+    shows: bool,
     /// How it is written for the view: a reference written inline, `None` as the source has it.
     written: Option<String>,
     /// The paragraph it is in, if any.
     paragraph: Option<Range<usize>>,
 }
 
-impl Image {
-    /// Whether it draws as an image once it has come, given a loader: on the web, and not in a
-    /// link, which stays the author's.
-    fn shows(&self) -> bool {
-        self.linked && opens(&self.url)
-    }
-}
-
 /// What [`mark`] rewrites in `source`, in order, none in another; `None` when the text can't be
-/// read.
-fn rewrites(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>) -> Option<Vec<(Range<usize>, Rewrite)>> {
+/// read. Its images draw `from` there.
+fn rewrites(
+    source: &str,
+    from: ImagesFrom,
+    find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>,
+) -> Option<Vec<(Range<usize>, Rewrite)>> {
     // Read as the view reads it (no raw HTML): what this skips, the view must not draw either.
     let options = view_options();
     // markdown 1.0.0 panics on some inputs (wooorm/markdown-rs#275): such a text shows as text.
@@ -729,7 +731,7 @@ fn rewrites(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>) -
     let mut definitions = std::collections::HashMap::new();
     collect_definitions(&root, &mut definitions);
     let mut found = Vec::new();
-    collect(&root, source, &find, &definitions, (true, None), &mut found);
+    collect(&root, source, &find, (&definitions, from), (true, None), &mut found);
     found.sort_by_key(|(range, _)| range.start);
     let mut end = 0;
     found.retain(|(range, _)| {
@@ -745,7 +747,7 @@ fn rewrites(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>) -
 /// `source` with what was `found` in it ([`rewrites`]) rewritten: every item its text names made a
 /// link to [`SCHEME`] and the item's key, titled with what was written there ([`named`] reads
 /// both back), and every image made its alt text, unless `images` draw (it says how the image at
-/// a URL draws among words): then an image on the web, not in a link, stays (a reference written
+/// a URL draws among words): then an image that shows, not in a link, stays (a reference written
 /// inline); one alone on a line of a paragraph becomes a paragraph of its own, a block; one among
 /// words stays once it has come, its alt text until then, so it wraps as words do, after an image
 /// named by why (its icon) when it can't be had. Code, raw HTML and links the author wrote keep
@@ -783,7 +785,7 @@ fn mark(
                 marked.push_str("\")");
             }
             Rewrite::Image(image) => {
-                let place = image.shows().then(|| {
+                let place = image.shows.then(|| {
                     let place = *next;
                     *next += 1;
                     place
@@ -939,16 +941,18 @@ fn escape(text: &str) -> String {
 }
 
 /// The references and images in `node`, as byte ranges of `source`; `at`: whether an image
-/// there may become a link (not inside one), and the paragraph it is in.
+/// there may become a link (not inside one), and the paragraph it is in; `known`: what reference
+/// images are defined as, and where images draw from.
 fn collect(
     node: &Node,
     source: &str,
     find: &impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>,
-    definitions: &std::collections::HashMap<String, String>,
+    known: (&std::collections::HashMap<String, String>, ImagesFrom),
     at: (bool, Option<&Range<usize>>),
     found: &mut Vec<(Range<usize>, Rewrite)>,
 ) {
     let (linkable, paragraph) = at;
+    let (definitions, from) = known;
     let span = node
         .position()
         .map(|position| position.start.offset..position.end.offset)
@@ -958,6 +962,7 @@ fn collect(
             alt: alt.to_owned(),
             url: url.to_owned(),
             linked: linkable,
+            shows: linkable && from.has(url),
             written,
             paragraph: paragraph.cloned(),
         })
@@ -975,7 +980,7 @@ fn collect(
         }
         Node::Paragraph(_) => {
             for child in node.children().into_iter().flatten() {
-                collect(child, source, find, definitions, (linkable, span.as_ref()), found);
+                collect(child, source, find, known, (linkable, span.as_ref()), found);
             }
         }
         Node::Link(link) => {
@@ -991,12 +996,12 @@ fn collect(
                 return;
             }
             for child in &link.children {
-                collect(child, source, find, definitions, (false, paragraph), found);
+                collect(child, source, find, known, (false, paragraph), found);
             }
         }
         Node::LinkReference(link) => {
             for child in &link.children {
-                collect(child, source, find, definitions, (false, paragraph), found);
+                collect(child, source, find, known, (false, paragraph), found);
             }
         }
         Node::Image(picture) => {
@@ -1009,13 +1014,14 @@ fn collect(
                 // Resolved by its definition, written inline for the view; else its alt text.
                 let url = definitions
                     .get(&picture.identifier)
-                    .filter(|url| opens(url) && fits_brackets(url));
+                    .filter(|url| from.has(url) && fits_brackets(url));
                 let rewrite = match url {
                     Some(url) => image(&picture.alt, url, Some(format!("![{}](<{url}>)", escape(&picture.alt)))),
                     None => Rewrite::Image(Image {
                         alt: picture.alt.clone(),
                         url: String::new(),
                         linked: false,
+                        shows: false,
                         written: None,
                         paragraph: None,
                     }),
@@ -1032,7 +1038,7 @@ fn collect(
         | Node::Text(_) => {}
         _ => {
             for child in node.children().into_iter().flatten() {
-                collect(child, source, find, definitions, at, found);
+                collect(child, source, find, known, at, found);
             }
         }
     }
@@ -1166,13 +1172,18 @@ mod tests {
         find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>,
         images: Option<&mut dyn FnMut(&str) -> image::Among>,
     ) -> SharedString {
-        let marked = mark(source, rewrites(source, find), images, &mut 0).0;
+        let marked = mark(source, rewrites(source, ImagesFrom::Web, find), images, &mut 0).0;
         marked.replace(SCHEME.as_str(), "gargouille-item:").into()
     }
 
     /// The addresses and alt texts of the images `source` shows.
     fn listed(source: &str) -> Vec<(String, Option<String>)> {
-        Markdown::images_in(source)
+        listed_from(source, ImagesFrom::Web)
+    }
+
+    /// The same, drawing `from` there.
+    fn listed_from(source: &str, from: ImagesFrom) -> Vec<(String, Option<String>)> {
+        Markdown::images_in(source, from)
             .into_iter()
             .map(|image| (image.url.to_string(), image.alt.map(String::from)))
             .collect()
@@ -1213,12 +1224,48 @@ mod tests {
     }
 
     #[test]
+    fn a_files_image_shows_only_where_files_may() {
+        let text = "![Shot](file:///w/a.png) and ![Ref][r]\n\n[r]: FILE:///w/b%20c.png\n\n\
+                    <details>\n\n![Deep](<file:///w/my shot.png>)\n\n</details>";
+        assert_eq!(listed(text), []);
+        let urls: Vec<_> = listed_from(text, ImagesFrom::WebAndFiles)
+            .into_iter()
+            .map(|(url, _)| url)
+            .collect();
+        assert_eq!(
+            urls,
+            ["file:///w/a.png", "FILE:///w/b%20c.png", "file:///w/my shot.png"]
+        );
+        for other in [
+            "![x](file://host/share/a.png)",
+            "![x](file:///)",
+            "![x](/w/a.png)",
+            "![x](a.png)",
+            "![x](data:image/png;base64,AAAA)",
+            "[![x](file:///w/a.png)](https://e.com)",
+        ] {
+            assert_eq!(listed_from(other, ImagesFrom::WebAndFiles), [], "{other}");
+        }
+    }
+
+    #[test]
+    fn a_files_image_that_cant_be_had_is_no_link() {
+        let source = "Before ![shot](file:///w/a.png) after";
+        let found = rewrites(source, ImagesFrom::WebAndFiles, |_| Vec::new());
+        let mut failed = |_: &str| image::Among::Noted("Gone".into());
+        assert_eq!(
+            mark(source, found, Some(&mut failed), &mut 0).0.as_ref(),
+            "Before ![Gone](<file:///w/a.png>)shot after"
+        );
+    }
+
+    #[test]
     fn an_images_place_is_said_where_it_is_written() {
         let source = "x ![a](https://e.com/a.png) y\n\n![b](https://e.com/b.png)\n![a](https://e.com/a.png)";
         let mut next = 3;
         let (marked, places) = mark(
             source,
-            rewrites(source, |_| Vec::new()),
+            rewrites(source, ImagesFrom::Web, |_| Vec::new()),
             Some(&mut |_| image::Among::Image),
             &mut next,
         );
@@ -1312,7 +1359,7 @@ mod tests {
                 walk(child, chips);
             }
         }
-        let marked = mark(text, rewrites(text, find), None, &mut 0).0;
+        let marked = mark(text, rewrites(text, ImagesFrom::Web, find), None, &mut 0).0;
         let root = markdown::to_mdast(&marked, &view_options()).expect("Markdown");
         let mut chips = Vec::new();
         walk(&root, &mut chips);
