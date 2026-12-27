@@ -1351,15 +1351,7 @@ fn a_prompt_during_a_follow_up_leaves_nothing_of_it_out() {
     std::fs::write(steps.join("start"), "").unwrap();
     assert!(eventually(|| engine.shared.sessions.follows_up(key)));
     std::fs::write(steps.join("run"), "").unwrap();
-    let told = || {
-        block_on(engine.session(key))
-            .unwrap()
-            .unwrap()
-            .entries
-            .iter()
-            .any(|entry| matches!(&entry.entry, Entry::ToolCall(call) if call.id == "follow-1-run"))
-    };
-    assert!(eventually(told));
+    assert!(eventually(|| ran(&engine, key, "follow-1-run")));
     assert_eq!(links(&engine, key), [], "it works still");
 
     said(&engine, key, "hello");
@@ -1367,6 +1359,77 @@ fn a_prompt_during_a_follow_up_leaves_nothing_of_it_out() {
         links(&engine, key),
         [(change(12), LinkState::Suggested, LinkFound::Named)]
     );
+}
+
+/// An agent that goes on by itself while the end of its turn is still dealt with (a snapshot that
+/// takes long, #1074): what it does then is not offered with the turn, but once it is done.
+#[test]
+fn what_an_agent_does_after_its_turn_is_not_offered_with_it() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let ends = block_on(engine.shared.git.hold_ends());
+    let (key, steps) = waiting_to_follow_up(&setup, &engine, "echo https://forge.test/acme/widget/pull/12");
+    std::fs::write(steps.join("start"), "").unwrap();
+    std::fs::write(steps.join("run"), "").unwrap();
+    assert!(eventually(|| ran(&engine, key, "follow-1-run")));
+
+    drop(ends);
+    // The turn's end is done once it lets go of the session's git.
+    drop(block_on(engine.shared.git.lock(key).lock_owned()));
+    assert_eq!(links(&engine, key), [], "it works still");
+
+    std::fs::write(steps.join("end"), "").unwrap();
+    assert!(eventually(|| !links(&engine, key).is_empty()));
+    assert_eq!(
+        links(&engine, key),
+        [(change(12), LinkState::Suggested, LinkFound::Named)]
+    );
+}
+
+/// What a tool call of the turn is told after it, while its end is still dealt with, is written in
+/// its place in the turn: it is not the turn's work for all that.
+#[test]
+fn what_a_turns_tool_call_says_after_it_is_not_offered_with_it() {
+    use gargouille_model::agent::{ToolCall, ToolContent, Update};
+
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let ends = block_on(engine.shared.git.hold_ends());
+    let (key, steps) = waiting_to_follow_up(&setup, &engine, "echo done");
+    assert!(ran(&engine, key, "follow-1"), "a tool call of the turn");
+    engine.shared.transcripts.update(
+        key,
+        Arc::new(Update::ToolCall(ToolCall {
+            id: "follow-1".into(),
+            content: Some(vec![ToolContent::Text("https://forge.test/acme/widget/pull/12".into())]),
+            ..ToolCall::default()
+        })),
+    );
+    block_on(engine.shared.transcripts.flush());
+
+    drop(ends);
+    drop(block_on(engine.shared.git.lock(key).lock_owned()));
+    assert_eq!(links(&engine, key), []);
+
+    // Told by the end of what the agent does next, it is offered then.
+    for step in ["start", "run", "end"] {
+        std::fs::write(steps.join(step), "").unwrap();
+    }
+    assert!(eventually(|| !links(&engine, key).is_empty()));
+    assert_eq!(
+        links(&engine, key),
+        [(change(12), LinkState::Suggested, LinkFound::Named)]
+    );
+}
+
+/// Tool call `id` is in the transcript of session `key`.
+fn ran(engine: &Engine, key: SessionKey, id: &str) -> bool {
+    block_on(engine.session(key))
+        .unwrap()
+        .unwrap()
+        .entries
+        .iter()
+        .any(|entry| matches!(&entry.entry, Entry::ToolCall(call) if call.id == id))
 }
 
 /// `session`'s background list, as last stored, is empty: what the agent told after its work

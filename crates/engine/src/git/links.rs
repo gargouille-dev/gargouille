@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use gargouille_model::agent::{Entry, SessionAbout, SessionKey, ToolContent, Window};
-use gargouille_model::{ItemKey, ItemRef};
+use gargouille_model::{Container, ItemKey, ItemRef};
 use gargouille_source::ReferenceContext;
 
 use crate::agents::{home, said};
@@ -20,22 +20,31 @@ const OFFERED: usize = 10;
 /// (`gh pr list`, a log).
 const NAMED_BY_WORK: usize = 3;
 
-/// The pull and merge requests the tool calls of session `key`'s last turn worked on, in order:
-/// what one call gives a tool or prints when it names a few (a listing of many, a text written,
-/// is not work on them, #884), none of those `known` already; [`OFFERED`] at most.
-pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey, known: &HashSet<ItemKey>) -> Result<Vec<ItemKey>> {
+/// What a session's agent did since the user's last message, as it was when read: what it worked on
+/// is told from it, whatever the agent does next.
+#[derive(Debug, Default)]
+pub(crate) struct Worked {
+    /// The repository its bare references are in.
+    home: Option<Container>,
+    /// Each tool call's input, and its output's texts, in order.
+    calls: Vec<(Option<String>, Vec<String>)>,
+    /// The last message it sent.
+    said: Option<String>,
+}
+
+/// What session `key`'s agent did since the user's last message.
+pub(crate) async fn worked(shared: &Shared, key: SessionKey) -> Result<Worked> {
     let hosts = shared.connection_hosts().collect();
-    let (home, texts) = shared
+    shared
         .store(move |store| {
             store.read(|r| {
                 let Some(prompt) = r.last_user_message(key)? else {
-                    return Ok((None, Vec::new()));
+                    return Ok(Worked::default());
                 };
                 let Some(turn) = r.transcript_window(key, Window::From(prompt))? else {
-                    return Ok((None, Vec::new()));
+                    return Ok(Worked::default());
                 };
-                // Each tool call's input, and its output's texts.
-                let mut texts = Vec::new();
+                let mut calls = Vec::new();
                 for entry in &turn.entries {
                     if !matches!(entry.entry, Entry::ToolCall(_)) {
                         continue;
@@ -52,14 +61,24 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey, known: &Hash
                             _ => None,
                         })
                         .collect();
-                    texts.push((body.raw_input, output));
+                    calls.push((body.raw_input, output));
                 }
-                Ok((home::read_in(r, key, &hosts)?, texts))
+                Ok(Worked {
+                    home: home::read_in(r, key, &hosts)?,
+                    calls,
+                    said: said::since_prompt(r, key)?.into_iter().next(),
+                })
             })
         })
-        .await?;
+        .await
+}
+
+/// The pull and merge requests the tool calls of `worked` worked on, in order:
+/// what one call gives a tool or prints when it names a few (a listing of many, a text written,
+/// is not work on them, #884), none of those `known` already; [`OFFERED`] at most.
+pub(crate) fn in_tool_calls(shared: &Shared, worked: &Worked, known: &HashSet<ItemKey>) -> Vec<ItemKey> {
     let context = ReferenceContext {
-        home,
+        home: worked.home.clone(),
         hosts: shared.source_hosts(),
         containers: Vec::new(),
     };
@@ -77,7 +96,7 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey, known: &Hash
         named
     };
     let mut found: Vec<ItemKey> = Vec::new();
-    for (input, output) in &texts {
+    for (input, output) in &worked.calls {
         // A few named in one call is work on them; more is a listing, or a text written (a
         // changelog), whether given to the tool or printed by it.
         let given = input.as_deref().map_or_default(changes);
@@ -101,7 +120,7 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey, known: &Hash
             }
         }
     }
-    Ok(found)
+    found
 }
 
 /// What the agent names in its last message, none of it known to the session.
@@ -114,25 +133,15 @@ pub(crate) struct Named {
     pub(crate) unread: Vec<Vec<ItemKey>>,
 }
 
-/// The items, of any kind, session `key`'s agent names in the last message it sent since the
-/// user's: none when it names more than [`NAMED_BY_WORK`], nor any `known` already. Reads the
-/// store only.
-pub(crate) async fn in_last_message(shared: &Shared, key: SessionKey, known: &HashSet<ItemKey>) -> Result<Named> {
-    let hosts = shared.connection_hosts().collect();
-    let (home, last) = shared
-        .store(move |store| {
-            store.read(|r| {
-                let last = said::since_prompt(r, key)?.into_iter().next();
-                Ok((home::read_in(r, key, &hosts)?, last))
-            })
-        })
-        .await?;
-    let Some(last) = last else {
+/// The items, of any kind, the last message of `worked` names: none when it names more than
+/// [`NAMED_BY_WORK`], nor any `known` already. Reads the store only.
+pub(crate) async fn in_last_message(shared: &Shared, worked: &Worked, known: &HashSet<ItemKey>) -> Result<Named> {
+    let Some(last) = &worked.said else {
         return Ok(Named::default());
     };
-    let context = crate::round::context(shared, home).await?;
+    let context = crate::round::context(shared, worked.home.clone()).await?;
     let mut named = distinct(
-        gargouille_source::find_references(&shared.kinds, &last, &context)
+        gargouille_source::find_references(&shared.kinds, last, &context)
             .into_iter()
             .map(|found| found.candidates),
     );
