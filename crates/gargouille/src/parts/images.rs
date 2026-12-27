@@ -8,7 +8,8 @@
 //! `preview` over the window, on it, the others shown with it a step away.
 //!
 //! **Not on the web.** What the user attaches to a message (an image pasted, a file) and what
-//! their messages sent (`Origin`) are kept, decoded and previewed the same way.
+//! their messages sent (`Origin`) are kept, decoded and previewed the same way; so is a file an
+//! agent's text shows (`![alt](file:///…)`), from its session's folders and the temporary one only.
 //!
 //! **Two steps.** Once read, an image's size is known from its header: enough to lay the text
 //! out. Its pixels are decoded only when the kit draws it, on screen or a screen away, off the UI
@@ -66,6 +67,10 @@ pub struct Images(pub Arc<AppImages>);
 
 impl Global for Images {}
 
+/// The folders an agent's text may show files from, absolute: its session's, and the system's
+/// temporary one.
+pub(crate) type Folders = Arc<[PathBuf]>;
+
 /// Where an image comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -76,6 +81,8 @@ pub(crate) enum Origin {
     Held(Arc<gpui_kit::Image>),
     /// A file the user attached, or an agent says it read or edited.
     File(PathBuf),
+    /// A file an agent's text shows, drawn only from these folders ([`Folders`]).
+    Shown { path: PathBuf, folders: Folders },
 }
 
 impl Origin {
@@ -85,6 +92,8 @@ impl Origin {
             Self::Web { url, .. } => url.to_string(),
             Self::Held(image) => format!("held:{}", image.id()),
             Self::File(path) => format!("file:{}", path.display()),
+            // One session's folders say nothing of what another's may show.
+            Self::Shown { path, folders } => format!("shown:{}:{folders:?}", path.display()),
         }
     }
 }
@@ -110,10 +119,10 @@ pub(crate) fn pixels_of(
     images.pixels(origin, size, window, cx)
 }
 
-/// Reads the file at `path` again when it is next shown: it changed.
-pub(crate) fn file_changed(path: &Path, cx: &mut App) {
+/// Reads the file `origin` says again when it is next shown: it changed.
+pub(crate) fn file_changed(origin: &Origin, cx: &mut App) {
     if let Some(images) = cx.try_global::<Images>() {
-        let settled = images.0.slots().forget(&Origin::File(path.to_owned()).key());
+        let settled = images.0.slots().forget(&origin.key());
         settled.apply(cx);
     }
 }
@@ -528,13 +537,14 @@ impl AppImages {
                 let asked = self.slots().asked.contains(url.as_ref());
                 Ok(self.engine.image(url.to_string(), home.clone(), asked))
             }
-            Origin::Held(_) | Origin::File(_) => Err(origin.clone()),
+            Origin::Held(_) | Origin::File(_) | Origin::Shown { .. } => Err(origin.clone()),
         };
         async move {
             match reading {
                 Ok(reading) => outcome(reading.await),
                 Err(Origin::Held(image)) => held(&image.bytes).into(),
                 Err(Origin::File(path)) => file(&path).into(),
+                Err(Origin::Shown { path, folders }) => shown(&path, &folders).into(),
                 Err(Origin::Web { .. }) => Outcome::Failed(ImageProblem::Unavailable),
             }
         }
@@ -663,6 +673,19 @@ fn file(path: &Path) -> Result<Image, ImageProblem> {
         return Err(ImageProblem::TooLarge);
     }
     held(&bytes)
+}
+
+/// The image in the file at `path`, if it is in one of `folders` once links are followed.
+fn shown(path: &Path, folders: &[PathBuf]) -> Result<Image, ImageProblem> {
+    let path = path.canonicalize().map_err(|_| ImageProblem::Unavailable)?;
+    let within = folders
+        .iter()
+        .filter_map(|folder| folder.canonicalize().ok())
+        .any(|folder| path.starts_with(folder));
+    if !within {
+        return Err(ImageProblem::Unavailable);
+    }
+    file(&path)
 }
 
 /// What the engine's answer gives.

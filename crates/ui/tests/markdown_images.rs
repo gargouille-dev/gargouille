@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use gargouille_ui::tokens::Width;
-use gargouille_ui::{ImageLoad, ImageLoader, Markdown};
+use gargouille_ui::{ImageLoad, ImageLoader, ImagesFrom, Markdown};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -632,7 +632,7 @@ fn an_image_opened_says_its_place_in_the_text(cx: &mut TestAppContext) {
         "![a]({URL}) among words\n\n![b]({URL})\n\n<details open><summary>More</summary>\n\n\
          ![c]({URL}) ![d]({other})\n\n</details>\n\n| x |\n|---|\n| ![e]({URL}) |"
     );
-    let listed: Vec<_> = Markdown::images_in(&text)
+    let listed: Vec<_> = Markdown::images_in(&text, ImagesFrom::Web)
         .into_iter()
         .map(|image| image.alt.expect("an alt").to_string())
         .collect();

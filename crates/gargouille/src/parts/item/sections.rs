@@ -837,6 +837,7 @@ impl ItemImages {
             shows.push(Shows::Text {
                 text: text.clone(),
                 home: Some(home.clone()),
+                files: None,
             });
         };
         for (index, part) in parts.iter().enumerate() {

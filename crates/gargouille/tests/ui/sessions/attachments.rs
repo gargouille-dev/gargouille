@@ -345,6 +345,46 @@ fn the_images_an_agent_read_are_counted_beside_its_steps_and_open(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn a_file_an_agents_message_shows_draws_and_opens(cx: &mut TestAppContext) {
+    let dir = TempDir::new();
+    let (window, workspace, key, _) = session_of(cx, &dir, &[]);
+    let shot = dir.0.join("my shot.png");
+    std::fs::write(&shot, PICTURE).unwrap();
+    let said = format!("/say ![Shot]({})", gargouille_model::agent::file_uri(&shot).unwrap());
+    // The links called `Shot`: the agent's messages' only, never the user's own words.
+    let shots = |cx: &mut TestAppContext, count: usize| {
+        let mut found = Vec::new();
+        wait_until(cx, window, |window, cx| {
+            window.render_frame(cx);
+            found = window
+                .find_all_by_role(Role::Link)
+                .iter()
+                .filter(|link| link.label() == Some("Shot"))
+                .filter_map(|link| link.path().last().cloned())
+                .collect();
+            found.len() == count
+        });
+        found
+    };
+    send(cx, window, &workspace, key, &said);
+    let first = shots(cx, 1).remove(0);
+    click(cx, window, first);
+    wait_for_preview(cx, window, "Shot, 2 × 2");
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    wait_until(cx, window, |window, cx| preview_caption(window, cx).is_none());
+
+    // Written again, then shown again: as it is now, without opening it.
+    std::fs::write(&shot, screenshot_png().bytes()).unwrap();
+    send(cx, window, &workspace, key, &said);
+    let again = shots(cx, 2).remove(1);
+    wait_until(cx, window, |window, cx| {
+        window.render_frame(cx);
+        f32::from(window.find(again.clone()).bounds().size.width) > 100.
+    });
+}
+
+#[gpui_kit::test]
 fn a_file_dropped_or_picked_goes_as_a_link_to_an_agent_without_embedded_context(cx: &mut TestAppContext) {
     let dir = TempDir::new();
     let (window, workspace, key, recorded) = session_of(cx, &dir, &[]);

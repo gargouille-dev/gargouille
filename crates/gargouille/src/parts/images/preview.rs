@@ -9,27 +9,32 @@
 //! What the preview holds names images, never the engine: it is looked up as they are drawn, so an
 //! open preview keeps no engine from stopping.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_engine::{Image, ImageFormat, ImageProblem};
 use gargouille_model::ItemKey;
-use gargouille_model::agent::uri_name;
+use gargouille_model::agent::{file_path, is_file_uri, uri_name};
 use gargouille_ui::{
-    AlertVariant, ImageLoad, ImageLoader, ImagePreviewLabels, Markdown, Notification, PreviewImage, TextImage,
-    open_image_preview, push_notification,
+    AlertVariant, ImageLoad, ImageLoader, ImagePreviewLabels, ImagesFrom, Markdown, Notification, PreviewImage,
+    TextImage, open_image_preview, push_notification,
 };
 use gpui_kit::{App, ClipboardItem, DevicePixels, RenderImage, SharedString, SharedUri, Size, Window};
 
-use super::{AppImages, Images, Origin, Outcome, loading, why};
+use super::{AppImages, Folders, Images, Origin, Outcome, loading, why};
 use crate::common::words::{bytes_said, text};
 
 /// What shows images: a text, or an image on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Shows {
-    /// A text in Markdown, as it is drawn, about `home`, or about no item.
-    Text { text: SharedString, home: Option<ItemKey> },
+    /// A text in Markdown, as it is drawn, about `home`, or about no item. It may show files of
+    /// this machine from `files` only: `None` for any text but an agent's.
+    Text {
+        text: SharedString,
+        home: Option<ItemKey>,
+        files: Option<Folders>,
+    },
     /// An image attached to a message, its name.
     Image { name: SharedString, origin: Origin },
 }
@@ -54,13 +59,14 @@ impl Gallery {
     /// among all. `None` when no engine runs.
     pub(crate) fn loader(&self, at: usize, cx: &App) -> Option<Arc<dyn ImageLoader>> {
         let images = Arc::clone(&cx.try_global::<Images>()?.0);
-        let home = match self.0.get(at)? {
-            Shows::Text { home, .. } => home.clone(),
+        let (home, files) = match self.0.get(at)? {
+            Shows::Text { home, files, .. } => (home.clone(), files.clone()),
             Shows::Image { .. } => return None,
         };
         Some(Arc::new(Loader {
             images,
             home,
+            files,
             gallery: self.clone(),
             at,
         }))
@@ -71,7 +77,7 @@ impl Gallery {
         let (shown, start) = self.images(at, place);
         for image in &shown {
             // A file may have changed since it was last shown.
-            if let (Origin::File(_), Some(images)) = (&image.origin, images(cx)) {
+            if let (Origin::File(_) | Origin::Shown { .. }, Some(images)) = (&image.origin, images(cx)) {
                 let settled = images.slots().forget(&image.origin.key());
                 settled.apply(cx);
             }
@@ -89,14 +95,15 @@ impl Gallery {
                 start = shown.len() + place;
             }
             match shows {
-                Shows::Text { text, home } => {
-                    shown.extend(Markdown::images_in(text).into_iter().map(|image| Shown {
-                        name: name_of(&image),
-                        origin: Origin::Web {
-                            url: image.url.to_string().into(),
-                            home: home.clone(),
-                        },
-                    }));
+                Shows::Text { text, home, files } => {
+                    shown.extend(
+                        Markdown::images_in(text, from(files.as_ref()))
+                            .into_iter()
+                            .map(|image| Shown {
+                                name: name_of(&image),
+                                origin: origin(&image.url, home.as_ref(), files.as_ref()),
+                            }),
+                    );
                 }
                 Shows::Image { name, origin } => shown.push(Shown {
                     name: name.clone(),
@@ -108,11 +115,50 @@ impl Gallery {
     }
 }
 
+/// Where the images of a text that may show `files` are.
+fn from(files: Option<&Folders>) -> ImagesFrom {
+    match files {
+        Some(_) => ImagesFrom::WebAndFiles,
+        None => ImagesFrom::Web,
+    }
+}
+
+/// The image at `url` in a text about `home`, which may show `files`.
+fn origin(url: &SharedUri, home: Option<&ItemKey>, files: Option<&Folders>) -> Origin {
+    match files {
+        // One that names no file here (`/tmp/a.png` on Windows) can't be read: never asked of the web.
+        Some(folders) if is_file_uri(url) => Origin::Shown {
+            path: file_path(url).unwrap_or_default(),
+            folders: Arc::clone(folders),
+        },
+        _ => Origin::Web {
+            url: url.to_string().into(),
+            home: home.cloned(),
+        },
+    }
+}
+
+/// The files `text`, an agent's that may show those of `folders`, shows, in order.
+pub(crate) fn files_in(text: &str, folders: &Folders) -> Vec<Origin> {
+    // Asked of each message as it is written: most show none, and need no parse.
+    if !text.to_ascii_lowercase().contains("file:///") {
+        return Vec::new();
+    }
+    Markdown::images_in(text, ImagesFrom::WebAndFiles)
+        .iter()
+        .map(|image| origin(&image.url, None, Some(folders)))
+        .filter(|origin| matches!(origin, Origin::Shown { .. }))
+        .collect()
+}
+
 /// What an image of a text is called: its alt text, else its file's name, else its host. Never
 /// its whole address.
 fn name_of(image: &TextImage) -> SharedString {
     if let Some(alt) = &image.alt {
         return alt.clone();
+    }
+    if let Some(name) = file_path(&image.url).as_deref().and_then(Path::file_name) {
+        return name.to_string_lossy().into_owned().into();
     }
     let (host, path) = host_and_path(&image.url);
     // An attachment's address may end in an id: only what has an extension is a file's name.
@@ -169,7 +215,7 @@ fn previewed(shown: Shown) -> PreviewImage {
     .on_save(move |window, cx| save(&saved, saved_as.clone(), window, cx));
     match origin {
         Origin::Web { url, .. } => image.on_browser(move |_, cx| cx.open_url(&url)),
-        Origin::Held(_) | Origin::File(_) => image,
+        Origin::Held(_) | Origin::File(_) | Origin::Shown { .. } => image,
     }
 }
 
@@ -323,20 +369,22 @@ fn labels() -> ImagePreviewLabels {
 struct Loader {
     images: Arc<AppImages>,
     home: Option<ItemKey>,
+    files: Option<Folders>,
     gallery: Gallery,
     at: usize,
 }
 
 impl Loader {
     fn origin(&self, url: &SharedUri) -> Origin {
-        Origin::Web {
-            url: url.to_string().into(),
-            home: self.home.clone(),
-        }
+        origin(url, self.home.as_ref(), self.files.as_ref())
     }
 }
 
 impl ImageLoader for Loader {
+    fn from(&self) -> ImagesFrom {
+        from(self.files.as_ref())
+    }
+
     fn image(&self, url: &SharedUri, window: &mut Window, cx: &mut App) -> ImageLoad {
         self.images.now(&self.origin(url), window, cx)
     }

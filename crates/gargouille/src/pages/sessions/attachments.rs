@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use gargouille_engine::look_at_file;
 use gargouille_model::agent::{
-    Attachment, Delivery, MAX_ATTACHMENT_BYTES, MAX_PROMPT_BYTES, PromptBlock, PromptSupport, Undeliverable, uri_name,
+    Attachment, Delivery, MAX_ATTACHMENT_BYTES, MAX_PROMPT_BYTES, PromptBlock, PromptSupport, Undeliverable,
+    is_file_uri, uri_name,
 };
 use gargouille_ui::tokens::ControlSize;
 use gargouille_ui::{Attached, AttachmentChip, Button, ButtonVariant, Composer, IconName};
@@ -614,12 +615,6 @@ pub fn sent(content: &[PromptBlock], links: &[&str]) -> Vec<SentAttachment> {
             })
         })
         .collect()
-}
-
-/// Whether `uri` is of a file on this machine: a link to it is an attachment, not an item given.
-pub fn is_file_uri(uri: &str) -> bool {
-    uri.get(..7)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
 }
 
 /// "PNG · 240 KB · as an image", what is unknown left out.

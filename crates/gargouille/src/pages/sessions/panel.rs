@@ -32,6 +32,7 @@ use super::details::{context_said, cost_said};
 use super::push::open_push;
 use super::subagents::SessionSubagents;
 use super::{OpenSession, SessionAction, act, agent_state};
+use crate::parts::images::{Origin, file_changed};
 use crate::parts::item::{ItemPanel, OpenItem};
 use crate::state::{Bridge, SessionModel, explain};
 use crate::text;
@@ -68,6 +69,9 @@ pub struct SessionPanel {
     bodies_asked: HashSet<(i64, i64)>,
     /// The tool calls whose images were looked at, and when each had last changed.
     images_told: HashMap<i64, Timestamp>,
+    /// The entries whose text was looked at for the files it shows: when each had last changed,
+    /// and how many it showed.
+    files_told: HashMap<i64, (Timestamp, usize)>,
     refused: HashMap<RequestId, SharedString>,
     /// The prompt sent, until its turn ends.
     prompting: Option<Task<()>>,
@@ -264,6 +268,7 @@ impl SessionPanel {
             agent: agent.clone(),
             about: item,
             home: model.read(cx).home().cloned(),
+            files: conversation::shown_from(model.read(cx).summary()),
             panel: cx.entity().downgrade(),
             bodies: HashMap::new(),
             refused: HashMap::new(),
@@ -285,6 +290,7 @@ impl SessionPanel {
             bodies: HashMap::new(),
             bodies_asked: HashSet::new(),
             images_told: HashMap::new(),
+            files_told: HashMap::new(),
             refused: HashMap::new(),
             prompting: None,
             preparing: None,
@@ -481,14 +487,16 @@ impl SessionPanel {
                 .update(cx, |composer, cx| composer.set_commands(commands, cx));
         }
         // Opened before the session was read: what it is about, and where its bare references are
-        // read, are known now.
+        // read, and where its files show from, are known now.
         let item = self.context.about.clone().or_else(|| about(&self.model, cx));
         let home = self.model.read(cx).home().cloned();
-        if self.context.about != item || self.context.home != home {
+        let files = conversation::shown_from(self.model.read(cx).summary());
+        if self.context.about != item || self.context.home != home || self.context.files != files {
             self.composer.update(cx, |composer, _| composer.set_home(home.clone()));
             self.context = Rc::new(conversation::Context {
                 about: item,
                 home,
+                files,
                 ..self.context_now()
             });
             self.scroller.update(cx, |scroller, cx| scroller.remeasure(cx));
@@ -525,8 +533,31 @@ impl SessionPanel {
             // Only a call that says some is told: one still running may end in the same instant.
             if !images.is_empty() && self.images_told.insert(entry.seq, entry.updated_at) != Some(entry.updated_at) {
                 for path in images {
-                    crate::parts::images::file_changed(path, cx);
+                    for origin in [
+                        Origin::File(path.to_owned()),
+                        Origin::Shown {
+                            path: path.to_owned(),
+                            folders: Arc::clone(&self.context.files),
+                        },
+                    ] {
+                        file_changed(&origin, cx);
+                    }
                 }
+            }
+        }
+        // So does one a message shows, once: the message may still be growing after it.
+        for entry in &entries {
+            let changed = Some(&entry.updated_at) != self.files_told.get(&entry.seq).map(|(at, _)| at);
+            if !changed {
+                continue;
+            }
+            let files = conversation::files_shown(&entry.entry, &self.context.files);
+            let told = self
+                .files_told
+                .insert(entry.seq, (entry.updated_at, files.len()))
+                .map_or(0, |(_, told)| told);
+            for origin in files.iter().skip(told) {
+                file_changed(origin, cx);
             }
         }
         // Tool calls' bodies, read once shown (again when the call changed).
@@ -677,6 +708,7 @@ impl SessionPanel {
             agent: self.agent.clone(),
             about: self.context.about.clone(),
             home: self.context.home.clone(),
+            files: Arc::clone(&self.context.files),
             panel: self.context.panel.clone(),
             bodies: self.bodies.clone(),
             refused: self.refused.clone(),

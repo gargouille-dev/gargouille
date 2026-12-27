@@ -42,7 +42,7 @@ pub use icon::{Icon, IconSize, IconTone};
 pub use item::{HoverAction, Item, ItemGroup, ItemSize, ItemVariant};
 pub use key_value_item::KeyValueItem;
 pub use label::Label;
-pub use markdown::{ImageLoad, ImageLoader, Markdown, TextImage};
+pub use markdown::{ImageLoad, ImageLoader, ImagesFrom, Markdown, TextImage};
 pub(crate) use markdown::{pixels, side};
 pub use progress::Progress;
 pub use secret::{SecretLabels, SecretValue};

@@ -33,9 +33,9 @@ pub use assets::Assets;
 pub use card::Card;
 pub use display::{
     Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, ChangeCounts, Cut, DescriptionList, Diff, DiffStat, Empty,
-    Highlight, Hint, HoverAction, Icon, IconSize, IconTone, ImageLoad, ImageLoader, ImageThumbnail, Item, ItemGroup,
-    ItemSize, ItemVariant, KeyValueItem, Label, Markdown, Progress, SecretLabels, SecretValue, Separator, Skeleton,
-    Spinner, Tag, TagVariant, TextImage, change, line_changes, patch_rows, unified_patch,
+    Highlight, Hint, HoverAction, Icon, IconSize, IconTone, ImageLoad, ImageLoader, ImageThumbnail, ImagesFrom, Item,
+    ItemGroup, ItemSize, ItemVariant, KeyValueItem, Label, Markdown, Progress, SecretLabels, SecretValue, Separator,
+    Skeleton, Spinner, Tag, TagVariant, TextImage, change, line_changes, patch_rows, unified_patch,
 };
 pub use forms::typeahead;
 pub use forms::{
