@@ -68,3 +68,7 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
 
 - **The status bar** follows `engine.status()`: reading or when last read, the first problem and
   how many others, offline sources, each connection's quota, and "Read now".
+
+- **What the stacks shown hold** (`LiveItems::stack`) is asked for by the views that draw them, read
+  through `Engine::stacks`, then again in the round of a change of a stack's details; the stack's
+  picture (its chip's words, its card's bar) changes with it.

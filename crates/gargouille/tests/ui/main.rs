@@ -31,6 +31,7 @@ mod review;
 mod sessions;
 mod settings;
 mod several_items;
+mod stacks;
 mod status_bar;
 mod support;
 mod tabs;

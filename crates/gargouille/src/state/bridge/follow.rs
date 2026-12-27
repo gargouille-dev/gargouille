@@ -48,19 +48,33 @@ pub(super) fn follow_wants(
                 live.forget_asked(&key);
             }
             let mut found = Vec::new();
-            for key in batch {
+            for key in batch.iter().cloned() {
                 match engine.fetch_item(key).await {
                     Ok(Some(item)) => found.push(item),
                     Ok(None) => {}
                     Err(error) => tracing::debug!("an item asked for was not read: {error}"),
                 }
             }
-            if found.is_empty() {
+            // What the stacks among them hold, once each is known to be one: a number asked for as an
+            // issue's may be a stack's. One not read yet comes back as a change.
+            let mut stacks = batch;
+            stacks.extend(found.iter().map(|item| item.key.clone()));
+            stacks.sort();
+            stacks.dedup();
+            let stacks = engine.stacks(stacks).await.unwrap_or_else(|error| {
+                tracing::debug!("what the stacks asked for hold was not read: {error}");
+                Vec::new()
+            });
+            if found.is_empty() && stacks.is_empty() {
                 continue;
             }
             cx.update(|cx| {
-                if live.set_fetched(&found, cx) {
+                let held = live.set_stacks(stacks, cx);
+                let learned = live.set_fetched(&found, cx);
+                if learned {
                     live.bump();
+                }
+                if learned || held {
                     cx.refresh_windows();
                 }
             });
