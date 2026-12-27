@@ -44,6 +44,9 @@ fn check_and_install(channel: Channel, yes: bool) -> Result<()> {
     };
     println!("update available: {} (running {current})", release.version);
     if yes {
+        if let Some(blocked) = crate::config::setup::blocked() {
+            bail!("this copy can't be replaced where it is ({blocked:?}): move it to Applications");
+        }
         let package = updater.download(&release, &|_| {})?;
         updater.install(package)?;
         println!("installed {}", release.version);

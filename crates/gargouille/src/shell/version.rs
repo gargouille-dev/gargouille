@@ -8,7 +8,7 @@ use gargouille_ui::{
     AlertVariant, Button, ButtonVariant, Dialog, DropdownMenu, IconName, Label, Menu, MenuItem, Notification,
     open_dialog, push_notification,
 };
-use gargouille_update::{Checked, LastCheck, UpdateState, UpdateStatus};
+use gargouille_update::{Blocked, Checked, LastCheck, UpdateState, UpdateStatus};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClipboardItem, Entity, SharedString, Window, div};
 
@@ -49,6 +49,7 @@ pub(super) fn version(cx: &App) -> DropdownMenu {
                 Some(said) => check.description(said),
                 None => check,
             },
+            Updating::Blocked(_) => check.description(text("update.blocked")),
             Updating::Command(_) | Updating::Nobody => check,
         };
         let menu = Menu::new()
@@ -115,6 +116,16 @@ pub(crate) fn check(window: &mut Window, cx: &mut App) {
                     .action(text("update.package.copy"), true, move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(command.to_owned()));
                     })
+            });
+        }
+        Updating::Blocked(why) => {
+            open_dialog(window, cx, move |_, _| {
+                Dialog::new(text("update.blocked.title"))
+                    .description(text(match why {
+                        Blocked::ReadOnly => "update.blocked.read_only",
+                        Blocked::NotAllowed => "update.blocked.not_allowed",
+                    }))
+                    .action(text("action.close"), true, |_, _, _| {})
             });
         }
         Updating::Nobody => {

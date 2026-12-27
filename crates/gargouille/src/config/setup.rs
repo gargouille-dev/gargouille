@@ -235,9 +235,27 @@ fn updates(install: Install) -> anyhow::Result<Updates> {
     }
     #[cfg(feature = "self-update")]
     if install.updates_itself() {
+        if let Some(blocked) = blocked() {
+            tracing::warn!("Gargouille can't update itself where it is: {blocked:?}");
+            return Ok(Updates::Blocked(blocked));
+        }
         let updater =
             gargouille_update::PackagerUpdater::new(env!("CARGO_PKG_VERSION"), gargouille_update::Channel::current())?;
         return Ok(Updates::Itself(Arc::new(updater)));
     }
     Ok(Updates::Nobody)
+}
+
+/// Why the app can't replace itself, if it can't. On Windows its installer does, per user.
+#[cfg(feature = "self-update")]
+#[must_use]
+pub(crate) fn blocked() -> Option<gargouille_update::Blocked> {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = gargouille_platform::bundle_replaceable() {
+        return Some(match error.kind() {
+            std::io::ErrorKind::ReadOnlyFilesystem => gargouille_update::Blocked::ReadOnly,
+            _ => gargouille_update::Blocked::NotAllowed,
+        });
+    }
+    None
 }
