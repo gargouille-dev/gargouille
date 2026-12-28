@@ -30,7 +30,7 @@ embed-resource = "3"
 etcetera = "0.11"
 # Exact: gpui-kit pins GPUI (official `gpui` 0.3, GPUI Fast as an option), and every gpui crate
 # must come from its pins.
-gpui-kit = "=1.1.0"
+gpui-kit = "=1.2.0"
 gargouille-agent = { path = "crates/agent" }
 gargouille-brief = { path = "crates/brief" }
 gargouille-engine = { path = "crates/engine" }
