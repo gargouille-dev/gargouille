@@ -5,7 +5,7 @@ use std::sync::Arc;
 use futures::executor::block_on;
 use gargouille_model::{Care, FeedEntry, ItemState, ItemType, Reason, Timestamp};
 
-use super::{Script, TempDir, entry, key, start_with_sources};
+use super::{Script, TempDir, changes_from_now, entry, key, start_with_sources};
 use crate::{Display, Engine, GroupBy, Origin, ViewDefinition, ViewId, ViewQuery};
 
 /// A notifications feed and a board, read through one connection.
@@ -429,7 +429,7 @@ fn a_view_of_the_users_is_listed_edited_and_deleted() {
             entry(2, Reason::Mention, Timestamp(20)),
         ],
     );
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
     let asked = definition(ViewQuery {
         reasons: vec![Reason::ReviewRequested],
         ..ViewQuery::default()

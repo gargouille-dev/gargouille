@@ -762,6 +762,13 @@ fn read_feed(engine: &Engine, id: &str) {
     .unwrap();
 }
 
+/// What `engine` tells from now on, its connections tried and that told: the first change is what the
+/// test does.
+fn changes_from_now(engine: &Engine) -> tokio::sync::broadcast::Receiver<crate::Commit> {
+    eventually(|| engine.status().borrow().ready);
+    engine.changes()
+}
+
 /// Waits (up to 5 s) until `check` holds.
 fn eventually(mut check: impl FnMut() -> bool) {
     for _ in 0..500 {
@@ -1699,7 +1706,7 @@ fn an_item_never_synced_is_fetched_by_its_key_once() {
         .push(entry(9, Reason::Other, Timestamp(90)).item);
     let engine = start_idle(&dir, &script);
     futures::executor::block_on(engine.sync_once()).unwrap();
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
 
     let fetched = futures::executor::block_on(engine.fetch_item(key(9))).unwrap();
     assert_eq!(fetched.map(|item| item.title), Some("Change 9".to_owned()));
@@ -1842,7 +1849,7 @@ fn an_item_view_has_its_row_details_and_actions() {
     assert_eq!((view.row.care, view.sections.is_none()), (Care::NeedsMe, true));
     assert_eq!(view.actions, [Action::MarkDone]);
 
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
     futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
     let commit = futures::executor::block_on(changes.recv()).unwrap();
     assert_eq!(commit.changes[0].entity, gargouille_store::Entity::Details);

@@ -9,7 +9,7 @@ use futures::executor::block_on;
 use gargouille_model::{Check, CheckConclusion, CheckStatus, CheckStep, Reason, Section, Timestamp};
 use gargouille_source::{Error as SourceError, Fetched, Validator};
 
-use super::{Script, TempDir, entry, key, poll, start_idle};
+use super::{Script, TempDir, changes_from_now, entry, key, poll, start_idle};
 use crate::Engine;
 use crate::live::{IDLE, LINGER, Next};
 
@@ -134,7 +134,7 @@ fn a_shown_items_running_checks_are_read_every_ten_seconds_until_a_while_after_i
         value: vec![check("test", CheckStatus::InProgress, steps.clone())],
         validator: Some(Validator("j1".into())),
     }));
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
     let start = Instant::now();
 
     assert!(hold(&engine), "the first panel starts its watcher");

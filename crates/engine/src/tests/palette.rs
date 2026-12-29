@@ -7,7 +7,7 @@ use futures::executor::block_on;
 use gargouille_model::{Comment, Discussion, Item, ItemKey, ItemType, LinkTarget, Reason, Section, Timestamp};
 use gargouille_source::Error as SourceError;
 
-use super::{Script, TempDir, entry, key, poll, start_idle};
+use super::{Script, TempDir, changes_from_now, entry, key, poll, start_idle};
 use crate::{AgentsConfig, Engine, PaletteMatch, PaletteResults, RoundQuery, SearchField};
 
 fn titled(number: u64, title: &str) -> Item {
@@ -295,7 +295,7 @@ fn a_search_at_the_source_runs_only_when_asked_and_its_items_open_like_stored_on
         "typing never searches the source"
     );
 
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
     let items = block_on(engine.forge_search("fake".into(), "crash is:open".into())).unwrap();
     assert_eq!(
         items.iter().map(|item| item.key.clone()).collect::<Vec<_>>(),

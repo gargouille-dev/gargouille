@@ -8,7 +8,7 @@ use futures::executor::block_on;
 use gargouille_model::{Care, Fact, ItemState, Reason, Review, ReviewState, Section, Timestamp};
 use gargouille_source::{Error as SourceError, Fetched, Quota};
 
-use super::{Script, TempDir, entry, key, poll, start_idle};
+use super::{Script, TempDir, changes_from_now, entry, key, poll, start_idle};
 use crate::{Changed, CommentFold, Engine, InboxQuery, Origin, Why};
 
 /// An engine whose source has what needs the user read in the background.
@@ -773,7 +773,7 @@ fn the_comments_folded_or_opened_are_read_with_their_item_and_told_as_its_discus
     let folds = |engine: &Engine| block_on(engine.item(key(1))).unwrap().unwrap().folds;
     assert_eq!(folds(&engine), [], "none chosen: each as it starts");
 
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
     let opened = CommentFold {
         comment: "2048".into(),
         folded: false,

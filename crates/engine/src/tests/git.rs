@@ -21,7 +21,7 @@ use gargouille_source::{
     Secrets, SourceKind,
 };
 
-use super::{TempDir, fake_agent, options};
+use super::{TempDir, changes_from_now, fake_agent, options};
 use crate::git::tests::{Scratch, files_holding};
 use crate::{AgentsConfig, Changed, Engine, EngineOptions, GitOptions, SourcesConfig, TokenStore};
 
@@ -1047,8 +1047,7 @@ fn what_a_turn_offered_is_linked_or_dismissed_all_at_once() {
         key,
         "tool opened https://forge.test/acme/widget/pull/12 and https://forge.test/acme/widget/pull/13",
     );
-    let mut changes = engine.changes();
-    while changes.try_recv().is_ok() {}
+    let mut changes = changes_from_now(&engine);
     block_on(engine.link_items(key, vec![change(12), change(13)])).unwrap();
     let commits: Vec<_> = std::iter::from_fn(|| changes.try_recv().ok()).collect();
     assert_eq!(commits.len(), 1, "one write");

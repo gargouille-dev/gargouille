@@ -5,7 +5,7 @@ use std::sync::Arc;
 use futures::executor::block_on;
 use gargouille_model::{Action, ChangeRange, Changes, NewReviewDraft, Reason, Side, Timestamp, Verdict};
 
-use super::{Script, TempDir, entry, eventually, inbox, key, poll, start};
+use super::{Script, TempDir, changes_from_now, entry, eventually, inbox, key, poll, start};
 use crate::{Error, InboxQuery};
 
 fn draft(line: u32, body: &str) -> NewReviewDraft {
@@ -55,7 +55,7 @@ fn drafts_and_viewed_files_are_kept_and_told_as_the_items_review() {
     let dir = TempDir::new();
     let script = Arc::new(Script::default());
     let engine = start(&dir, &script);
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
 
     let first = block_on(engine.add_review_draft(draft(3, "Why?"))).unwrap();
     block_on(engine.add_review_draft(draft(5, "And?"))).unwrap();
