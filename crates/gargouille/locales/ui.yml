@@ -2980,3 +2980,5 @@ update.told.ready:
   en: "Gargouille %{version} is ready: it runs after a restart"
 update.told.failed:
   en: "Couldn't check for updates: %{error}"
+update.told.not_installed:
+  en: "Couldn't download Gargouille %{version}: %{error}"

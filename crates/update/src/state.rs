@@ -51,8 +51,15 @@ pub enum Checked {
     UpToDate,
     /// A newer version.
     Newer(String),
-    /// Why it is not known, or why the newer version could not be downloaded or installed.
+    /// Why it is not known.
     Failed(SharedString),
+    /// A newer version, which could not be downloaded or installed.
+    NotInstalled {
+        /// The newer version.
+        version: String,
+        /// Why.
+        error: SharedString,
+    },
 }
 
 /// The last check done.
@@ -159,6 +166,12 @@ impl UpdateState {
     fn start(&mut self, asked: bool, cx: &mut Context<Self>) {
         if self.work.is_some() {
             self.asked |= asked;
+            // The check is over and found a newer version: told now, there is no other event.
+            if asked
+                && let UpdateStatus::Downloading { version, .. } | UpdateStatus::Installing { version } = &self.status
+            {
+                cx.emit(Checked::Newer(version.clone()));
+            }
             return;
         }
         self.asked = asked;
@@ -221,12 +234,15 @@ impl UpdateState {
     /// waits for the restart.
     fn checked(&mut self, found: anyhow::Result<Option<Release>>, cx: &mut Context<Self>) -> Option<Release> {
         let (checked, release) = match found {
-            Ok(Some(release)) => (Checked::Newer(release.version.clone()), Some(release)),
+            // What waits for the restart is as new, or newer (a release pulled): that one holds.
+            Ok(Some(release)) => match &self.ready {
+                Some(ready) if !newer(&release.version, ready) => (Checked::Newer(ready.clone()), None),
+                _ => (Checked::Newer(release.version.clone()), Some(release)),
+            },
             Ok(None) => (Checked::UpToDate, None),
             Err(error) => (Checked::Failed(format!("{error:#}").into()), None),
         };
         self.remember(checked.clone());
-        let release = release.filter(|release| self.ready.as_ref() != Some(&release.version));
         if let Some(release) = &release {
             self.status = UpdateStatus::Downloading {
                 version: release.version.clone(),
@@ -262,9 +278,19 @@ impl UpdateState {
         self.work = None;
         let error: SharedString = format!("{error:#}").into();
         let version = release.version.clone();
-        self.remember(Checked::Failed(error.clone()));
+        let not_installed = Checked::NotInstalled {
+            version: version.clone(),
+            error: error.clone(),
+        };
+        self.remember(not_installed.clone());
         let status = match self.ready.clone() {
-            Some(version) => UpdateStatus::Ready { version },
+            Some(ready) => {
+                // What waits stays, so the status doesn't show the failure: it is told.
+                if self.asked {
+                    cx.emit(not_installed);
+                }
+                UpdateStatus::Ready { version: ready }
+            }
             None if self.asked => UpdateStatus::Failed { version, error },
             None => UpdateStatus::Idle,
         };
@@ -282,6 +308,14 @@ impl UpdateState {
     #[must_use]
     pub fn waiting(&self) -> Option<&Package> {
         self.waiting.as_ref()
+    }
+}
+
+/// Whether `version` is newer than `than`. Versions that are not semver are only told apart.
+fn newer(version: &str, than: &str) -> bool {
+    match (semver::Version::parse(version), semver::Version::parse(than)) {
+        (Ok(version), Ok(than)) => version > than,
+        _ => version != than,
     }
 }
 
@@ -464,7 +498,13 @@ mod tests {
         cx.executor().advance_clock(CHECK_EVERY);
         cx.run_until_parked();
         assert_eq!(status(&state, cx), UpdateStatus::Idle, "a download failing too");
-        assert_eq!(last(&state, cx), Some(Checked::Failed("offline".into())));
+        assert_eq!(
+            last(&state, cx),
+            Some(Checked::NotInstalled {
+                version: "0.0.2".into(),
+                error: "offline".into()
+            })
+        );
         assert!(told.lock().unwrap().is_empty());
 
         state.update(cx, UpdateState::check);
@@ -514,6 +554,59 @@ mod tests {
             assert_eq!(status(&state, cx), ready(expected));
             assert_eq!(*fake.installed.lock().unwrap(), installed);
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_newer_one_failing_over_what_waits_is_told(cx: &mut TestAppContext) {
+        let fake = Fake {
+            downloads: Mutex::new([Ok(()), Err("offline")].into()),
+            ..Fake::default()
+        };
+        let (state, _) = updating(cx, &[Ok(Some("0.0.2")), Ok(Some("0.0.3"))], fake);
+        let (_, told) = followed(&state, cx);
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        assert_eq!(status(&state, cx), ready("0.0.2"));
+        let failed = Checked::NotInstalled {
+            version: "0.0.3".into(),
+            error: "offline".into(),
+        };
+        assert_eq!(
+            *told.lock().unwrap(),
+            [Checked::Newer("0.0.2".into()), Checked::Newer("0.0.3".into()), failed]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_older_one_than_what_waits_is_left(cx: &mut TestAppContext) {
+        let (state, fake) = updating(cx, &[Ok(Some("0.0.3")), Ok(Some("0.0.2"))], Fake::default());
+        let (_, told) = followed(&state, cx);
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        assert_eq!(status(&state, cx), ready("0.0.3"));
+        assert_eq!(*fake.installed.lock().unwrap(), ["0.0.3"]);
+        assert_eq!(told.lock().unwrap().last(), Some(&Checked::Newer("0.0.3".into())));
+    }
+
+    #[gpui_kit::test]
+    fn asking_while_it_downloads_tells_what_it_downloads(cx: &mut TestAppContext) {
+        // No check expected: the one the app did is over, and found 0.0.2.
+        let (state, _) = updating(cx, &[], Fake::default());
+        let (_, told) = followed(&state, cx);
+        state.update(cx, |state, _| {
+            state.work = Some(Task::ready(()));
+            state.status = UpdateStatus::Downloading {
+                version: "0.0.2".into(),
+                percent: Some(10),
+            };
+        });
+        state.update(cx, UpdateState::check);
+        assert_eq!(*told.lock().unwrap(), [Checked::Newer("0.0.2".into())]);
+        assert!(state.read_with(cx, |state, _| state.asked), "its failure is told too");
     }
 
     #[gpui_kit::test]

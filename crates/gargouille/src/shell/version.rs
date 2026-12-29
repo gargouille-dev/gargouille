@@ -92,7 +92,7 @@ fn last_check(state: &UpdateState) -> Option<SharedString> {
     let said = match found {
         Checked::UpToDate => rust_i18n::t!("update.checked.newest", ago = ago),
         Checked::Newer(version) => rust_i18n::t!("update.checked.newer", version = version, ago = ago),
-        Checked::Failed(_) => rust_i18n::t!("update.checked.failed", ago = ago),
+        Checked::Failed(_) | Checked::NotInstalled { .. } => rust_i18n::t!("update.checked.failed", ago = ago),
     };
     Some(said.into_owned().into())
 }
@@ -152,6 +152,10 @@ fn told(checked: &Checked, status: &UpdateStatus) -> (AlertVariant, SharedString
             AlertVariant::Destructive,
             rust_i18n::t!("update.told.failed", error = error),
         ),
+        Checked::NotInstalled { version, error } => (
+            AlertVariant::Destructive,
+            rust_i18n::t!("update.told.not_installed", version = version, error = error),
+        ),
     };
     (variant, said.into_owned().into())
 }
@@ -181,6 +185,19 @@ mod tests {
         assert_eq!(
             said(Checked::Failed("no network".into()), UpdateStatus::Idle),
             "Couldn't check for updates: no network"
+        );
+        let not_installed = Checked::NotInstalled {
+            version: version(),
+            error: "offline".into(),
+        };
+        assert_eq!(
+            said(
+                not_installed,
+                UpdateStatus::Ready {
+                    version: "8.0.0".into()
+                }
+            ),
+            "Couldn't download Gargouille 9.0.0: offline"
         );
     }
 }

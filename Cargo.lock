@@ -2562,6 +2562,7 @@ dependencies = [
  "cargo-packager-updater",
  "futures",
  "gpui-kit",
+ "semver",
 ]
 
 [[package]]

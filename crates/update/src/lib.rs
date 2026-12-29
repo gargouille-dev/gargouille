@@ -69,8 +69,7 @@ pub trait Updater: Send + Sync {
     fn replaces_running_app(&self) -> bool;
 }
 
-/// A release downloaded, its signature verified.
-#[derive(Clone)]
+/// A release downloaded, its signature verified. Not `Clone`: it holds the whole installer.
 pub struct Package {
     release: Release,
     bytes: Vec<u8>,

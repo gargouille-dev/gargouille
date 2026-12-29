@@ -435,11 +435,25 @@ impl Background {
         this.update(cx, |this, _| this.keep(opened));
     }
 
-    /// The user asks for a newer version from the app's menu, with no window open: in one, opened
-    /// for it.
+    /// The user asks for a newer version from the app's menu, where the window doesn't handle it
+    /// (none is open, or the settings are): in the window, opened or brought forward for it. It
+    /// needs no frame, so it is checked while the engine starts or has stopped, and the settings
+    /// stay open.
     pub(crate) fn check_for_updates(cx: &mut App) {
         let Some(this) = Self::global(cx) else { return };
-        cx.defer(move |cx| Self::open_on(&this, cx, |_, window, cx| version::check(window, cx)));
+        cx.defer(move |cx| {
+            let opening = Self::show_window(&this, cx);
+            let checking = cx.spawn(async move |cx| match opening.await {
+                Ok((handle, _)) => {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        version::check(window, cx);
+                    });
+                }
+                Err(error) => tracing::error!("cannot open the window: {error}"),
+            });
+            this.update(cx, |this, _| this.keep(checking));
+        });
     }
 
     /// Keeps `task` running for the user, with the work still going.
