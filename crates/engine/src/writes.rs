@@ -130,9 +130,8 @@ async fn read_again(shared: &Arc<Shared>, connector: &dyn gargouille_source::Con
         }
     };
     let Some(item) = item else { return };
-    match shared.store(move |store| store.write(|w| w.put_item(&item))).await {
-        Ok(((), commit)) => shared.publish(commit),
-        Err(error) => tracing::warn!(item = %key, "the item read again is not stored: {error}"),
+    if let Err(error) = shared.write(move |w| w.put_item(&item)).await {
+        tracing::warn!(item = %key, "the item read again is not stored: {error}");
     }
 }
 
