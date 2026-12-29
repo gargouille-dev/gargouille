@@ -139,6 +139,14 @@ pub(crate) fn open_window(
             };
             let settings_dialog = cx.new(|cx| SettingsDialog::new(stores, focus.clone(), window, cx));
             let open = ui_state.state().open.clone();
+            // Closing it may keep Gargouille running, or ask first.
+            let chrome = cx.new(|cx| WindowChrome::new(should_close, window, cx));
+            // While the engine starts, the title bar is the workspace's to draw; then its frame's.
+            let chrome_changed = cx.observe(&chrome, |workspace: &mut Workspace, _, cx| {
+                if matches!(workspace.content, Content::Starting) {
+                    cx.notify();
+                }
+            });
             let mut workspace = Workspace {
                 setup,
                 content: Content::Starting,
@@ -149,8 +157,8 @@ pub(crate) fn open_window(
                 settings_dialog,
                 window: window.window_handle(),
                 focus,
-                // Closing it may keep Gargouille running, or ask first.
-                chrome: cx.new(|cx| WindowChrome::new(should_close, window, cx)),
+                chrome,
+                _chrome: chrome_changed,
                 count: Vec::new(),
                 counted: None,
                 ui_state,
@@ -211,6 +219,7 @@ pub struct Workspace {
     window: AnyWindowHandle,
     /// Its title bar, and what closing it asks first.
     chrome: Entity<WindowChrome>,
+    _chrome: Subscription,
     focus: FocusHandle,
     /// Following the frame: what needs the user, for the window's title, and its tabs; dropped
     /// with the engine.
@@ -519,7 +528,7 @@ impl Render for Workspace {
             Content::Failed(stopped) => stopped.clone().into_any_element(),
             Content::Starting => AppFrame::new("window")
                 .label(text("app.name"))
-                .title_bar(self.chrome.read(cx).title_bar())
+                .title_bar(self.chrome.read(cx).title_bar(cx))
                 .into_any_element(),
         };
         div()

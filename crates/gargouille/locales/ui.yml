@@ -2990,3 +2990,35 @@ update.blocked.read_only:
   en: "It runs from a read-only place, such as its disk image. Quit it, move it to your Applications folder, and open it from there."
 update.blocked.not_allowed:
   en: "Your account may not replace it. Whoever installed it can update it, or you can move your own copy to the Applications folder of your home."
+background.restart.title.one:
+  en: Restart while 1 agent is working?
+background.restart.title.other:
+  en: "Restart while %{count} agents are working?"
+background.restart.description.one:
+  en: "Restarting stops it: %{names}. It can be resumed after."
+background.restart.description.other:
+  en: "Restarting stops them: %{names}. They can be resumed after."
+background.restart.now:
+  en: Restart now
+background.restart.later:
+  en: Later
+update.label:
+  en: Update
+update.downloading:
+  en: Downloading update
+update.downloading.percent:
+  en: "Downloading update %{percent}%"
+update.installing:
+  en: Installing update
+update.restart:
+  en: Restart to update
+update.restart.tooltip:
+  en: "To Gargouille %{version}"
+update.hide:
+  en: Hide until the next version
+update.failed:
+  en: Update failed
+update.failed.title:
+  en: "Gargouille %{version} could not be installed"
+update.failed.again:
+  en: Try again

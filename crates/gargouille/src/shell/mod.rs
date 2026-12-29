@@ -18,6 +18,7 @@ mod palette;
 mod status;
 mod stopped;
 mod tabs;
+mod update_notice;
 pub(crate) mod version;
 mod waiting;
 mod window_chrome;
@@ -2830,7 +2831,7 @@ impl Render for Shell {
             status
         };
         let frame = frame.center(self.render_center(window, cx)).status(status.end(version));
-        frame.title_bar(self.chrome.read(cx).title_bar().center(self.palette.clone()))
+        frame.title_bar(self.chrome.read(cx).title_bar(cx).center(self.palette.clone()))
     }
 }
 

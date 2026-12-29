@@ -44,6 +44,20 @@ pub enum UpdateStatus {
     },
 }
 
+impl UpdateStatus {
+    /// The newer version it is about, when there is one.
+    #[must_use]
+    pub fn version(&self) -> Option<&str> {
+        match self {
+            Self::Idle => None,
+            Self::Downloading { version, .. }
+            | Self::Installing { version }
+            | Self::Ready { version }
+            | Self::Failed { version, .. } => Some(version),
+        }
+    }
+}
+
 /// What a check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checked {
@@ -87,6 +101,8 @@ pub struct UpdateState {
     ready: Option<String>,
     /// Downloaded, to install as the app quits: where it can't be replaced while it runs.
     waiting: Option<Package>,
+    /// The version the user wants to hear no more of.
+    hidden: Option<String>,
     /// Looking for newer versions while the app runs.
     looking: Option<Task<()>>,
 }
@@ -116,6 +132,7 @@ impl UpdateState {
             asked: false,
             ready: None,
             waiting: None,
+            hidden: None,
             looking: None,
         }
     }
@@ -157,9 +174,27 @@ impl UpdateState {
         });
     }
 
+    /// What to show of it: nothing to install, or a version the user hid, is nothing.
+    #[must_use]
+    pub fn notice(&self) -> Option<&UpdateStatus> {
+        let version = self.status.version()?;
+        (self.hidden.as_deref() != Some(version)).then_some(&self.status)
+    }
+
+    /// Shows nothing more of the version it is about, until the user asks or a newer one comes. It
+    /// is installed all the same.
+    pub fn hide(&mut self, cx: &mut Context<Self>) {
+        self.hidden = self.status.version().map(str::to_owned);
+        cx.notify();
+    }
+
     /// The user asks for a newer version: it is downloaded too, and what was found is told
     /// ([`Checked`] as an event).
     pub fn check(&mut self, cx: &mut Context<Self>) {
+        // Shown again at once, even when a check already works and this one waits for it.
+        if self.hidden.take().is_some() {
+            cx.notify();
+        }
         self.start(true, cx);
     }
 
@@ -607,6 +642,47 @@ mod tests {
         state.update(cx, UpdateState::check);
         assert_eq!(*told.lock().unwrap(), [Checked::Newer("0.0.2".into())]);
         assert!(state.read_with(cx, |state, _| state.asked), "its failure is told too");
+    }
+
+    #[gpui_kit::test]
+    fn a_version_hidden_shows_no_more_until_asked_or_a_newer_one(cx: &mut TestAppContext) {
+        let checks = [Ok(Some("0.0.2")), Ok(Some("0.0.3")), Ok(Some("0.0.3"))];
+        let (state, _) = updating(cx, &checks, Fake::default());
+        let notice = |cx: &mut TestAppContext| state.read_with(cx, |state, _| state.notice().cloned());
+        assert_eq!(notice(cx), None, "nothing to say");
+        state.update(cx, |state, cx| state.look(true, cx));
+        cx.run_until_parked();
+        assert_eq!(notice(cx), Some(ready("0.0.2")));
+        state.update(cx, UpdateState::hide);
+        assert_eq!(notice(cx), None);
+        assert_eq!(status(&state, cx), ready("0.0.2"), "it is there all the same");
+
+        cx.executor().advance_clock(CHECK_EVERY);
+        cx.run_until_parked();
+        assert_eq!(notice(cx), Some(ready("0.0.3")), "a newer one");
+        state.update(cx, UpdateState::hide);
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        assert_eq!(notice(cx), Some(ready("0.0.3")), "asked");
+    }
+
+    #[gpui_kit::test]
+    fn a_version_hidden_shows_at_once_when_asked_during_a_check(cx: &mut TestAppContext) {
+        let (state, _) = updating(cx, &[Ok(Some("0.0.2"))], Fake::default());
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        state.update(cx, UpdateState::hide);
+        let notified = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&notified);
+        cx.update(|cx| cx.observe(&state, move |_, _| *counted.lock().unwrap() += 1).detach());
+        // A check of the app's own works, and the user's waits for it.
+        state.update(cx, |state, _| state.work = Some(Task::ready(())));
+        state.update(cx, UpdateState::check);
+        assert_eq!(
+            state.read_with(cx, |state, _| state.notice().cloned()),
+            Some(ready("0.0.2"))
+        );
+        assert_eq!(*notified.lock().unwrap(), 1, "the title bar draws it again");
     }
 
     #[gpui_kit::test]

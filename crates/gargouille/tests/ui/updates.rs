@@ -4,11 +4,13 @@ use std::sync::{Arc, Mutex};
 
 use gargouille::CheckForUpdates;
 use gargouille_update::{Blocked, Updates};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 
 use crate::support::{
-    Fake, FakeUpdater, SOURCES, TempDir, choose, click, dialog_text, menu_items, open, press, setup, setup_updating,
-    wait_until,
+    Fake, FakeUpdater, SOURCES, TempDir, background, choose, click, dialog_action, dialog_text, engine_runs,
+    menu_items, open, open_workspace, permission_request, press, send, session_model, setup, setup_updating,
+    start_in_folder, wait_until, write_agents,
 };
 
 fn updater(checks: &[Result<&'static str, &'static str>]) -> Arc<FakeUpdater> {
@@ -40,9 +42,7 @@ fn told(cx: &mut TestAppContext, window: AnyWindowHandle) -> usize {
 fn the_version_menu_says_the_last_check_and_turns_updates_off(cx: &mut TestAppContext) {
     let (dir, fake, updater) = (TempDir::new(), Arc::new(Fake::default()), updater(&[]));
     let window = open(cx, setup_updating(&dir, &fake, &updater));
-    wait_until(cx, window, |window, _| {
-        gpui_kit::test::TestWindowExt::try_find(window, "status-version").is_some()
-    });
+    wait_until(cx, window, |window, _| window.try_find("status-version").is_some());
 
     let menu = version_menu(cx, window);
     assert!(menu.contains("Up to date, checked just now"), "{menu}");
@@ -120,4 +120,127 @@ fn blocked_it_says_why_and_what_to_do(cx: &mut TestAppContext) {
         cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
         cx.run_until_parked();
     }
+}
+
+/// The label of `id`, once it is drawn.
+fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Option<String> {
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).and_then(|button| button.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+/// A newer version installed shows in the title bar, until it is hidden; a click restarts into it.
+#[gpui_kit::test]
+fn the_title_bar_restarts_into_a_newer_version(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let updater = updater(&[Ok("9.0.0"), Ok("9.0.1")]);
+    let window = open(cx, setup_updating(&dir, &fake, &updater));
+    assert_eq!(
+        label(cx, window, "update-restart").as_deref(),
+        Some("Restart to update")
+    );
+    assert_eq!(told(cx, window), 0, "the title bar says enough");
+
+    click(cx, window, "update-hide");
+    assert_eq!(label(cx, window, "update-restart"), None);
+    cx.executor().advance_clock(gargouille_update::CHECK_EVERY);
+    assert!(label(cx, window, "update-restart").is_some(), "a newer one shows");
+
+    let restarted = cx.expect_restart();
+    click(cx, window, "update-restart");
+    cx.run_until_parked();
+    let (path, arguments) = futures::FutureExt::now_or_never(restarted)
+        .expect("it restarts")
+        .unwrap();
+    assert_eq!(
+        (path, arguments.len()),
+        (None, 0),
+        "the same app, opened as the user does"
+    );
+}
+
+/// With nothing newer, or where a package manager updates the app, the title bar says nothing.
+#[gpui_kit::test]
+fn the_title_bar_says_nothing_of_no_update(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup_updating(&dir, &fake, &updater(&[])));
+    assert!(label(cx, window, "open-settings").is_some());
+    for id in ["update-restart", "update-failed", "update-progress"] {
+        assert_eq!(label(cx, window, id), None, "{id}");
+    }
+}
+
+/// While agents work, restarting asks first; Later leaves them, and the button.
+#[gpui_kit::test]
+fn restarting_asks_first_while_an_agent_works(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup_updating(&dir, &fake, &updater(&[Ok("9.0.0")])));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_folder(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+    send(cx, window, &workspace, key, "permission-wait");
+    permission_request(cx, window, &model);
+    let background = background(cx);
+    wait_until(cx, window, |_, cx| background.read(cx).working(cx).len() == 1);
+
+    let mut restarted = cx.expect_restart();
+    click(cx, window, "update-restart");
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
+    let asked = dialog_text(cx, window);
+    assert!(asked.contains("Restart while 1 agent is working?"), "{asked}");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_none());
+    assert!(restarted.try_recv().unwrap().is_none(), "later");
+    assert!(engine_runs(cx));
+
+    click(cx, window, "update-restart");
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
+    click(cx, window, dialog_action(0));
+    cx.run_until_parked();
+    assert!(restarted.try_recv().unwrap().is_some(), "now");
+}
+
+/// Restarting is done once, however many times it is asked for: two new copies, or one with the
+/// installer on Windows, would race.
+#[gpui_kit::test]
+fn restarting_twice_restarts_once(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup_updating(&dir, &fake, &updater(&[Ok("9.0.0")])));
+    assert!(label(cx, window, "update-restart").is_some());
+    let mut first = cx.expect_restart();
+    cx.update(|cx| {
+        gargouille::app::background::Background::restart_to_update(cx);
+        gargouille::app::background::Background::restart_to_update(cx);
+    });
+    cx.run_until_parked();
+    assert!(first.try_recv().unwrap().is_some(), "restarted");
+
+    let mut again = cx.expect_restart();
+    cx.dispatch_action(window, gargouille::RestartToUpdate);
+    cx.run_until_parked();
+    assert!(again.try_recv().unwrap().is_none(), "not again");
+}
+
+/// An update the user asked for that fails says so in the title bar: why, and trying again.
+#[gpui_kit::test]
+fn an_update_asked_for_that_fails_says_why_and_tries_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let updater = updater(&[Err("offline"), Ok("9.0.0"), Ok("9.0.0")]);
+    *updater.download_fails.lock().unwrap() = Some("signature mismatch");
+    let window = open(cx, setup_updating(&dir, &fake, &updater));
+    cx.run_until_parked();
+    cx.dispatch_action(window, CheckForUpdates);
+    assert_eq!(label(cx, window, "update-failed").as_deref(), Some("Update failed"));
+
+    click(cx, window, "update-failed");
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
+    let said = dialog_text(cx, window);
+    assert!(said.contains("Gargouille 9.0.0 could not be installed"), "{said}");
+    assert!(said.contains("signature mismatch"), "{said}");
+    click(cx, window, dialog_action(1));
+    assert!(label(cx, window, "update-restart").is_some(), "tried again");
 }

@@ -566,17 +566,28 @@ impl Background {
     pub fn quit(cx: &mut App) {
         // Out of the window's update, where the action or the close comes from: the window is
         // brought forward to ask.
-        cx.defer(Self::quit_or_ask);
+        cx.defer(|cx| Self::leave_or_ask(Leaving::Quit, cx));
     }
 
-    fn quit_or_ask(cx: &mut App) {
+    /// Restarts into the version downloaded, as the user asks: at once, or once they say so while
+    /// agents work.
+    pub fn restart_to_update(cx: &mut App) {
+        cx.defer(|cx| Self::leave_or_ask(Leaving::Restart, cx));
+    }
+
+    fn leave_or_ask(leaving: Leaving, cx: &mut App) {
         let Some(this) = Self::global(cx) else {
             cx.quit();
             return;
         };
+        // Already leaving (a second click, deferred like the first): once is enough. Restarting
+        // twice would race two new copies, or one with the installer on Windows.
+        if this.read(cx).quitting {
+            return;
+        }
         let working = this.read(cx).working(cx);
         if working.is_empty() {
-            this.update(cx, |this, cx| this.quit_now(cx));
+            this.update(cx, |this, cx| this.leave(leaving, cx));
             return;
         }
         let opening = Self::show_window(&this, cx);
@@ -592,11 +603,27 @@ impl Background {
                 };
                 let _ = handle.update(cx, |_, window, cx| {
                     window.activate_window();
-                    ask_before_quitting(this, &working, window, cx);
+                    ask_before_leaving(this, leaving, &working, window, cx);
                 });
             }
         });
         this.update(cx, |this, _| this.keep(asking));
+    }
+
+    fn leave(&mut self, leaving: Leaving, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        match leaving {
+            Leaving::Quit => self.quit_now(cx),
+            Leaving::Restart => self.restart_now(cx),
+        }
+    }
+
+    /// Stops the engine and starts the app again, as the version installed meanwhile.
+    fn restart_now(&mut self, cx: &mut Context<Self>) {
+        self.let_go(cx);
+        cx.restart();
     }
 
     /// Stops the engine and quits.
@@ -794,38 +821,73 @@ fn remember_on_close(this: &WeakEntity<Background>, on_close: OnClose, cx: &mut 
     });
 }
 
-/// Quitting stops the agents working: quit anyway, or keep running in the background?
-fn ask_before_quitting(this: WeakEntity<Background>, working: &[SharedString], window: &mut Window, cx: &mut App) {
+/// How the app ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+    Quit,
+    /// To start again, as the version downloaded.
+    Restart,
+}
+
+impl Leaving {
+    /// Where the words asking first are.
+    fn words(self) -> &'static str {
+        match self {
+            Self::Quit => "background.quit",
+            Self::Restart => "background.restart",
+        }
+    }
+}
+
+/// Quitting stops the agents working: quit anyway, or keep running in the background? The same of a
+/// restart, or later.
+fn ask_before_leaving(
+    this: WeakEntity<Background>,
+    leaving: Leaving,
+    working: &[SharedString],
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(background) = this.upgrade() else { return };
     if background.read(cx).prompting() {
         return;
     }
     let count = working.len();
     let names = quoted_list(working);
+    let words = leaving.words();
     let (title, description) = if count == 1 {
         (
-            text("background.quit.title.one"),
-            rust_i18n::t!("background.quit.description.one", names = names).into_owned(),
+            text(&format!("{words}.title.one")),
+            rust_i18n::t!(format!("{words}.description.one"), names = names).into_owned(),
         )
     } else {
         (
-            rust_i18n::t!("background.quit.title.other", count = count)
+            rust_i18n::t!(format!("{words}.title.other"), count = count)
                 .into_owned()
                 .into(),
-            rust_i18n::t!("background.quit.description.other", names = names).into_owned(),
+            rust_i18n::t!(format!("{words}.description.other"), names = names).into_owned(),
         )
     };
     let description: SharedString = description.into();
     let prompt = open_dialog(window, cx, move |_, _| {
         let this = this.clone();
-        Dialog::new(title.clone())
-            .description(description.clone())
-            .action(text("background.quit.anyway"), false, move |_, _, cx| {
-                let _ = this.update(cx, |this, cx| this.quit_now(cx));
-            })
-            .action(text("background.quit.keep"), true, |_, window, _| {
-                window.remove_window();
-            })
+        let dialog = Dialog::new(title.clone()).description(description.clone());
+        let leave = move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.leave(leaving, cx));
+        };
+        match leaving {
+            Leaving::Quit => dialog.action(text("background.quit.anyway"), false, leave).action(
+                text("background.quit.keep"),
+                true,
+                |_, window, _| window.remove_window(),
+            ),
+            // As quitting: what stops the agents is not what Enter does.
+            Leaving::Restart => dialog.action(text("background.restart.now"), false, leave).action(
+                text("background.restart.later"),
+                true,
+                |_, _, _| {},
+            ),
+        }
     });
     background.update(cx, |background, _| background.prompt = prompt);
 }

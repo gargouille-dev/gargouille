@@ -29,7 +29,7 @@ Each folder of `crates/gargouille/src` is a layer, and imports only from those b
 ### `app/`
 
 - `workspace` (the main window's content: the frame of the engine that runs, or why none does, the settings over it, how the user left the window; it keeps the settings' stores, whatever the engine).
-- `background` (what runs, window or not: the engine (`state`'s `EngineRunner`, which the window follows too), the system notifications and their clicks, the main window opened and closed, quitting; closing the window keeps Gargouille running or quits as `notifications.toml` says, the first close asks; quitting while agents work asks first; another Gargouille started asks this one to open its window; the tray icon, its menu following the inbox and the sessions).
+- `background` (what runs, window or not: the engine (`state`'s `EngineRunner`, which the window follows too), the system notifications and their clicks, the main window opened and closed, quitting; closing the window keeps Gargouille running or quits as `notifications.toml` says, the first close asks; quitting, or restarting into a newer version, asks first while agents work; another Gargouille started asks this one to open its window; the tray icon, its menu following the inbox and the sessions).
 - `live` (`gargouille-ui`'s item directory and reference resolver on the engine: live item chips in text, what the link one is made from points at in words, their menu and opening them at what their link points at, `@` suggestions; an item named but not held, a linked item or a reference, read by its key once the asks settle, a few at a time).
 - `tray` (the tray icon's menu: what needs the user, each item's own submenu, the agents working, pausing notifications, sync, open, quit).
 - `keymap` (the keys of the app's actions and of the pages', the menu of the platforms that have one; the actions themselves are in `common::actions`, for every layer to dispatch).
@@ -41,6 +41,7 @@ Each folder of `crates/gargouille/src` is a layer, and imports only from those b
 
 - `shell` (the window's frame H: the title bar with what opens the settings, the rail of places, the place's list, the open tabs, the status bar; `gargouille-ui`'s `AppFrame`; each tab a page (`Document`): its conversation in the reading column, or where it starts (`ConversationStart`: what the agent reads as removable chips, the agent and where it runs under the composer, things to ask; the first message starts the session about the item), and a margin beside it, always shown: the linked items on top, the chosen one under them, its header not naming it again while a row does; the item alone when it links nothing; the tabs of the frame before come back, each waiting until it is selected to be read (`waiting`)).
 - `status` (what the status bar says).
+- `update_notice` (a newer version in the title bar: its download, "Restart to update", a failure and trying again: [updates](../updates.md)).
 - `version` (the version at the end of the status bar, its menu, and how this copy is updated: [updates](../updates.md)).
 
 ### `pages/`

@@ -21,8 +21,8 @@ pub mod state;
 pub use app::source_kinds::source_kinds;
 pub use app::workspace::Workspace;
 pub use common::actions::{
-    CheckForUpdates, CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ShowAgents,
-    ShowInbox, ShowViews, ToggleSidePanel,
+    CheckForUpdates, CloseTab, NewSession, NextTab, OpenSettings, PreviousTab, Quit, RestartToUpdate, SearchInbox,
+    ShowAgents, ShowInbox, ShowViews, ToggleSidePanel,
 };
 pub(crate) use common::words::text;
 pub use config::setup::{Setup, Vault};
@@ -47,6 +47,7 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
     // Quitting is explicit (#99): closing the window may keep Gargouille running in the background.
     cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
     cx.on_action(|_: &Quit, cx| Background::quit(cx));
+    cx.on_action(|_: &RestartToUpdate, cx| Background::restart_to_update(cx));
     // Where no window is open to take it (macOS, whose menu stays).
     cx.on_action(|_: &CheckForUpdates, cx| Background::check_for_updates(cx));
     // System notifications are posted by `Background`, window or not, and their clicks come back

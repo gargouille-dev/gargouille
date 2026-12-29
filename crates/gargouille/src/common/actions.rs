@@ -10,6 +10,8 @@ gpui_kit::actions!(
         OpenSettings,
         /// Checks for a newer version, or says how this copy is updated.
         CheckForUpdates,
+        /// Restarts into the version downloaded, once the user agrees while agents work.
+        RestartToUpdate,
         /// Shows the Inbox place.
         ShowInbox,
         /// Shows the Agents place.

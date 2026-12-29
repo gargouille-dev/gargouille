@@ -1,11 +1,14 @@
-//! What a window has around whatever its frame shows: its title, the button that opens the
-//! settings, and what closing it asks first.
+//! What a window has around whatever its frame shows: its title, a newer version of the app, the
+//! button that opens the settings, and what closing it asks first.
 
 use gargouille_ui::tokens::ControlSize;
 use gargouille_ui::{Button, ButtonVariant, IconName, TitleBar, WindowControlLabels};
-use gpui_kit::{Context, SharedString, Window};
+use gargouille_update::UpdateState;
+use gpui_kit::{App, Context, Entity, SharedString, Subscription, Window};
 
+use super::update_notice;
 use crate::common::actions::OpenSettings;
+use crate::state::Updating;
 use crate::text;
 
 /// Whether the window may close now, as the user closes it; it may have asked them instead.
@@ -16,16 +19,26 @@ pub(crate) type MayClose = fn(&mut Window, &mut gpui_kit::App) -> bool;
 pub struct WindowChrome {
     title: SharedString,
     may_close: MayClose,
+    /// Where updating stands, where the app updates itself.
+    updates: Option<(Entity<UpdateState>, Subscription)>,
 }
 
 impl WindowChrome {
     /// The chrome of `window`, called as the app is; closing it, from the title bar as from the
     /// system, asks `may_close` first.
-    pub(crate) fn new(may_close: MayClose, window: &Window, cx: &Context<Self>) -> Self {
+    pub(crate) fn new(may_close: MayClose, window: &Window, cx: &mut Context<Self>) -> Self {
         window.on_window_should_close(cx, may_close);
+        let updates = match Updating::global(cx) {
+            Updating::Itself(state) => {
+                let following = cx.observe(&state, |_, _, cx| cx.notify());
+                Some((state, following))
+            }
+            Updating::Blocked(_) | Updating::Command(_) | Updating::Nobody => None,
+        };
         Self {
             title: text("app.name"),
             may_close,
+            updates,
         }
     }
 
@@ -42,8 +55,8 @@ impl WindowChrome {
     /// its Close, where it draws one, closes as the system's would, so Gargouille may keep
     /// running or ask.
     ///
-    /// The settings open from it, whatever the frame shows.
-    pub(crate) fn title_bar(&self) -> TitleBar {
+    /// The settings open from it, whatever the frame shows; before them, a newer version of the app.
+    pub(crate) fn title_bar(&self, cx: &App) -> TitleBar {
         let labels = WindowControlLabels {
             minimize: text("window.minimize"),
             maximize: text("window.maximize"),
@@ -51,13 +64,20 @@ impl WindowChrome {
             close: text("window.close"),
         };
         let may_close = self.may_close;
-        TitleBar::new("window-bar", self.title.clone(), labels)
-            .end(settings_button())
-            .on_close(move |_, window, cx| {
-                if may_close(window, cx) {
-                    window.remove_window();
-                }
-            })
+        let update = self
+            .updates
+            .as_ref()
+            .and_then(|(state, _)| update_notice::notice(state, cx));
+        let bar = TitleBar::new("window-bar", self.title.clone(), labels);
+        let bar = match update {
+            Some(update) => bar.end(update),
+            None => bar,
+        };
+        bar.end(settings_button()).on_close(move |_, window, cx| {
+            if may_close(window, cx) {
+                window.remove_window();
+            }
+        })
     }
 }
 
