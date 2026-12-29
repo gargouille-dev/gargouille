@@ -257,22 +257,19 @@ pub(crate) async fn read(
 ) -> Result<Option<Timestamp>> {
     let fetched = connector.item(key, validator).await?;
     let (key, now) = (key.clone(), Timestamp::now());
-    let (version, commit) = shared
-        .store(move |store| {
-            store.write(|w| {
-                match &fetched {
-                    Fetched::Fresh { value, validator } => {
-                        w.put_item_read(value, validator.as_ref().map(|v| v.0.as_str()), now)?;
-                    }
-                    Fetched::Unchanged => w.item_confirmed(&key, now)?,
+    let version = shared
+        .write(move |w| {
+            match &fetched {
+                Fetched::Fresh { value, validator } => {
+                    w.put_item_read(value, validator.as_ref().map(|v| v.0.as_str()), now)?;
                 }
-                Ok(match fetched {
-                    Fetched::Fresh { value, .. } => Some(value.updated_at),
-                    Fetched::Unchanged => None,
-                })
+                Fetched::Unchanged => w.item_confirmed(&key, now)?,
+            }
+            Ok(match fetched {
+                Fetched::Fresh { value, .. } => Some(value.updated_at),
+                Fetched::Unchanged => None,
             })
         })
         .await?;
-    shared.publish(commit);
     Ok(version)
 }

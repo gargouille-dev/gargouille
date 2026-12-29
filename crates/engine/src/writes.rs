@@ -62,30 +62,26 @@ fn send(
             action.name(),
             serde_json::to_value(&action).ok(),
         );
-        let (id, commit) = shared
-            .store(move |store| {
-                store.write(|w| {
-                    w.start_write(
-                        &log_key,
-                        &connection,
-                        name,
-                        payload.as_ref(),
-                        origin,
-                        parent,
-                        Timestamp::now(),
-                    )
-                })
+        let id = shared
+            .write(move |w| {
+                w.start_write(
+                    &log_key,
+                    &connection,
+                    name,
+                    payload.as_ref(),
+                    origin,
+                    parent,
+                    Timestamp::now(),
+                )
             })
             .await?;
-        shared.publish(commit);
 
         let outcome = connector.perform(&target, &action).await;
         let error = outcome.as_ref().err().map(ToString::to_string);
         let link = outcome.as_ref().ok().and_then(|receipt| receipt.link.clone());
-        let ((), commit) = shared
-            .store(move |store| store.write(|w| w.finish_write(id, error.as_deref(), link.as_deref())))
+        shared
+            .write(move |w| w.finish_write(id, error.as_deref(), link.as_deref()))
             .await?;
-        shared.publish(commit);
 
         let receipt = outcome?;
         if changes_the_item(&action) {
@@ -149,10 +145,7 @@ pub(crate) async fn mark_done(shared: Arc<Shared>, key: ItemKey, origin: Origin)
         .await?
         .ok_or_else(|| Error::UnknownItem(key.clone()))?;
     let local = key.clone();
-    let ((), commit) = shared
-        .store(move |store| store.write(|w| w.mark_done(&local, Timestamp::now())))
-        .await?;
-    shared.publish(commit);
+    shared.write(move |w| w.mark_done(&local, Timestamp::now())).await?;
     // Done: what the user did, told in the sessions about it whatever the source says.
     if origin == Origin::Click {
         crate::agents::events::tell(&shared, &key, UserAction::MarkedDone).await;

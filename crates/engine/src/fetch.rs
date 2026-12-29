@@ -311,8 +311,7 @@ async fn read(shared: &Shared, key: &ItemKey) -> Result<Read> {
         return Ok(Read::Missed);
     };
     let stored = item.clone();
-    let ((), commit) = shared.store(move |store| store.write(|w| w.put_item(&stored))).await?;
-    shared.publish(commit);
+    shared.write(move |w| w.put_item(&stored)).await?;
     Ok(Read::Stored(Box::new(item)))
 }
 

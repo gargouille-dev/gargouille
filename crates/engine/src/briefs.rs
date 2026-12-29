@@ -441,10 +441,7 @@ async fn prepare(
         if !retry {
             if latest.version < item.updated_at {
                 let (id, version) = (latest.id, item.updated_at);
-                let ((), commit) = shared
-                    .store(move |store| store.write(|w| w.brief_holds(id, version)))
-                    .await?;
-                shared.publish(commit);
+                shared.write(move |w| w.brief_holds(id, version)).await?;
             }
             return Ok(None);
         }
@@ -473,17 +470,14 @@ async fn put(shared: &Shared, briefs: Vec<NewBrief>) -> Result<()> {
     if briefs.is_empty() {
         return Ok(());
     }
-    let ((), commit) = shared
-        .store(move |store| {
-            store.write(|w| {
-                for brief in &briefs {
-                    w.put_brief(brief)?;
-                }
-                Ok(())
-            })
+    shared
+        .write(move |w| {
+            for brief in &briefs {
+                w.put_brief(brief)?;
+            }
+            Ok(())
         })
         .await?;
-    shared.publish(commit);
     Ok(())
 }
 
@@ -776,20 +770,14 @@ fn with_text(brief: &mut NewBrief, written: Written, provider: &str, model: &str
 
 /// Keeps what the user said was wrong as the detail of the 👎 `outcome`.
 pub(crate) async fn explain_down(shared: &Shared, outcome: i64, what: String) -> Result<()> {
-    let ((), commit) = shared
-        .store(move |store| store.write(|w| w.explain_down(outcome, &what)))
-        .await?;
-    shared.publish(commit);
+    shared.write(move |w| w.explain_down(outcome, &what)).await?;
     Ok(())
 }
 
 /// Records what the user did with brief `brief`; returns the outcome's id.
 pub(crate) async fn record_outcome(shared: &Shared, brief: i64, outcome: Outcome) -> Result<i64> {
-    let (id, commit) = shared
-        .store(move |store| {
-            store.write(|w| w.record_outcome(brief, outcome.kind(), outcome.detail(), Timestamp::now()))
-        })
+    let id = shared
+        .write(move |w| w.record_outcome(brief, outcome.kind(), outcome.detail(), Timestamp::now()))
         .await?;
-    shared.publish(commit);
     Ok(id)
 }

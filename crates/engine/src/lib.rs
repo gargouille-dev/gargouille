@@ -1324,8 +1324,7 @@ impl Engine {
     pub fn reopen(&self, key: ItemKey) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                let ((), commit) = shared.store(move |store| store.write(|w| w.reopen(&key))).await?;
-                shared.publish(commit);
+                shared.write(move |w| w.reopen(&key)).await?;
                 Ok(())
             })
         })
@@ -1335,10 +1334,7 @@ impl Engine {
     pub fn set_care(&self, key: ItemKey, care: Option<Care>) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                let ((), commit) = shared
-                    .store(move |store| store.write(|w| w.set_care(&key, care, Timestamp::now())))
-                    .await?;
-                shared.publish(commit);
+                shared.write(move |w| w.set_care(&key, care, Timestamp::now())).await?;
                 Ok(())
             })
         })
@@ -1491,10 +1487,7 @@ impl Engine {
     pub fn set_comment_folded(&self, key: ItemKey, fold: CommentFold) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                let ((), commit) = shared
-                    .store(move |store| store.write(|w| w.set_comment_folded(&key, &fold)))
-                    .await?;
-                shared.publish(commit);
+                shared.write(move |w| w.set_comment_folded(&key, &fold)).await?;
                 Ok(())
             })
         })
@@ -2024,8 +2017,7 @@ impl Engine {
         self.spawn(move |shared| {
             Box::pin(async move {
                 let now = Timestamp::now();
-                let (stored, commit) = shared.store(move |store| store.write(|w| write(w, now))).await?;
-                shared.publish(commit);
+                let stored = shared.write(move |w| write(w, now)).await?;
                 if stored {
                     Ok(())
                 } else {
