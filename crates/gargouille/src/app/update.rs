@@ -58,7 +58,9 @@ fn check_and_install(channel: Channel, yes: bool) -> Result<()> {
             None => {}
         }
         let package = updater.download(&release, &|_| {})?;
-        updater.install(package, true)?;
+        // Nothing started after it: on Windows the installer runs unseen, as macOS replaces the
+        // app, and the user opens it when they want.
+        updater.install(package, false)?;
         println!("installed {}", release.version);
     }
     Ok(())

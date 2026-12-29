@@ -103,7 +103,7 @@ Copies older than N must update through N; skipping it fails the signature check
 ```sh
 gargouille update --info   # key id, endpoint, installation, updater on/off, blocked
 gargouille update          # checks for a newer version
-gargouille update --yes    # checks and installs it
+gargouille update --yes    # checks and installs it, starting nothing (Windows: unseen)
 ```
 
 On Windows a release build prints in a terminal only when piped, errors included

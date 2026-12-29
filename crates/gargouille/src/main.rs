@@ -112,6 +112,7 @@ fn main() -> ExitCode {
     // Windows: the app can be replaced only now.
     if let Err(error) = after_quitting.install() {
         tracing::error!("cannot install the version downloaded: {error:#}");
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
