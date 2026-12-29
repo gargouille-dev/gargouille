@@ -38,6 +38,7 @@ use gargouille_llm::Role;
 use gargouille_model::{Care, ItemKey, ItemState, Timestamp};
 use gargouille_store::{BriefRow, NewBrief, WrittenRow};
 
+use crate::connections::Snapshot;
 use crate::{Result, Shared, agents, details, inbox, models, sync};
 
 /// How many brief calls a round has running at once.
@@ -284,18 +285,12 @@ pub(crate) struct Sorting {
 
 impl Sorting {
     /// Whether briefs are on (a configuration that cannot be read is off, as the briefs
-    /// themselves fall back to the rules), and which connections are connected, as of now.
-    pub(crate) async fn read(shared: &Shared) -> Self {
+    /// themselves fall back to the rules), and which connections are connected, `now`.
+    pub(crate) async fn read(shared: &Shared, now: &Snapshot) -> Self {
         let on = models::model(shared, Role::Brief)
             .await
             .is_ok_and(|choice| choice.is_some());
-        let connected = shared
-            .connectors
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .cloned()
-            .collect();
+        let connected = now.connected().map(|connection| connection.id().to_owned()).collect();
         Self { on, connected }
     }
 
@@ -522,7 +517,7 @@ async fn scan(
     // it), places it as it is now: told now. Without a model, the rules placed every item when
     // its feed stored it: told then.
     if asking.choice.is_some() {
-        sync::notify_new(shared).await;
+        sync::notify_new(shared, ()).await;
     }
     Ok((due, wrote))
 }
@@ -634,7 +629,7 @@ async fn write_due(shared: &Shared) -> Result<(bool, Option<usize>)> {
                 written += 1;
                 put(shared, vec![brief]).await?;
                 // Placed by the agent: told when in Needs you.
-                sync::notify_new(shared).await;
+                sync::notify_new(shared, ()).await;
                 wrote = true;
             }
             // An item opened, or new ones due: looked at above.
@@ -644,7 +639,7 @@ async fn write_due(shared: &Shared) -> Result<(bool, Option<usize>)> {
     wrote |= wait_for_tomorrow(shared, queue, &asking).await?;
     // What the round placed and was not told yet (written as waiting, a brief held for a newer
     // version): told once.
-    sync::notify_new(shared).await;
+    sync::notify_new(shared, ()).await;
     Ok((wrote, Some(day_left)))
 }
 

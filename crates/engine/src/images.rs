@@ -296,9 +296,14 @@ impl Images {
         self
     }
 
+    /// What could not be had may be asked again: the connections changed.
+    pub(crate) fn forget_failures(&self) {
+        self.failed.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
     /// Clears the directory of what is not to stay: the attachments of a connection no longer
-    /// among `connections`, files no write finished, files of another format. Run once as the
-    /// engine starts.
+    /// among `connections`, files no write finished, files of another format. Run as the
+    /// engine starts, and as the connections change.
     pub(crate) async fn tidy(&self, connections: Vec<String>) {
         let dir = self.dir.clone();
         let _ = tokio::task::spawn_blocking(move || {

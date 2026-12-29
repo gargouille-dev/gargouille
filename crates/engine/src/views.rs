@@ -21,6 +21,7 @@ use gargouille_source::FeedConfig;
 use gargouille_store::{EntryRow, NewView, StoredView};
 use serde::{Deserialize, Serialize};
 
+use crate::connections::Snapshot;
 use crate::inbox::{self, InboxRow, merge};
 use crate::{Error, Result, Shared};
 
@@ -106,13 +107,12 @@ pub struct ViewRow {
 }
 
 /// The list feeds of the configuration, in its order, each as its view: a board's, or a list's.
-fn lists(shared: &Shared) -> Vec<(ViewId, FeedConfig)> {
-    shared
-        .sources
+fn lists(now: &Snapshot) -> Vec<(ViewId, FeedConfig)> {
+    now.config
         .feeds
         .iter()
         .filter_map(|feed| {
-            let kind = shared.feed_kind(feed)?;
+            let kind = now.feed_kind(feed)?;
             if kind.event {
                 return None;
             }
@@ -127,8 +127,8 @@ fn lists(shared: &Shared) -> Vec<(ViewId, FeedConfig)> {
 }
 
 /// The board feeds of the configuration, in its order.
-fn boards(shared: &Shared) -> Vec<FeedConfig> {
-    lists(shared)
+fn boards(now: &Snapshot) -> Vec<FeedConfig> {
+    lists(now)
         .into_iter()
         .filter_map(|(id, feed)| matches!(id, ViewId::Board(_)).then_some(feed))
         .collect()
@@ -196,7 +196,7 @@ fn cards(feed: &str, entries: &[EntryRow], rows: &HashMap<ItemKey, InboxRow>) ->
 /// The views with their counts, of the feeds' `entries`, `rows` (those entries merged per item)
 /// and the views the user made (`saved`), all read together.
 pub(crate) fn list_of(
-    shared: &Shared,
+    now: &Snapshot,
     entries: &[EntryRow],
     rows: &[InboxRow],
     saved: &[(i64, ViewDefinition)],
@@ -219,18 +219,18 @@ pub(crate) fn list_of(
             }
         })
         .collect();
-    for (id, feed) in lists(shared) {
+    for (id, feed) in lists(now) {
         let count = entries.iter().filter(|entry| entry.feed == feed.id).count();
         views.push(ViewInfo {
             id,
-            default_view: shared.default_view(&feed).map(|view| view.id),
+            default_view: now.default_view(&feed).map(|view| view.id),
             feed: Some(feed),
             saved: None,
             missing_feeds: Vec::new(),
             count,
         });
     }
-    let cards = Cards::new(shared, entries);
+    let cards = Cards::new(now, entries);
     for (id, definition) in saved {
         let count = kept(definition, &cards, rows).count();
         views.push(ViewInfo {
@@ -251,7 +251,7 @@ pub(crate) fn list_of(
 /// and the views the user made (`saved`), all read together; their pictures still to be found
 /// ([`inbox::with_pictures`]).
 pub(crate) fn rows_of(
-    shared: &Shared,
+    now: &Snapshot,
     id: &ViewId,
     entries: &[EntryRow],
     merged: Vec<InboxRow>,
@@ -261,10 +261,10 @@ pub(crate) fn rows_of(
         let Some((_, definition)) = saved.iter().find(|(id, _)| id == saved_id) else {
             return Vec::new();
         };
-        return kept_rows(definition, &Cards::new(shared, entries), &merged);
+        return kept_rows(definition, &Cards::new(now, entries), &merged);
     }
     if let Some(feed) = id.feed() {
-        if !lists(shared).iter().any(|(list, _)| list == id) {
+        if !lists(now).iter().any(|(list, _)| list == id) {
             return Vec::new();
         }
         let rows = merged.into_iter().map(|row| (row.item.key.clone(), row)).collect();
@@ -537,8 +537,8 @@ struct Cards<'a> {
 }
 
 impl<'a> Cards<'a> {
-    fn new(shared: &'a Shared, entries: &'a [EntryRow]) -> Self {
-        let boards: Vec<String> = boards(shared).into_iter().map(|feed| feed.id).collect();
+    fn new(now: &'a Snapshot, entries: &'a [EntryRow]) -> Self {
+        let boards: Vec<String> = boards(now).into_iter().map(|feed| feed.id).collect();
         let mut by_item: HashMap<&ItemKey, Vec<(&str, BoardCard)>> = HashMap::new();
         for entry in entries.iter().filter(|entry| boards.contains(&entry.feed)) {
             by_item.entry(&entry.row.item.key).or_default().push((
@@ -550,7 +550,7 @@ impl<'a> Cards<'a> {
                 },
             ));
         }
-        let configured = shared.sources.feeds.iter().map(|feed| feed.id.as_str()).collect();
+        let configured = now.config.feeds.iter().map(|feed| feed.id.as_str()).collect();
         Self {
             boards,
             configured,
@@ -622,30 +622,29 @@ fn kept_rows(definition: &ViewDefinition, cards: &Cards<'_>, merged: &[InboxRow]
 pub(crate) async fn preview(shared: &Shared, definition: &ViewDefinition) -> Result<Vec<ViewRow>> {
     let (entries, known) = inbox::entries(shared).await?;
     let merged = merge(entries.clone(), &known);
-    Ok(kept_rows(definition, &Cards::new(shared, &entries), &merged))
+    let now = shared.connections.now();
+    Ok(kept_rows(definition, &Cards::new(&now, &entries), &merged))
 }
 
 /// What a view's filters can choose from.
 pub(crate) async fn choices(shared: &Shared) -> Result<ViewChoices> {
     let (entries, _) = inbox::entries(shared).await?;
-    let boards: Vec<String> = boards(shared).into_iter().map(|feed| feed.id).collect();
-    let feeds = shared
-        .sources
+    let now = shared.connections.now();
+    let boards: Vec<String> = boards(&now).into_iter().map(|feed| feed.id).collect();
+    let feeds = now
+        .config
         .feeds
         .iter()
         .map(|feed| FeedChoice {
             board: boards.contains(&feed.id),
-            kind: shared
-                .sources
-                .connections
-                .iter()
-                .find(|connection| connection.id == feed.connection)
+            kind: now
+                .configured(&feed.connection)
                 .map(|connection| connection.kind.clone()),
             feed: feed.clone(),
         })
         .collect();
     let mut sources: Vec<String> = Vec::new();
-    for connection in &shared.sources.connections {
+    for connection in &now.config.connections {
         if !sources.contains(&connection.kind) {
             sources.push(connection.kind.clone());
         }

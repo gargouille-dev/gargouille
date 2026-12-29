@@ -18,8 +18,7 @@ pub(crate) async fn changes(shared: &Arc<Shared>, key: ItemKey, range: ChangeRan
         .store(move |store| store.read(|r| r.item(&lookup)))
         .await?
         .ok_or_else(|| Error::UnknownItem(key.clone()))?;
-    crate::ready(shared).await?;
-    let connector = shared.connector(&item.connection)?;
+    let connector = shared.connections.connected(&item.connection).await?.connector()?;
     let changes = connector.changes(&key, &range).await?;
     let urls = crate::avatars::of_threads(&changes.threads);
     if !urls.is_empty() {

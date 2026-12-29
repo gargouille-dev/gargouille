@@ -16,9 +16,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gargouille_model::{Item, ItemKey, Timestamp};
-use gargouille_source::{ConnectionConfig, Lookup};
+use gargouille_source::Lookup;
 
-use crate::{Result, Shared, connection_host};
+use crate::connections::Connection;
+use crate::{Result, Shared};
 
 /// How many items are read at a time, across connections.
 pub(crate) const AT_ONCE: usize = 2;
@@ -124,6 +125,16 @@ impl Fetches {
             .limited
             .get(&(connection.to_owned(), asking))
             .map(|(_, why)| why.clone())
+    }
+
+    /// The configuration changed, `connections` having ended: they are not passed by any more, and
+    /// what no connection found may be found now.
+    pub(crate) fn forget(&self, connections: &[String]) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.missed.clear();
+        state
+            .limited
+            .retain(|(connection, _), _| !connections.contains(connection));
     }
 
     /// Whether `key` is cached as missing.
@@ -287,25 +298,35 @@ async fn read_begun(shared: &Shared, key: ItemKey) -> Result<Option<Item>> {
 }
 
 async fn read(shared: &Shared, key: &ItemKey) -> Result<Read> {
-    crate::ready(shared).await?;
-    let connection = match connection_of(shared, key) {
+    let connection = match connection_of(shared, key).await {
         Reader::Connection(connection) => connection,
         Reader::NoneNow => return Ok(Read::Skipped),
         Reader::None => return Ok(Read::Missed),
     };
-    let connector = shared.connector(&connection)?;
+    let connector = connection.connector()?;
     let _slot = shared.fetches.slot().await?;
-    let items = match connector.lookup(&Lookup::Reference(key.clone())).await {
-        Ok(items) => items,
-        Err(gargouille_source::Error::Unsupported | gargouille_source::Error::NotFound) => return Ok(Read::Missed),
-        Err(error) if pass_by(shared, &connection, Asking::Item, &error) => {
+    let looked_up = connection.run(async {
+        connector
+            .lookup(&Lookup::Reference(key.clone()))
+            .await
+            .map_err(|error| (pass_by(shared, connection.id(), Asking::Item, &error), error))
+    });
+    let connection = connection.id();
+    let items = match looked_up.await {
+        Some(Ok(items)) => items,
+        Some(Err((_, gargouille_source::Error::Unsupported | gargouille_source::Error::NotFound))) => {
+            return Ok(Read::Missed);
+        }
+        Some(Err((true, error))) => {
             tracing::debug!(connection, "reading an item by its key: {error}");
             return Ok(Read::Skipped);
         }
-        Err(error) => {
+        Some(Err((false, error))) => {
             tracing::warn!(connection, "cannot read an item by its key: {error}");
             return Err(error.into());
         }
+        // It ended meanwhile: asked again through what took its place.
+        None => return Ok(Read::Skipped),
     };
     let Some(item) = items.into_iter().next() else {
         return Ok(Read::Missed);
@@ -318,79 +339,56 @@ async fn read(shared: &Shared, key: &ItemKey) -> Result<Read> {
 /// Which connection reads an item.
 enum Reader {
     /// This one: connected, its quota not spent, reachable.
-    Connection(String),
+    Connection(Arc<Connection>),
     /// Some are configured for its kind and host, none may be asked now.
     NoneNow,
     /// None is configured for its kind and host.
     None,
 }
 
-/// The connections configured for `key`'s kind and host, whether they can be asked now or not.
-pub(crate) fn connections_of<'a>(shared: &'a Shared, key: &'a ItemKey) -> impl Iterator<Item = &'a ConnectionConfig> {
-    shared
-        .sources
-        .connections
-        .iter()
-        .filter(|connection| connection.kind == key.kind())
-        .filter(|connection| connection_host(&connection.url).as_deref() == Some(key.host()))
-}
-
-/// The first connection of `key`'s kind and host that may be asked now.
-fn connection_of(shared: &Shared, key: &ItemKey) -> Reader {
-    let status = shared.status.borrow();
-    let mut configured = connections_of(shared, key).peekable();
-    if configured.peek().is_none() {
-        return Reader::None;
+/// The first connection of `key`'s kind and host that may be asked now, those being tried waited for.
+async fn connection_of(shared: &Shared, key: &ItemKey) -> Reader {
+    let now = shared.connections.now();
+    let mut some = false;
+    for connection in now.of(key) {
+        some = true;
+        if let Ok(connection) = shared.connections.connected(connection.id()).await
+            && refusal(shared, connection.id(), Asking::Item).is_none()
+        {
+            return Reader::Connection(connection);
+        }
     }
-    configured
-        .find(|connection| {
-            status
-                .connections
-                .get(&connection.id)
-                .is_some_and(|state| state.connected)
-                && refusal(&status, shared, &connection.id, Asking::Item).is_none()
-        })
-        .map_or(Reader::NoneNow, |connection| Reader::Connection(connection.id.clone()))
+    if some { Reader::NoneNow } else { Reader::None }
 }
 
 /// The first connection of `key`'s kind and host that may be asked `asking` now (people to
 /// mention on it, say); when none may, what asking the first would fail with.
-pub(crate) fn asked_about(shared: &Shared, key: &ItemKey, asking: Asking) -> Result<String> {
-    let configured: Vec<String> = connections_of(shared, key)
-        .map(|connection| connection.id.clone())
-        .collect();
-    let Some(first) = configured.first() else {
-        return Err(crate::Error::NotConnected(format!("{}:{}", key.kind(), key.host())));
-    };
-    configured
-        .iter()
-        .find(|connection| may_ask(shared, connection, asking).is_ok())
-        .cloned()
-        .map_or_else(|| may_ask(shared, first, asking).map(|()| first.clone()), Ok)
+pub(crate) async fn asked_about(shared: &Shared, key: &ItemKey, asking: Asking) -> Result<Arc<Connection>> {
+    let now = shared.connections.now();
+    let mut why = None;
+    for connection in now.of(key) {
+        match may_ask(shared, connection.id(), asking).await {
+            Ok(connection) => return Ok(connection),
+            Err(error) => why = why.or(Some(error)),
+        }
+    }
+    Err(why.unwrap_or_else(|| crate::Error::NotConnected(format!("{}:{}", key.kind(), key.host()))))
 }
 
-/// Whether `connection` may be asked `asking` now, by a lookup made on demand (a search at its
-/// source): it is connected, can be reached and is not passed by for it; else what asking would
-/// fail with.
-pub(crate) fn may_ask(shared: &Shared, connection: &str, asking: Asking) -> Result<()> {
-    let status = shared.status.borrow();
-    if !status.connections.get(connection).is_some_and(|state| state.connected) {
-        return Err(crate::Error::NotConnected(connection.to_owned()));
-    }
-    refusal(&status, shared, connection, asking).map_or(Ok(()), |error| Err(error.into()))
+/// `connection`, waited for while it is being tried, when it may be asked `asking` now, by a lookup
+/// made on demand (a search at its source): it is connected, can be reached and is not passed by for
+/// it; else what asking would fail with.
+pub(crate) async fn may_ask(shared: &Shared, connection: &str, asking: Asking) -> Result<Arc<Connection>> {
+    let connected = shared.connections.connected(connection).await?;
+    refusal(shared, connection, asking).map_or(Ok(connected), |error| Err(error.into()))
 }
 
 /// What asking `connection` `asking` would fail with now, by what the status says (it cannot be
 /// reached; for an item, the connection's quota spent until it resets: a search's quota is not
 /// the one feeds report) and what lookups met (a rate limit for the same asking, no answer);
 /// `None` when it may be asked.
-fn refusal(
-    status: &crate::Status,
-    shared: &Shared,
-    connection: &str,
-    asking: Asking,
-) -> Option<gargouille_source::Error> {
-    if let Some(state) = status.connections.get(connection) {
+fn refusal(shared: &Shared, connection: &str, asking: Asking) -> Option<gargouille_source::Error> {
+    if let Some(state) = shared.status.borrow().connections.get(connection) {
         if asking == Asking::Item
             && let Some(quota) = state.quota
             && quota.remaining == 0

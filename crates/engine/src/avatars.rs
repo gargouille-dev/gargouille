@@ -436,6 +436,11 @@ impl Avatars {
             .await
     }
 
+    /// The pictures that could not be read may be asked again: the connections changed.
+    pub(crate) fn forget_failures(&self) {
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner).failed.clear();
+    }
+
     fn failed(&self, url: &str, now: Timestamp, why: &str) {
         // The URL may name its owner: it is left out.
         tracing::debug!("a picture could not be read: {why}");

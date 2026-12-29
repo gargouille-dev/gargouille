@@ -21,7 +21,7 @@ use crate::{AgentsConfig, Engine, EngineOptions, Error, InboxQuery, Origin, Sour
 // ----- a fake source kind -----
 
 #[derive(Default)]
-struct Script {
+pub(crate) struct Script {
     polls: Mutex<VecDeque<Result<Poll, SourceError>>>,
     performed: Mutex<Vec<(ItemKey, Action)>>,
     tokens_seen: Mutex<Option<String>>,
@@ -158,7 +158,7 @@ struct Staged {
     outcome: Result<Poll, SourceError>,
 }
 
-struct FakeKind(Arc<Script>);
+pub(crate) struct FakeKind(pub(crate) Arc<Script>);
 /// The fake's connector, with the read and write tokens it was connected with, and its
 /// connection's id.
 struct FakeConnector(Arc<Script>, Option<String>, Option<String>, String);
@@ -749,18 +749,12 @@ fn host_finding(path: gargouille_platform::ProgramPath) -> Arc<dyn gargouille_sa
 
 /// Reads feed `id` once, now; returns once it is stored.
 fn read_feed(engine: &Engine, id: &str) {
-    let feed = engine
-        .shared
-        .sources
-        .feeds
-        .iter()
-        .find(|feed| feed.id == id)
-        .unwrap()
-        .clone();
+    let now = engine.shared.connections.now();
+    let feed = Arc::clone(now.feeds().find(|feed| feed.config.id == id).unwrap());
     futures::executor::block_on(engine.spawn(move |shared| {
         Box::pin(async move {
             crate::ready(&shared).await?;
-            let connector = shared.connector(&feed.connection)?;
+            let connector = feed.connection.connector()?;
             crate::sync::poll_once(&shared, connector.as_ref(), &feed, &mut 0).await;
             Ok(())
         })
@@ -1055,7 +1049,9 @@ fn done_on_an_item_whose_source_is_not_connected_says_so() {
         .push_back(Ok(poll(vec![entry(1, Reason::Mention, Timestamp(100))], "e1")));
     let engine = start(&dir, &script);
     eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
-    engine.shared.connectors.write().unwrap().clear();
+    // Its token refused from now on.
+    script.refused.lock().unwrap().push("fake".into());
+    futures::executor::block_on(engine.token_changed("fake".into())).unwrap();
 
     let outcome = futures::executor::block_on(engine.mark_done(key(1), Origin::Click));
 
@@ -3140,6 +3136,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
 mod attachments;
 mod background;
 mod briefs;
+mod connections;
 mod context;
 mod default_views;
 mod details;

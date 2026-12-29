@@ -336,8 +336,7 @@ impl Engine {
         self.spawn(move |shared| {
             Box::pin(async move {
                 let worktree = required(&shared, session).await?;
-                crate::ready(&shared).await?;
-                let forge = git::forge(&shared, &worktree.connection, &worktree.repository, TokenUse::Read)?;
+                let forge = git::forge(&shared, &worktree.connection, &worktree.repository, TokenUse::Read).await?;
                 let branch =
                     repo::default_branch(&shared.git.git, &worktree.path, &forge.url, forge.credentials.as_ref())
                         .await?;

@@ -23,19 +23,17 @@ pub(crate) mod snapshot;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
 
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
     ListedRepository, LocalClone, RepositoryChoice, RepositoryList, Worktree, WorktreeAt, WorktreeRequest,
 };
-use gargouille_source::{Auth, ConnectionConfig, GitAccess, Secrets as _, SourceKind, TokenUse};
+use gargouille_source::{Auth, Connector, GitAccess, Secrets as _, TokenUse};
 
 use self::process::{Credentials, Git};
-use crate::tokens::Tokens;
 use crate::{Engine, Error, Handle, Result, Shared};
 
 /// How Gargouille runs git, and where its clones and worktrees go.
@@ -67,14 +65,11 @@ impl GitOptions {
     }
 }
 
-/// The engine's git: how it runs, the tokens of the connections it reaches, and the clones.
+/// The engine's git: how it runs, and the clones.
 pub(crate) struct Worktrees {
     pub(crate) git: Git,
     /// Absolute.
     root: PathBuf,
-    /// The tokens of the connections whose kind Gargouille's git reaches, read once when
-    /// connecting.
-    tokens: RwLock<HashMap<String, Arc<Tokens>>>,
     /// One clone at a time.
     cloning: tokio::sync::Mutex<()>,
     /// Names worktrees apart.
@@ -97,20 +92,9 @@ impl Worktrees {
         Self {
             git: Git::new(options.program, options.environment, root.join("hooks-off")),
             root,
-            tokens: RwLock::default(),
             cloning: tokio::sync::Mutex::const_new(()),
             next: AtomicU64::new(0),
             clones: clones::Clones::new(options.clone_roots),
-        }
-    }
-
-    /// `connection` connected with `tokens`: kept when `kind` reaches its repositories with git.
-    pub(crate) fn connected(&self, kind: &dyn SourceKind, connection: &ConnectionConfig, tokens: Tokens) {
-        if connection.auth == Auth::Token && kind.git_access(connection).is_some() {
-            self.tokens
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(connection.id.clone(), Arc::new(tokens));
         }
     }
 
@@ -144,23 +128,21 @@ pub(crate) struct Forge {
     /// Its URL.
     pub(crate) url: String,
     access: GitAccess,
+    /// What reads it through its API: of the connection its credentials are.
+    pub(crate) connector: Arc<dyn Connector>,
     pub(crate) credentials: Option<Credentials>,
 }
 
 /// `repository` of `connection`, with its token for `usage`: [`Error::NotConnected`] when the
 /// connection did not connect, or when it is authenticated by a token and has none for `usage`
-/// (never reached unauthenticated instead). A public connection (`auth = "none"`) has none.
-/// Once [`crate::ready`].
-pub(crate) fn forge(shared: &Shared, connection: &str, repository: &str, usage: TokenUse) -> Result<Forge> {
+/// (never reached unauthenticated instead). A public connection (`auth = "none"`) has none. The
+/// connection is waited for while it is being tried.
+pub(crate) async fn forge(shared: &Shared, connection: &str, repository: &str, usage: TokenUse) -> Result<Forge> {
     if !valid_repository(repository) {
         return Err(Error::Config(format!("{repository:?} is not a repository path")));
     }
-    let config = shared
-        .sources
-        .connections
-        .iter()
-        .find(|config| config.id == connection)
-        .ok_or_else(|| Error::NotConnected(connection.to_owned()))?;
+    let connected = shared.connections.connected(connection).await?;
+    let config = connected.config();
     let kind = shared
         .kinds
         .iter()
@@ -169,17 +151,11 @@ pub(crate) fn forge(shared: &Shared, connection: &str, repository: &str, usage: 
     let access = kind
         .git_access(config)
         .ok_or_else(|| Error::Config(format!("Gargouille's git does not reach {connection:?}'s repositories")))?;
-    // Connected, as a push requires too.
-    shared.connector(connection)?;
     let token = match config.auth {
         Auth::Token => Some(
-            shared
-                .git
-                .tokens
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(connection)
-                .and_then(|tokens| tokens.token(connection, usage))
+            connected
+                .tokens()?
+                .token(connection, usage)
                 .ok_or_else(|| Error::NotConnected(connection.to_owned()))?,
         ),
         Auth::None => None,
@@ -192,6 +168,7 @@ pub(crate) fn forge(shared: &Shared, connection: &str, repository: &str, usage: 
         ),
         credentials: token.map(|token| Credentials::new(&access, &access.clone_url(repository), &token)),
         url: access.clone_url(repository),
+        connector: connected.connector()?,
         access,
     })
 }
@@ -224,13 +201,12 @@ pub(crate) async fn prepare(shared: &Shared, folder: &Path, request: &WorktreeRe
         connection: request.connection.clone(),
         repository: request.repository.clone(),
     };
-    crate::ready(shared).await?;
     if request.at == WorktreeAt::Clone {
         // Checked as a forge's repository all the same: pushing and linking go through it.
-        forge(shared, &request.connection, &request.repository, TokenUse::Read)?;
+        forge(shared, &request.connection, &request.repository, TokenUse::Read).await?;
         return Ok(worktree(clone.clone(), None, false));
     }
-    let forge = forge(shared, &request.connection, &request.repository, TokenUse::Read)?;
+    let forge = forge(shared, &request.connection, &request.repository, TokenUse::Read).await?;
     let source = match request.at {
         WorktreeAt::Change(number) => forge.access.change_ref(number),
         WorktreeAt::DefaultBranch | WorktreeAt::Clone => {
@@ -281,8 +257,7 @@ pub(crate) async fn discard(shared: &Shared, worktree: &Worktree) {
 /// the connection's read token, unless it is there already: its path.
 async fn clone_repository(shared: &Shared, connection: &str, repository: &str) -> Result<PathBuf> {
     let path = clone_path(shared, connection, repository)?;
-    crate::ready(shared).await?;
-    let forge = forge(shared, connection, repository, TokenUse::Read)?;
+    let forge = forge(shared, connection, repository, TokenUse::Read).await?;
     let _cloning = shared.git.cloning.lock().await;
     if !path.join(".git").exists() {
         repo::clone(&shared.git.git, &forge.url, &path, forge.credentials.as_ref()).await?;
@@ -293,14 +268,13 @@ async fn clone_repository(shared: &Shared, connection: &str, repository: &str) -
 /// Clones `repository` of `connection` where [`clones::destination`] says, unless that very
 /// clone is there ([`Engine::clone_for_session`]).
 async fn clone_for_session(shared: &Arc<Shared>, connection: &str, repository: &str) -> Result<PathBuf> {
-    crate::ready(shared).await?;
     let path = clones::destination(shared, connection, repository)?;
     let root = shared
         .git
         .clones
         .first_root()
         .map_or_else(|| shared.git.root.clone(), Path::to_path_buf);
-    let forge = forge(shared, connection, repository, TokenUse::Read)?;
+    let forge = forge(shared, connection, repository, TokenUse::Read).await?;
     {
         let _cloning = shared.git.cloning.lock().await;
         if !clones::may_clone_into(shared, &root, &path, connection, repository).await? {
@@ -413,8 +387,8 @@ async fn repositories(shared: &Shared, connection: String, refresh: bool) -> Res
     {
         return Ok(cached.clone());
     }
-    crate::ready(shared).await?;
-    let listed = match shared.connector(&connection)?.repositories().await {
+    let connector = shared.connections.connected(&connection).await?.connector()?;
+    let listed = match connector.repositories().await {
         Ok(listed) => listed,
         Err(gargouille_source::Error::Unsupported) => Vec::new(),
         Err(error) => {
@@ -447,18 +421,11 @@ async fn repositories(shared: &Shared, connection: String, refresh: bool) -> Res
 
 /// Whether Gargouille's git reaches the repositories of `connection`.
 fn reaches_with_git(shared: &Shared, connection: &str) -> bool {
-    shared
-        .sources
-        .connections
-        .iter()
-        .find(|config| config.id == connection)
-        .is_some_and(|config| {
-            shared
-                .kinds
-                .iter()
-                .find(|kind| kind.id() == config.kind)
-                .is_some_and(|kind| kind.git_access(config).is_some())
-        })
+    let now = shared.connections.now();
+    now.configured(connection).is_some_and(|config| {
+        now.kind_of(config)
+            .is_some_and(|kind| kind.git_access(config).is_some())
+    })
 }
 
 impl Engine {

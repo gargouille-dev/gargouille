@@ -1934,3 +1934,25 @@ fn a_repository_path_is_joined_with_the_platform_s_separator() {
         base.join("acme").join("team").join("widget").display().to_string()
     );
 }
+
+/// The clones are matched to the connections there are: kept in memory, never for others (#1073).
+#[test]
+fn the_clones_are_matched_again_when_the_connections_change() {
+    let setup = Setup::new();
+    let origin = format!("{}acme/widget.git", setup.forge.base_url);
+    setup.user_repository("widget", &[("origin", &origin)]);
+    let engine = setup.engine_with("version = 1\n", Arc::new(ForgeTokens), None);
+    let matched = || {
+        let clones = block_on(engine.local_clones(false)).unwrap();
+        let repositories = clones.into_iter().flat_map(|clone| clone.repositories);
+        repositories.map(|found| found.connection).collect::<Vec<_>>()
+    };
+    assert_eq!(matched(), Vec::<String>::new());
+
+    let forge = "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
+    block_on(engine.set_sources(SourcesConfig::parse(forge).unwrap())).unwrap();
+    assert_eq!(matched(), ["forge"]);
+
+    block_on(engine.set_sources(SourcesConfig::default())).unwrap();
+    assert_eq!(matched(), Vec::<String>::new());
+}

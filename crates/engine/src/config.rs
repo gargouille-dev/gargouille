@@ -181,7 +181,8 @@ impl SourcesConfig {
         }
     }
 
-    fn check(&self) -> Result<()> {
+    /// Fails on an id repeated, or a feed on a connection that does not exist.
+    pub(crate) fn check(&self) -> Result<()> {
         let mut connections = HashSet::new();
         for connection in &self.connections {
             if !connections.insert(connection.id.as_str()) {

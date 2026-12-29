@@ -11,15 +11,17 @@
 //! **Bounds.** One watcher per item, whatever shows it. Nothing is read while nothing runs and
 //! the item did not change (the stored details are looked at every [`IDLE`]). Nothing is read while the connection's quota is
 //! under a tenth or spent (the background reads' pause); a spent quota, a source out of reach or
-//! a refused token stops the watcher, and the next panel shown starts it again.
+//! a refused token stops the watcher, and the next panel shown, or connection tried, starts it again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use gargouille_model::{Check, CheckStatus, ItemKey, Section, Timestamp};
+use gargouille_model::{Check, CheckStatus, Item, ItemKey, Section, Timestamp};
 use gargouille_source::{Error as SourceError, Fetched, Validator};
+use gargouille_store::Details;
 
+use crate::connections::Connection;
 use crate::{Error, Shared, details};
 
 /// How long an item is still watched after the last panel showing it went.
@@ -81,14 +83,7 @@ impl Watches {
         let watch = items.entry(key.clone()).or_default();
         watch.holders += 1;
         watch.released = None;
-        if watch.running {
-            return None;
-        }
-        watch.running = true;
-        watch.validator = None;
-        watch.failed = None;
-        watch.generation = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Some(watch.generation)
+        (!watch.running).then(|| self.begin(watch))
     }
 
     /// One panel showing `key` went, at `at`.
@@ -143,6 +138,25 @@ impl Watches {
                 items.remove(key);
             }
         }
+    }
+
+    /// The items a panel shows whose watcher ended, each with the generation of the one to start.
+    fn unwatched(&self) -> Vec<(ItemKey, u64)> {
+        let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        items
+            .iter_mut()
+            .filter(|(_, watch)| watch.holders > 0 && !watch.running)
+            .map(|(key, watch)| (key.clone(), self.begin(watch)))
+            .collect()
+    }
+
+    /// A watcher of `watch` begins: its generation.
+    fn begin(&self, watch: &mut Watch) -> u64 {
+        watch.running = true;
+        watch.validator = None;
+        watch.failed = None;
+        watch.generation = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        watch.generation
     }
 
     fn validator(&self, key: &ItemKey) -> Option<Validator> {
@@ -238,6 +252,14 @@ pub(crate) fn watch(shared: &Arc<Shared>, runtime: &tokio::runtime::Handle, key:
     }
 }
 
+/// Starts the watchers that ended while a panel still shows their item (a refused token, a source out
+/// of reach): a connection was tried, which may be what they ended on. Within the engine's runtime.
+pub(crate) fn watch_again(shared: &Arc<Shared>) {
+    for (key, generation) in shared.live.unwatched() {
+        tokio::spawn(run(Arc::downgrade(shared), key, generation));
+    }
+}
+
 /// `key`'s watcher: ticks until it stops, or the engine goes.
 async fn run(shared: std::sync::Weak<Shared>, key: ItemKey, generation: u64) {
     loop {
@@ -277,7 +299,28 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
             return Next::Stop;
         }
     };
-    let Ok(connector) = shared.connector(&item.connection) else {
+    // Waited for while it connects again.
+    let Ok(connection) = shared.connections.connected(&item.connection).await else {
+        return Next::Stop;
+    };
+    let reading = read_through(shared, &connection, generation, &item, details, read, now);
+    // Ended meanwhile: looked at again through what took its place, if anything did.
+    connection.run(reading).await.unwrap_or(Next::After(UNREAD))
+}
+
+/// What a tick reads of `item` through `connection`, its `details` stored and `read` (their version
+/// and when).
+async fn read_through(
+    shared: &Shared,
+    connection: &Connection,
+    generation: u64,
+    item: &Item,
+    details: Details,
+    read: Option<(Timestamp, Timestamp)>,
+    now: Instant,
+) -> Next {
+    let key = &item.key;
+    let Ok(connector) = connection.connector() else {
         return Next::Stop;
     };
     let spec = connector.live(key, &details.sections);
@@ -289,7 +332,7 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
         && shared.live.stale_due(key, item.updated_at, now, shared.poll_interval)
     {
         let every = spec.map_or(IDLE, |spec| spec.every);
-        let (next, read) = whole(shared, connector.as_ref(), &item, now, every).await;
+        let (next, read) = whole(shared, connector.as_ref(), item, now, every).await;
         if !read && next != Next::Stop {
             shared.live.stale_failed(key, generation, item.updated_at, now);
         }
@@ -307,7 +350,7 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
         Ok(answer) => answer,
         Err(SourceError::Unsupported) => {
             // The kind reads its checks with the rest: read them all, conditionally.
-            return whole(shared, connector.as_ref(), &item, now, spec.every).await.0;
+            return whole(shared, connector.as_ref(), item, now, spec.every).await.0;
         }
         Err(error) => return stop_on(shared, &item.connection, error, now, spec.every),
     };
@@ -345,7 +388,7 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
         // read gives the running checks as the live read does (`Connector::details`), so the
         // next live read stays conditional, the connector asking so only for a check stored as
         // its answer was (#907).
-        return whole(shared, connector.as_ref(), &item, now, spec.every).await.0;
+        return whole(shared, connector.as_ref(), item, now, spec.every).await.0;
     }
     Next::After(spec.every)
 }

@@ -37,6 +37,7 @@ mod attention;
 mod avatars;
 mod briefs;
 mod config;
+mod connections;
 mod details;
 mod fetch;
 mod git;
@@ -92,6 +93,7 @@ pub use agents::{
 pub use attention::{Attention, Facts, ReviewFacts, Why, attention, care};
 pub use briefs::{BriefText, BriefsStatus, ItemBrief, agent_group};
 pub use config::{SOURCES_VERSION, SourcesConfig};
+use connections::{Connection, Connections};
 pub use gargouille_brief::{Group as BriefGroup, Outcome as BriefOutcome, Rule as BriefRule, Suggested};
 pub use gargouille_llm::{
     ApiForm, ApiKey, CallError, Connect, FormTest, HttpConnect, KNOWN, KnownProvider, ModelChoice, Models, NewProvider,
@@ -519,9 +521,8 @@ pub(crate) struct Shared {
     store: Arc<Store>,
     /// The source kinds this build knows.
     kinds: Vec<Arc<dyn SourceKind>>,
-    sources: SourcesConfig,
-    /// The feeds of the connections' default views the engine added to `sources`, by id.
-    default_views: HashMap<String, &'static gargouille_source::DefaultView>,
+    /// The connections and their feeds: `sources.toml`, and what runs of it.
+    connections: Arc<Connections>,
     /// The agents, replaced whole when `agents.toml` changes ([`Engine::set_agents`]): a running
     /// session keeps what it started with.
     agents: Arc<RwLock<Arc<AgentsConfig>>>,
@@ -534,7 +535,6 @@ pub(crate) struct Shared {
     providers: Arc<providers::Registry>,
     /// Where tokens are read.
     tokens: Arc<dyn TokenStore>,
-    connectors: RwLock<HashMap<String, Arc<dyn Connector>>>,
     changes: broadcast::Sender<Commit>,
     notifications: broadcast::Sender<Notification>,
     agent_events: broadcast::Sender<SessionEvent>,
@@ -552,7 +552,7 @@ pub(crate) struct Shared {
     /// read is not lost.
     wake: watch::Sender<u64>,
     poll_interval: Duration,
-    /// What looks wrong in `sources.toml` without stopping it from loading.
+    /// What looked wrong at start in the other files, without stopping them from loading.
     config_warnings: Vec<String>,
     /// The feeds are read in the background.
     background: std::sync::atomic::AtomicBool,
@@ -566,9 +566,6 @@ pub(crate) struct Shared {
     images: images::Images,
     /// The items shown, whose running checks are read again.
     live: Arc<live::Watches>,
-    /// Who each connection's read token belongs to, once asked (the user's own items, for the
-    /// rules); kept in memory only: an account name is never written down.
-    logins: details::Logins,
     /// Wakes the background reads of details: a feed was read.
     details_wake: tokio::sync::Notify,
     /// Held by a round of briefs: rounds started together run one after the other.
@@ -587,9 +584,6 @@ pub(crate) struct Shared {
     /// Items updated before this were known before the engine started: no notification for them.
     /// A few minutes before the start: forges stamp to the second, and their clock and ours differ.
     started_at: Timestamp,
-    /// Held by a feed's read from looking at its connection's other feeds until the connection's
-    /// state is stored and told, by connection: the store and the status say the same.
-    connection_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Items read by their key: what is being read, what was not found lately.
     fetches: fetch::Fetches,
     /// Tests only: a feed read fine stops here before it stores its outcome, says it did, and
@@ -599,6 +593,26 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// What looks wrong in the configuration ([`Engine::config_warnings`]).
+    fn config_warnings(&self) -> Vec<String> {
+        let mut warnings = self.connections.now().config.warnings.clone();
+        warnings.extend(self.config_warnings.iter().cloned());
+        warnings
+    }
+
+    fn log_warnings(&self) {
+        for warning in self.config_warnings() {
+            tracing::warn!("{warning}");
+        }
+    }
+
+    /// The images of a connection removed go with it.
+    async fn tidy_images(&self) {
+        let now = self.connections.now();
+        let connections = now.config.connections.iter().map(|connection| connection.id.clone());
+        self.images.tidy(connections.collect()).await;
+    }
+
     /// The agents, as `agents.toml` says now.
     fn agents(&self) -> Arc<AgentsConfig> {
         Arc::clone(&self.agents.read().unwrap_or_else(PoisonError::into_inner))
@@ -620,41 +634,9 @@ impl Shared {
         self.publish_unrecorded(Changed::Agents, String::new()).await;
     }
 
-    /// The lock of `connection`'s state ([`Shared`]'s `connection_locks`).
-    fn connection_lock(&self, connection: &str) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(
-            self.connection_locks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(connection.to_owned())
-                .or_default(),
-        )
-    }
-
-    /// The connections connected, those of `home`'s kind and host first, in `sources.toml`'s
-    /// order: the first whose attachment an image is reads it ([`Engine::image`]).
-    fn attachment_connectors(&self, home: Option<&ItemKey>) -> Vec<(String, Arc<dyn Connector>)> {
-        let connectors = self.connectors.read().unwrap_or_else(PoisonError::into_inner);
-        let of_home = |connection: &&gargouille_source::ConnectionConfig| {
-            home.is_some_and(|home| {
-                connection.kind == home.kind() && connection_host(&connection.url).as_deref() == Some(home.host())
-            })
-        };
-        let (first, rest): (Vec<_>, Vec<_>) = self.sources.connections.iter().partition(of_home);
-        first
-            .into_iter()
-            .chain(rest)
-            .filter_map(|connection| Some((connection.id.clone(), connectors.get(&connection.id).cloned()?)))
-            .collect()
-    }
-
+    /// What reads `connection`, when it is connected now.
     fn connector(&self, connection: &str) -> Result<Arc<dyn Connector>> {
-        self.connectors
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(connection)
-            .cloned()
-            .ok_or_else(|| Error::NotConnected(connection.to_owned()))
+        self.connections.now().connector(connection)
     }
 
     /// Runs a database call on the blocking pool.
@@ -674,61 +656,31 @@ impl Shared {
         &self,
         write: impl FnOnce(&mut gargouille_store::Writer<'_>) -> gargouille_store::Result<T> + Send + 'static,
     ) -> Result<T> {
-        let (value, commit) = self.store(move |store| store.write(write)).await?;
-        self.publish(commit);
-        Ok(value)
+        Ok(self.commit((), write).await?.0)
     }
 
-    /// What kind of feed `feed` is, as its connection's kind declares it; `None` when its
-    /// connection or the kind is not known.
-    fn feed_kind(&self, feed: &gargouille_source::FeedConfig) -> Option<&'static gargouille_source::FeedKind> {
-        let connection = self
-            .sources
-            .connections
-            .iter()
-            .find(|connection| connection.id == feed.connection)?;
-        let kind = self.kinds.iter().find(|kind| kind.id() == connection.kind)?;
-        kind.feed_kinds().iter().find(|known| known.id == feed.kind)
-    }
-
-    /// The default view `feed` reads, when the engine created it for its connection
-    /// ([`SourcesConfig::add_default_views`]).
-    fn default_view(&self, feed: &gargouille_source::FeedConfig) -> Option<&'static gargouille_source::DefaultView> {
-        self.default_views.get(&feed.id).copied()
-    }
-
-    /// The ids of the event feeds ([`FeedKind::event`](gargouille_source::FeedKind::event)):
-    /// those whose items reach the inbox, the tray, notifications and briefs.
-    fn event_feeds(&self) -> std::collections::HashSet<String> {
-        self.sources
-            .feeds
-            .iter()
-            .filter(|feed| self.feed_kind(feed).is_some_and(|kind| kind.event))
-            .map(|feed| feed.id.clone())
-            .collect()
-    }
-
-    /// The configured connections' hosts, by kind: where a text's references may point.
-    fn source_hosts(&self) -> Vec<SourceHost> {
-        self.connection_hosts().map(|(_, host)| host).collect()
-    }
-
-    /// Each connection's id, kind and host, in `sources.toml`'s order.
-    fn connection_hosts(&self) -> impl Iterator<Item = (String, SourceHost)> {
-        self.sources.connections.iter().filter_map(|connection| {
-            let host = SourceHost {
-                kind: connection.kind.clone(),
-                host: connection_host(&connection.url)?,
-            };
-            Some((connection.id.clone(), host))
+    /// The same, with what it changed; `held` is let go of once it is published. Both are done where
+    /// it writes: a caller dropped meanwhile leaves nothing stored that nobody was told of.
+    async fn commit<T: Send + 'static>(
+        &self,
+        held: impl Send + 'static,
+        write: impl FnOnce(&mut gargouille_store::Writer<'_>) -> gargouille_store::Result<T> + Send + 'static,
+    ) -> Result<(T, Commit)> {
+        let changes = self.changes.clone();
+        self.store(move |store| {
+            let (value, commit) = store.write(write)?;
+            publish(&changes, commit.clone());
+            drop(held);
+            Ok((value, commit))
         })
+        .await
     }
 
     /// `connection`'s read token belongs to `login`: the user's own items are known by it. A new
     /// one is told as a change of the connection, so that lists apply the rules again.
-    async fn learned_login(&self, connection: &str, login: &str) {
-        if self.logins.learn(connection, login) {
-            self.publish_unrecorded(Changed::Connection, connection.to_owned())
+    async fn learned_login(&self, connection: &Connection, login: &str) {
+        if connection.learn(login) {
+            self.publish_unrecorded(Changed::Connection, connection.id().to_owned())
                 .await;
         }
     }
@@ -762,10 +714,59 @@ impl Shared {
 
     /// Tells the frontends what a commit changed (nobody listening is fine).
     fn publish(&self, commit: Commit) {
-        if !commit.changes.is_empty() {
-            let _ = self.changes.send(commit);
-        }
+        publish(&self.changes, commit);
     }
+}
+
+/// Tells who listens to `changes` what a commit changed (nobody listening is fine).
+fn publish(changes: &broadcast::Sender<Commit>, commit: Commit) {
+    if !commit.changes.is_empty() {
+        let _ = changes.send(commit);
+    }
+}
+
+/// The connections' hooks: their feeds read by [`sync`], and who has to hear that they changed. They
+/// do not hold the engine.
+fn connection_hooks(shared: &Weak<Shared>) -> connections::Hooks {
+    let (reading, changed, tried) = (Weak::clone(shared), Weak::clone(shared), Weak::clone(shared));
+    connections::Hooks {
+        read_feed: Box::new(move |feed| {
+            let shared = reading.upgrade();
+            Box::pin(async move {
+                if let Some(shared) = shared {
+                    sync::run_feed(&shared, &feed).await;
+                }
+            })
+        }),
+        changed: Box::new(move |ended| {
+            let shared = changed.upgrade();
+            Box::pin(async move {
+                if let Some(shared) = shared {
+                    connections_changed(&shared, &ended).await;
+                }
+            })
+        }),
+        tried: Box::new(move |_| {
+            let shared = tried.upgrade();
+            Box::pin(async move {
+                if let Some(shared) = shared {
+                    // What its items offer is known now, and those shown can be read.
+                    shared.publish_unrecorded(Changed::Connections, String::new()).await;
+                    live::watch_again(&shared);
+                }
+            })
+        }),
+    }
+}
+
+/// The configuration changed, the connections `ended` having ended: what failed or was refused
+/// through what was is forgotten, and the frontends told.
+async fn connections_changed(shared: &Shared, ended: &[String]) {
+    shared.fetches.forget(ended);
+    shared.details.forget(ended);
+    shared.images.forget_failures();
+    shared.avatars.forget_failures();
+    shared.publish_unrecorded(Changed::Connections, String::new()).await;
 }
 
 impl Engine {
@@ -788,20 +789,19 @@ impl Engine {
         let changes = broadcast::channel(256).0;
         let (transcripts, writer) = agents::Queue::new(Arc::clone(&store), broadcast::Sender::clone(&changes));
         runtime.spawn(writer);
-        let mut config_warnings = options.sources.warnings.clone();
-        config_warnings.extend(options.sources.unknown_options(&options.kinds));
-        config_warnings.extend(options.agents.warnings.iter().cloned());
+        let mut config_warnings = options.agents.warnings.clone();
         config_warnings.extend(ProvidersConfig::load(&options.providers)?.warnings);
-        for warning in &config_warnings {
-            tracing::warn!("{warning}");
-        }
-        let mut sources = options.sources;
-        let default_views = sources.add_default_views(&options.kinds);
+        let status = watch::channel(Status::default()).0;
         let agents = Arc::new(RwLock::new(Arc::new(options.agents)));
         let shared = Arc::new_cyclic(|shared: &Weak<Shared>| Shared {
             store,
-            sources,
-            default_views,
+            connections: Arc::new(Connections::new(
+                options.sources,
+                options.kinds.clone(),
+                Arc::clone(&options.tokens),
+                status.clone(),
+                connection_hooks(shared),
+            )),
             agents: Arc::clone(&agents),
             host: options.host,
             secret_revisions: std::sync::Mutex::default(),
@@ -819,9 +819,7 @@ impl Engine {
                     }
                 }),
             )),
-            tokens: Arc::clone(&options.tokens),
-            connectors: RwLock::new(HashMap::new()),
-            logins: details::Logins::default(),
+            tokens: options.tokens,
             live: Arc::default(),
             changes,
             notifications: broadcast::channel(64).0,
@@ -831,7 +829,7 @@ impl Engine {
             telling: agents::Telling::default(),
             git: git::Worktrees::new(options.git),
             workspaces: workspace::Workspaces::default(),
-            status: watch::channel(Status::default()).0,
+            status,
             wake: watch::channel(0).0,
             poll_interval: options.poll_interval,
             background: std::sync::atomic::AtomicBool::new(false),
@@ -847,29 +845,28 @@ impl Engine {
             briefs_nudge: tokio::sync::Notify::new(),
             briefs_stale: std::sync::atomic::AtomicBool::new(false),
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
-            connection_locks: std::sync::Mutex::default(),
             fetches: fetch::Fetches::default(),
             #[cfg(test)]
             hold_store_poll: std::sync::Mutex::default(),
             config_warnings,
-            kinds: options.kinds.clone(),
+            kinds: options.kinds,
         });
+        shared.log_warnings();
         // The sessions left starting (the app quit while they started) go, with what was made
         // for them.
         runtime.spawn(agents::delete_left_starting(Arc::clone(&shared)));
-        runtime.spawn(sync::start(Arc::clone(&shared), options.kinds, options.tokens));
-        runtime.spawn(avatars::run_lists(Arc::clone(&shared)));
-        // The images of a connection removed go with it.
-        let tidied = Arc::clone(&shared);
+        let trying = {
+            let _runtime = runtime.enter();
+            shared.connections.start()
+        };
+        let trying_for = Arc::clone(&shared);
         runtime.spawn(async move {
-            let connections = tidied
-                .sources
-                .connections
-                .iter()
-                .map(|connection| connection.id.clone())
-                .collect();
-            tidied.images.tidy(connections).await;
+            trying.await;
+            trying_for.status.send_modify(|status| status.ready = true);
         });
+        runtime.spawn(avatars::run_lists(Arc::clone(&shared)));
+        let tidied = Arc::clone(&shared);
+        runtime.spawn(async move { tidied.tidy_images().await });
         Ok(Self {
             shared,
             runtime: Some(runtime),
@@ -915,8 +912,8 @@ impl Engine {
     /// connection, or its kind is not of this build.
     #[must_use]
     pub fn connection_identity(&self, id: &str) -> Option<SourceIdentity> {
-        let connection = self.connections().iter().find(|connection| connection.id == id)?;
-        self.identity(&connection.kind)
+        let now = self.shared.connections.now();
+        Some(now.kind_of(now.configured(id)?)?.identity())
     }
 
     /// How the source of kind `kind` is shown; none when this build has no such kind.
@@ -926,10 +923,46 @@ impl Engine {
         Some(kind.identity())
     }
 
-    /// The connections this engine runs on, in `sources.toml`'s order as it was read.
+    /// The connections this engine runs on now, in `sources.toml`'s order.
     #[must_use]
-    pub fn connections(&self) -> &[ConnectionConfig] {
-        &self.shared.sources.connections
+    pub fn connections(&self) -> Vec<ConnectionConfig> {
+        self.shared.connections.now().config.connections.clone()
+    }
+
+    /// `sources.toml` changed: the connections and feeds of `sources` from now on, without stopping
+    /// anything else. Those added start, those removed stop, those that changed connect again; the
+    /// others go on, a read of theirs in flight too. Resolves once what stopped stores and tells
+    /// nothing more, the frontends were told ([`Changed::Connections`]), and each connection started
+    /// was tried: one that could not connect says so in [`Engine::status`], and stops no other.
+    ///
+    /// [`Error::Config`] when an id is there twice, or a feed's connection is not: nothing changes.
+    ///
+    /// What was stored stays: the items of a connection removed are in no feed's list any more, but
+    /// are still opened by their key, as the sessions about them are.
+    pub fn set_sources(&self, sources: SourcesConfig) -> Handle<()> {
+        // Taken now, in the caller's order: two changes in a row never land the other way round.
+        let asked = self.shared.connections.set_sources(sources);
+        self.spawn(|shared| {
+            Box::pin(async move {
+                shared.connections.settle(asked?).await;
+                shared.log_warnings();
+                shared.tidy_images().await;
+                Ok(())
+            })
+        })
+    }
+
+    /// A token of `connection` was written to the keychain, or removed from it: the connection
+    /// connects again with what is there now, as [`Engine::set_sources`] has one that changed do.
+    /// Nothing for one that is not configured.
+    pub fn token_changed(&self, connection: String) -> Handle<()> {
+        let asked = self.shared.connections.token_changed(connection);
+        self.spawn(|shared| {
+            Box::pin(async move {
+                shared.connections.settle(asked).await;
+                Ok(())
+            })
+        })
     }
 
     /// The items `text` names, read in `context`: each source finds its own
@@ -983,7 +1016,7 @@ impl Engine {
         items: impl IntoIterator<Item = &'a ItemKey>,
         repository: Option<(&str, &str)>,
     ) -> Option<Container> {
-        let hosts = self.shared.connection_hosts().collect();
+        let hosts = self.shared.connections.now().hosts();
         let works_in = repository.and_then(|(connection, path)| session::home::repository(&hosts, connection, path));
         session::home::only(items, works_in)
     }
@@ -1051,7 +1084,7 @@ impl Engine {
     /// one, nothing keeps the item current any more.
     #[must_use]
     pub fn has_connection_for(&self, key: &ItemKey) -> bool {
-        fetch::connections_of(&self.shared, key).next().is_some()
+        self.shared.connections.now().of(key).next().is_some()
     }
 
     /// Item `key`: stored, or read from its source by its key and stored, for what names an item
@@ -1250,18 +1283,18 @@ impl Engine {
     pub fn account(&self, connection: String) -> Handle<ConnectionCheck> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                ready(&shared).await?;
-                let read = shared.connector(&connection)?.account().await?;
-                shared.learned_login(&connection, &read.login).await;
+                let connected = shared.connections.connected(&connection).await?;
+                let read = connected.connector()?.account().await?;
+                shared.learned_login(&connected, &read.login).await;
                 let write = check_write_token(&shared, &connection)
                     .await
                     .map(|checked| checked.map_err(|error| error.to_string()));
+                let now = shared.connections.now();
                 let unreadable = read
                     .cannot_read
                     .iter()
                     .filter(|limit| {
-                        shared
-                            .sources
+                        now.config
                             .feeds
                             .iter()
                             .any(|feed| feed.connection == connection && feed.kind == limit.feed)
@@ -1296,15 +1329,16 @@ impl Engine {
         })
     }
 
-    /// What looks wrong in `sources.toml`, `agents.toml` and `providers.toml` (as it was at
-    /// start) without stopping them from loading: keys this build or a source kind does not know.
+    /// What looks wrong in `sources.toml` as it is now, and in `agents.toml` and `providers.toml` as
+    /// they were at start, without stopping them from loading: keys this build or a source kind does
+    /// not know.
     #[must_use]
-    pub fn config_warnings(&self) -> &[String] {
-        &self.shared.config_warnings
+    pub fn config_warnings(&self) -> Vec<String> {
+        self.shared.config_warnings()
     }
 
-    /// Starts reading every feed in the background, once connected; does nothing when it already
-    /// does. Call it after subscribing to [`Engine::notifications`] and [`Engine::changes`].
+    /// Starts reading every feed in the background, each once its connection is connected; does
+    /// nothing when it already does. Call it after subscribing to [`Engine::notifications`] and [`Engine::changes`].
     ///
     /// # Panics
     ///
@@ -1312,11 +1346,7 @@ impl Engine {
     pub fn sync_in_background(&self) {
         let runtime = self.runtime.as_ref().expect("the runtime lives until drop");
         let shared = Arc::clone(&self.shared);
-        runtime.spawn(async move {
-            if ready(&shared).await.is_ok() {
-                sync::in_background(&shared);
-            }
-        });
+        runtime.spawn(async move { sync::in_background(&shared) });
     }
 
     /// Reads every feed once, now, then the details due of the open items that need the user;
@@ -1431,7 +1461,7 @@ impl Engine {
     pub fn image(&self, url: String, home: Option<ItemKey>, asked: bool) -> Handle<ImageOutcome> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                let connectors = shared.attachment_connectors(home.as_ref());
+                let connectors = shared.connections.now().attachment_connectors(home.as_ref());
                 shared
                     .images
                     .get(&url, &connectors, asked, Timestamp::now())
@@ -2087,13 +2117,8 @@ const NOTIFY_GRACE_MS: i64 = 5 * 60 * 1000;
 
 /// Waits until every connection was tried.
 async fn ready(shared: &Shared) -> Result<()> {
-    shared
-        .status
-        .subscribe()
-        .wait_for(|status| status.ready)
-        .await
-        .map(|_| ())
-        .map_err(|_| Error::Stopped)
+    shared.connections.ready().await;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2127,11 +2152,8 @@ impl ConnectionCheck {
 /// Checks the write token of `connection`, when it has one stored: the source is asked through a
 /// connector given that token alone.
 async fn check_write_token(shared: &Shared, connection: &str) -> Option<Result<Account>> {
-    let config = shared
-        .sources
-        .connections
-        .iter()
-        .find(|config| config.id == connection && config.auth == Auth::Token)?;
+    let now = shared.connections.now();
+    let config = now.configured(connection).filter(|config| config.auth == Auth::Token)?;
     let token = match shared
         .tokens
         .get(&account(connection, gargouille_source::TokenUse::Write))
@@ -2140,7 +2162,7 @@ async fn check_write_token(shared: &Shared, connection: &str) -> Option<Result<A
         Ok(token) => token?,
         Err(error) => return Some(Err(error)),
     };
-    let kind = shared.kinds.iter().find(|kind| kind.id() == config.kind)?;
+    let kind = now.kind_of(config)?;
     let tokens = tokens::Tokens::given(Some(token));
     Some(async { Ok(kind.connect(config, &tokens)?.account().await?) }.await)
 }
@@ -2211,13 +2233,12 @@ async fn refresh_details_if(shared: Arc<Shared>, key: ItemKey, freshness: Freshn
 /// Reads `key`'s details from its source and stores them, publishing a change when they differ
 /// from the cached ones ([`Engine::refresh_details`]).
 pub(crate) async fn refresh_details(shared: &Shared, key: ItemKey) -> Result<()> {
-    ready(shared).await?;
     let lookup = key.clone();
     let item = shared
         .store(move |store| store.read(|r| r.item(&lookup)))
         .await?
         .ok_or_else(|| Error::UnknownItem(key.clone()))?;
-    let connector = shared.connector(&item.connection)?;
+    let connector = shared.connections.connected(&item.connection).await?.connector()?;
     let running = details::read(shared, connector.as_ref(), &item).await?;
     // A read for the background schedule too.
     shared.details.read(&item, std::time::Instant::now(), running);

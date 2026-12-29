@@ -23,9 +23,7 @@ async fn push(shared: Arc<Shared>, key: SessionKey, options: PushOptions) -> Res
     if !repo::valid_branch(git, &worktree.path, &branch).await? {
         return Err(Error::Git(format!("{branch:?} is not a branch name")));
     }
-    crate::ready(&shared).await?;
-    let forge = forge(&shared, &worktree.connection, &worktree.repository, TokenUse::Write)?;
-    let connector = shared.connector(&worktree.connection)?;
+    let forge = forge(&shared, &worktree.connection, &worktree.repository, TokenUse::Write).await?;
     let id = logged(
         &shared,
         &forge,
@@ -78,7 +76,7 @@ async fn push(shared: Arc<Shared>, key: SessionKey, options: PushOptions) -> Res
         Some(id),
     )
     .await?;
-    let outcome = connector.open_change(&worktree.repository, &request).await;
+    let outcome = forge.connector.open_change(&worktree.repository, &request).await;
     let error = outcome.as_ref().err().map(ToString::to_string);
     let link = outcome.as_ref().ok().map(|item| item.url.clone());
     finished(&shared, opening, error, link).await?;

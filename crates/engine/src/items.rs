@@ -22,6 +22,7 @@ use gargouille_model::agent::{LinkState, SessionAbout, SessionKey};
 use gargouille_model::{Container, Item, ItemKey, Timestamp};
 use gargouille_source::{Connector, Error as SourceError, Fetched, Validator};
 
+use crate::connections::Connection;
 use crate::session::{home, said};
 use crate::{Error, Result, Shared, details, stacks};
 
@@ -53,7 +54,7 @@ struct Worked {
 /// session is about, the items linked to it and those the agent named are read again, in the
 /// background. Resolves once what it said is read, before the next prompt starts another turn.
 pub(crate) async fn work_ended(shared: &Arc<Shared>, key: SessionKey) {
-    let hosts = shared.connection_hosts().collect();
+    let hosts = shared.connections.now().hosts();
     let worked = match shared.store(move |store| store.read(|r| worked(r, key, &hosts))).await {
         Ok(worked) => worked,
         Err(error) => {
@@ -142,7 +143,7 @@ async fn mentioned(shared: &Shared, worked: &Worked) -> Result<Vec<ItemKey>> {
 /// leaves `first` out, and `last` (the many changes a stack may hold) takes only what the others
 /// leave.
 pub(crate) async fn refresh(shared: &Shared, first: Option<ItemKey>, keys: Vec<ItemKey>, last: Vec<ItemKey>) {
-    if (first.is_none() && keys.is_empty() && last.is_empty()) || crate::ready(shared).await.is_err() {
+    if first.is_none() && keys.is_empty() && last.is_empty() {
         return;
     }
     let now = Instant::now();
@@ -156,7 +157,7 @@ pub(crate) async fn refresh(shared: &Shared, first: Option<ItemKey>, keys: Vec<I
             return;
         }
     };
-    let mut by_connection: Vec<(Arc<dyn Connector>, Vec<ToRead>)> = Vec::new();
+    let mut by_connection: Vec<(Arc<Connection>, Vec<ToRead>)> = Vec::new();
     let mut skipped = HashSet::new();
     for (item, validator) in stored {
         if let Some((_, items)) = by_connection
@@ -171,9 +172,9 @@ pub(crate) async fn refresh(shared: &Shared, first: Option<ItemKey>, keys: Vec<I
         if skipped.contains(&item.connection) {
             continue;
         }
-        match shared.connector(&item.connection) {
-            Ok(connector) if details::may_read(shared, &item.connection, now) => {
-                by_connection.push((connector, vec![(item, validator)]));
+        match shared.connections.connected(&item.connection).await {
+            Ok(connection) if details::may_read(shared, &item.connection, now) => {
+                by_connection.push((connection, vec![(item, validator)]));
             }
             _ => {
                 tracing::debug!(
@@ -184,11 +185,9 @@ pub(crate) async fn refresh(shared: &Shared, first: Option<ItemKey>, keys: Vec<I
             }
         }
     }
-    futures::future::join_all(
-        by_connection
-            .into_iter()
-            .map(|(connector, items)| read_connection(shared, connector, items, now)),
-    )
+    futures::future::join_all(by_connection.into_iter().map(|(connection, items)| async move {
+        connection.run(read_connection(shared, &connection, items, now)).await
+    }))
     .await;
 }
 
@@ -220,7 +219,10 @@ fn stored(
 
 /// Reads `items` of one connection again, one after another; stops when the source cannot
 /// answer.
-async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: Vec<ToRead>, now: Instant) {
+async fn read_connection(shared: &Shared, connection: &Connection, items: Vec<ToRead>, now: Instant) {
+    let Ok(connector) = connection.connector() else {
+        return;
+    };
     for (item, validator) in items {
         match read(shared, connector.as_ref(), &item.key, validator.as_ref()).await {
             // What a stack holds, and its checks, are its details.

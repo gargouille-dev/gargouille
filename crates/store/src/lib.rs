@@ -165,6 +165,10 @@ pub enum Entity {
     /// recorded by the store (they are folders): published by the engine once it read them, so
     /// that what lists them reads them again.
     LocalClones,
+    /// The connections the engine runs on (`sources.toml`, their tokens) changed, or one of them
+    /// was tried: connected, or not. Never recorded by the store (it is a file): published by the
+    /// engine, so that what is listed, read or offered through them is again.
+    Connections,
 }
 
 impl Entity {
@@ -185,6 +189,7 @@ impl Entity {
             Self::Avatars => "avatars",
             Self::Agents => "agents",
             Self::LocalClones => "local_clones",
+            Self::Connections => "connections",
         }
     }
 
@@ -205,6 +210,7 @@ impl Entity {
             Self::Avatars,
             Self::Agents,
             Self::LocalClones,
+            Self::Connections,
         ]
         .into_iter()
         .find(|entity| entity.as_str() == text)
