@@ -69,6 +69,8 @@ pub struct Background {
     prompt: DialogHandle,
     /// Quitting: what runs lets go, nothing opens again.
     quitting: bool,
+    /// Quitting to start again, as the version downloaded.
+    restarting: bool,
     _quit: Subscription,
     _follows_notices: Subscription,
     _follows_runner: Subscription,
@@ -152,6 +154,7 @@ impl Background {
                 instance: None,
                 prompt: DialogHandle::default(),
                 quitting: false,
+                restarting: false,
                 // However the app quits (the menu, the system, logging out), what runs lets go of
                 // the engine, so that it drains what it still has to write.
                 _quit: cx.on_app_quit(|this, cx| {
@@ -620,10 +623,21 @@ impl Background {
         }
     }
 
-    /// Stops the engine and starts the app again, as the version installed meanwhile.
+    /// Stops the engine and starts the app again as the version downloaded: installed meanwhile, or
+    /// by its installer once the app has quit, which starts it.
     fn restart_now(&mut self, cx: &mut Context<Self>) {
+        self.restarting = true;
+        // Read before letting go, which leaves it to `main`.
+        let by_its_installer = match Updating::global(cx) {
+            Updating::Itself(state) => state.read(cx).waits_for_quitting(),
+            Updating::Blocked(_) | Updating::Command(_) | Updating::Nobody => false,
+        };
         self.let_go(cx);
-        cx.restart();
+        if by_its_installer {
+            cx.quit();
+        } else {
+            cx.restart();
+        }
     }
 
     /// Stops the engine and quits.
@@ -636,6 +650,10 @@ impl Background {
     /// Gargouille started would find, and of the work in flight; nothing opens again.
     fn let_go(&mut self, cx: &mut Context<Self>) {
         self.quitting = true;
+        if let Updating::Itself(state) = Updating::global(cx) {
+            let (after, again) = (self.setup.after_quitting.clone(), self.restarting);
+            state.update(cx, |state, _| state.leave_to(&after, again));
+        }
         self.runner
             .update(cx, |runner, cx| runner.close(text("background.quitting"), cx));
         crate::app::live::install(None, cx);

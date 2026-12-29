@@ -78,6 +78,8 @@ fn main() -> ExitCode {
         }
     };
 
+    let after_quitting = gargouille_update::AfterQuitting::default();
+    let leaving = after_quitting.clone();
     let application = gpui_kit::application().with_assets(gargouille_ui::Assets);
     // macOS: the Dock icon clicked, or the app opened again, while it runs without a window.
     application.on_reopen(gargouille::reopen);
@@ -89,7 +91,10 @@ fn main() -> ExitCode {
             std::process::exit(1);
         };
         let opening = match gargouille::init(cx).and_then(|()| gargouille::Setup::detect(gargouille::source_kinds())) {
-            Ok(setup) => gargouille::start(std::sync::Arc::new(setup), instance, cli.login, cx),
+            Ok(mut setup) => {
+                setup.after_quitting = leaving;
+                gargouille::start(std::sync::Arc::new(setup), instance, cli.login, cx)
+            }
             Err(error) => fail(error),
         };
         // The window opens asynchronously.
@@ -104,5 +109,10 @@ fn main() -> ExitCode {
         })
         .detach();
     });
+    // Windows: the app can be replaced only now.
+    if let Err(error) = after_quitting.install() {
+        tracing::error!("cannot install the version downloaded: {error:#}");
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }

@@ -5,7 +5,8 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,8 @@ const OLD: &str = "0.0.1";
 const NEW: &str = "0.0.2";
 /// How long the installer may take to replace the app (Windows runs it after the app exits).
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long the app may take to open and download the update.
+const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A built and signed version: its package, and the file an update downloads with its signature.
 struct Version {
@@ -84,7 +87,118 @@ pub fn update_e2e() -> Result<()> {
     );
     wait_for_version(&app, NEW)?;
     println!("ok {OLD} updated itself to {NEW}");
+
+    // Then the app itself, opened as the user does: it finds, downloads and installs it.
+    let app = install_again(&app, &old.package, &work.join("installed-again"))?;
+    expect_version(&app, OLD)?;
+    updates_while_it_runs(&app, &work.join("home"))?;
+    println!("ok {OLD}, opened, updated itself to {NEW}");
     Ok(())
+}
+
+/// Installs `package` in `dir`, what is installed at `app` gone first: Windows' installer keeps
+/// one copy, and refuses to put an older version over a newer one.
+fn install_again(app: &Path, package: &Package, dir: &Path) -> Result<PathBuf> {
+    if let Package::WindowsInstaller(_) = package {
+        let installed = std::path::absolute(app.parent().context("no folder")?)?;
+        // `_?=` (last, unquoted): it runs from where it is, so that this waits for it to end.
+        let status = Command::new(installed.join("uninstall.exe"))
+            .arg("/S")
+            .arg(format!("_?={}", installed.display()))
+            .status()
+            .context("running the uninstaller")?;
+        ensure!(status.success(), "the uninstaller failed: {status}");
+    }
+    install(package, dir)
+}
+
+/// Opens the app, its files under `home`, and waits until it says the new version is ready; quits it
+/// as the user does. The new version is then installed, and the app stays closed.
+fn updates_while_it_runs(app: &Path, home: &Path) -> Result<()> {
+    // Closing the window quits, without asking which.
+    let config = if cfg!(windows) {
+        home.join("gargouille/Gargouille/config")
+    } else {
+        home.join("Library/Preferences/dev.gargouille.Gargouille")
+    };
+    fs::create_dir_all(&config)?;
+    fs::write(config.join("notifications.toml"), "version = 1\non_close = \"quit\"\n")?;
+
+    let mut child = Command::new(app)
+        .env("HOME", home)
+        .env("APPDATA", home)
+        .env("LOCALAPPDATA", home)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("starting {}", app.display()))?;
+    let said = child.stderr.take().context("no stderr")?;
+    let (lines, received) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(said).lines().map_while(Result::ok) {
+            eprintln!("app: {line}");
+            // Read to its end: the app would block on a full pipe.
+            let _ = lines.send(line);
+        }
+    });
+    let mut waited = vec!["window opened".to_owned(), format!("{NEW} is ready")];
+    let started = Instant::now();
+    while !waited.is_empty() {
+        let line = received
+            .recv_timeout(READY_TIMEOUT.saturating_sub(started.elapsed()))
+            .with_context(|| format!("the app did not say {waited:?} within {READY_TIMEOUT:?}"));
+        match line {
+            Ok(line) => waited.retain(|expected| !line.contains(expected.as_str())),
+            Err(error) => {
+                let _ = child.kill();
+                return Err(error);
+            }
+        }
+    }
+    if cfg!(target_os = "macos") {
+        // Replaced while it runs.
+        expect_version(app, NEW)?;
+    } else {
+        expect_version(app, OLD)?;
+    }
+
+    close(&child)?;
+    let status = child.wait()?;
+    println!("the app quit: {status}");
+    wait_for_version(app, NEW)?;
+    // The installer would start it at its very end.
+    thread::sleep(Duration::from_secs(5));
+    ensure!(!runs()?, "the app was started again after a plain quit");
+    Ok(())
+}
+
+/// Closes the app's window, as the user does (macOS: ends it, all being done by then).
+fn close(child: &Child) -> Result<()> {
+    let id = child.id().to_string();
+    let status = if cfg!(windows) {
+        Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg(format!(
+                "if (-not (Get-Process -Id {id}).CloseMainWindow()) {{ exit 1 }}"
+            ))
+            .status()?
+    } else {
+        Command::new("kill").arg(id).status()?
+    };
+    ensure!(status.success(), "the app's window could not be closed: {status}");
+    Ok(())
+}
+
+/// Whether a Gargouille runs.
+fn runs() -> Result<bool> {
+    let output = if cfg!(windows) {
+        Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq gargouille.exe", "/NH"])
+            .output()?
+    } else {
+        Command::new("pgrep").args(["-xl", "gargouille"]).output()?
+    };
+    Ok(String::from_utf8_lossy(&output.stdout).contains("gargouille"))
 }
 
 /// Builds `version` of the app from a copy of the tracked files (the version is compiled in),

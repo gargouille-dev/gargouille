@@ -1,6 +1,7 @@
 //! The app updating itself, from nowhere: what each check finds is the test's.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gargouille::Setup;
@@ -15,6 +16,8 @@ pub struct FakeUpdater {
     /// Why the next download fails.
     pub download_fails: Mutex<Option<&'static str>>,
     pub installed: Mutex<Vec<String>>,
+    /// The last one was to be started once installed.
+    pub started_again: AtomicBool,
     /// As on Windows: the app has to quit to be replaced.
     pub replaced_after_quitting: bool,
 }
@@ -36,8 +39,9 @@ impl Updater for FakeUpdater {
         }
     }
 
-    fn install(&self, package: Package) -> anyhow::Result<()> {
+    fn install(&self, package: Package, start_again: bool) -> anyhow::Result<()> {
         self.installed.lock().unwrap().push(package.release().version.clone());
+        self.started_again.store(start_again, Ordering::SeqCst);
         Ok(())
     }
 

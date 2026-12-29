@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use cargo_packager_updater::semver::Version;
 use cargo_packager_updater::url::Url;
-use cargo_packager_updater::{Config, Update, UpdaterBuilder};
+use cargo_packager_updater::{Config, Update, UpdaterBuilder, WindowsConfig, WindowsUpdateInstallMode};
 
 use crate::{Channel, Package, Release, Updater};
 
@@ -73,14 +73,27 @@ impl Updater for PackagerUpdater {
         Ok(Package::new(release.clone(), bytes))
     }
 
-    fn install(&self, package: Package) -> Result<()> {
+    fn install(&self, package: Package, start_again: bool) -> Result<()> {
         let (release, bytes) = package.into_parts();
-        found(&release)?.install(bytes)?;
+        let mut update = found(&release)?.clone();
+        if !start_again {
+            update.config.windows = Some(unseen());
+        }
+        update.install(bytes)?;
         Ok(())
     }
 
     fn replaces_running_app(&self) -> bool {
         cfg!(target_os = "macos")
+    }
+}
+
+/// The Windows installer run unseen, nothing started after it. Not `Quiet`: cargo-packager has it
+/// start the app (`/R`). Its other mode without arguments of its own is `BasicUi`.
+fn unseen() -> WindowsConfig {
+    WindowsConfig {
+        installer_args: Some(vec!["/S".to_owned()]),
+        install_mode: Some(WindowsUpdateInstallMode::BasicUi),
     }
 }
 
@@ -100,6 +113,18 @@ fn percent(received: u64, total: u64) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unseen_the_installer_starts_nothing() {
+        let config = unseen();
+        let mode = config.install_mode.unwrap();
+        let mut arguments: Vec<&str> = mode.nsis_args().to_vec();
+        let ours = config.installer_args.unwrap();
+        arguments.extend(ours.iter().map(String::as_str));
+        assert_eq!(arguments, ["/S"], "silent, and no /R");
+        let shown = WindowsUpdateInstallMode::default();
+        assert_eq!(shown.nsis_args(), ["/P", "/R"], "its progress, then the app again");
+    }
 
     #[test]
     fn progress_is_a_percentage() {
