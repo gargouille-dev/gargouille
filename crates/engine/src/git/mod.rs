@@ -1,10 +1,8 @@
-//! Sessions working in git: a session's worktree, created from a clone (at a pull or merge
-//! request's head, at the repository's default branch, or the clone itself), snapshotted at the
-//! end of each turn and when its background work ends while idle (each snapshot written published
-//! as a [`Changed::Snapshot`](crate::Changed::Snapshot)), removed with its session when Gargouille
-//! created it (never the clone);
-//! pushing its branch and opening a pull or merge request on the user's click, logged like every
-//! write; the items a turn worked on offered for linking.
+//! Gargouille's git: the worktrees sessions work in, made from a clone (at a pull or merge
+//! request's head, at the repository's default branch, or the clone itself) and removed when
+//! Gargouille made them (never the clone); the clones of this machine; the connections'
+//! repositories. When a worktree is made, snapshotted, pushed or removed is its session's
+//! [`workspace`](crate::workspace)'s.
 //!
 //! Git runs as a subprocess (`process`): no git library. Gargouille's own git operations that talk
 //! to a forge (a clone, a fetch, a push) get the connection's token in their environment only,
@@ -15,39 +13,27 @@
 //! - `process`: running git, the token in its environment, what it says redacted;
 //! - `repo`: worktrees, fetching, pushing, cloning;
 //! - `snapshot`: snapshots under `refs/gargouille/<session>/<n>` and diffs between them;
-//! - `background`: snapshots when an idle session's background work ends (ACP v2);
-//! - `links`: what a turn worked on, found;
 //! - `clones`: the clones already on this machine, the user's and Gargouille's own, matched to
 //!   the connections' repositories, for a new session to work in.
-//!
-//! Each session's git work is one at a time (a lock per session): a turn's end (its snapshot, its
-//! links) is done before the next turn starts, and before its snapshots or links are read; so is
-//! a snapshot when background work ends ([`Watcher`]).
 
-mod background;
 pub(crate) mod clones;
-pub(crate) mod links;
 mod process;
-mod repo;
-mod snapshot;
+pub(crate) mod repo;
+pub(crate) mod snapshot;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+use std::sync::{Arc, PoisonError, RwLock};
 
+use gargouille_model::Timestamp;
 use gargouille_model::agent::{
-    LinkFound, LinkState, ListedRepository, LocalClone, OpenChange, PushOptions, Pushed, RepositoryChoice,
-    RepositoryList, SessionKey, SessionLink, Snapshot, SnapshotPoint, UnsavedWork, Update, Worktree, WorktreeAt,
-    WorktreeRequest,
+    ListedRepository, LocalClone, RepositoryChoice, RepositoryList, Worktree, WorktreeAt, WorktreeRequest,
 };
-use gargouille_model::{ItemKey, Timestamp};
-use gargouille_source::{Auth, ChangeRequest, ConnectionConfig, GitAccess, Secrets as _, SourceKind, TokenUse};
-use gargouille_store::Origin;
+use gargouille_source::{Auth, ConnectionConfig, GitAccess, Secrets as _, SourceKind, TokenUse};
 
-use self::links::Worked;
 use self::process::{Credentials, Git};
 use crate::tokens::Tokens;
 use crate::{Engine, Error, Handle, Result, Shared};
@@ -81,28 +67,20 @@ impl GitOptions {
     }
 }
 
-/// The engine's git: how it runs, the tokens of the connections it reaches, and a lock per
-/// session.
+/// The engine's git: how it runs, the tokens of the connections it reaches, and the clones.
 pub(crate) struct Worktrees {
-    git: Git,
+    pub(crate) git: Git,
     /// Absolute.
     root: PathBuf,
     /// The tokens of the connections whose kind Gargouille's git reaches, read once when
     /// connecting.
     tokens: RwLock<HashMap<String, Arc<Tokens>>>,
-    /// One git work at a time per session.
-    locks: Mutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>,
     /// One clone at a time.
     cloning: tokio::sync::Mutex<()>,
-    /// The sessions whose background work ending is snapshotted.
-    background: Arc<background::Background>,
     /// Names worktrees apart.
     next: AtomicU64,
     /// The clones on this machine, as last found.
     clones: clones::Clones,
-    /// Held by a test: what the ends of turns do in the background waits.
-    #[cfg(test)]
-    ends: tokio::sync::RwLock<()>,
 }
 
 impl std::fmt::Debug for Worktrees {
@@ -120,13 +98,9 @@ impl Worktrees {
             git: Git::new(options.program, options.environment, root.join("hooks-off")),
             root,
             tokens: RwLock::default(),
-            locks: Mutex::default(),
             cloning: tokio::sync::Mutex::const_new(()),
-            background: Arc::default(),
             next: AtomicU64::new(0),
             clones: clones::Clones::new(options.clone_roots),
-            #[cfg(test)]
-            ends: tokio::sync::RwLock::const_new(()),
         }
     }
 
@@ -140,50 +114,8 @@ impl Worktrees {
         }
     }
 
-    pub(crate) fn lock(&self, session: SessionKey) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(
-            self.locks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(session)
-                .or_default(),
-        )
-    }
-
-    fn forget(&self, session: SessionKey) {
-        self.locks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&session);
-    }
-
     fn worktrees(&self) -> PathBuf {
         self.root.join("worktrees")
-    }
-
-    /// What the ends of turns do in the background waits until the guard is dropped, as other git
-    /// work of the session would make it.
-    #[cfg(test)]
-    pub(crate) async fn hold_ends(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
-        self.ends.write().await
-    }
-
-    /// Background snapshots wait until released (tests).
-    #[cfg(test)]
-    pub(crate) fn hold_background(&self) {
-        self.background.hold();
-    }
-
-    /// The background snapshots held go.
-    #[cfg(test)]
-    pub(crate) fn release_background(&self) {
-        self.background.release();
-    }
-
-    /// No background snapshot waits, nor runs.
-    #[cfg(test)]
-    pub(crate) fn background_settled(&self) -> bool {
-        self.background.settled()
     }
 
     /// The clones found are stale.
@@ -198,12 +130,6 @@ impl Worktrees {
         self.clones.set_limit(limit);
     }
 
-    /// How many background snapshots were attempted.
-    #[cfg(test)]
-    pub(crate) fn background_attempts(&self) -> usize {
-        self.background.attempts()
-    }
-
     /// A name no other worktree has.
     fn name(&self) -> String {
         format!("{}-{}", Timestamp::now().0, self.next.fetch_add(1, Ordering::Relaxed))
@@ -211,21 +137,21 @@ impl Worktrees {
 }
 
 /// A forge's repository, as Gargouille's git reaches it.
-struct Forge {
+pub(crate) struct Forge {
     /// The kind's and the connection's: `github:github.com/acme/widget`, what writes are logged
     /// about.
-    logged_as: String,
+    pub(crate) logged_as: String,
     /// Its URL.
-    url: String,
+    pub(crate) url: String,
     access: GitAccess,
-    credentials: Option<Credentials>,
+    pub(crate) credentials: Option<Credentials>,
 }
 
 /// `repository` of `connection`, with its token for `usage`: [`Error::NotConnected`] when the
 /// connection did not connect, or when it is authenticated by a token and has none for `usage`
 /// (never reached unauthenticated instead). A public connection (`auth = "none"`) has none.
 /// Once [`crate::ready`].
-fn forge(shared: &Shared, connection: &str, repository: &str, usage: TokenUse) -> Result<Forge> {
+pub(crate) fn forge(shared: &Shared, connection: &str, repository: &str, usage: TokenUse) -> Result<Forge> {
     if !valid_repository(repository) {
         return Err(Error::Config(format!("{repository:?} is not a repository path")));
     }
@@ -349,460 +275,6 @@ pub(crate) async fn discard(shared: &Shared, worktree: &Worktree) {
     {
         tracing::warn!(path = %worktree.path.display(), "cannot remove a worktree: {error}");
     }
-}
-
-/// Session `key` started in `worktree`: where it starts marked, the base of its snapshots.
-pub(crate) async fn session_started(shared: &Shared, key: SessionKey, worktree: &Worktree) {
-    let lock = shared.git.lock(key);
-    let _held = lock.lock().await;
-    if let Err(error) = snapshot::mark_base(&shared.git.git, &worktree.path, key).await {
-        tracing::warn!(%key, "cannot mark where the session starts: {error}");
-    }
-}
-
-/// What a turn's end needs: the session's worktree when it started, if it had one.
-pub(crate) struct Turn {
-    worktree: Option<Worktree>,
-    /// Counted as running for background snapshots until its end, or until dropped.
-    turning: background::Turning,
-}
-
-/// Session `key` starts a turn: once the previous turn's end is done, what its end needs.
-pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
-    // A background snapshot waiting is cancelled: the turn's end snapshots the worktree. First,
-    // so that this returning or not (dropped meanwhile), the turn stops counting once it goes.
-    let turning = shared.git.background.turn_starts(key);
-    let lock = shared.git.lock(key);
-    let _held = lock.lock().await;
-    let worktree = match shared.store(move |store| store.read(|r| r.session_worktree(key))).await {
-        Ok(worktree) => worktree,
-        Err(error) => {
-            tracing::warn!(%key, "cannot read the session's worktree: {error}");
-            None
-        }
-    };
-    if let Some(worktree) = &worktree
-        && let Err(error) = snapshot::mark_base(&shared.git.git, &worktree.path, key).await
-    {
-        // Marked when it started; but for a start that could not.
-        tracing::warn!(%key, "cannot mark where the session starts: {error}");
-    }
-    Turn { worktree, turning }
-}
-
-/// Session `key`'s follow-up ended (what it told written): the items it worked
-/// on offered for linking, as at a turn's end ([`turn_ended`]): in the background, this
-/// returning once it holds the session's lock. Nothing for a session deleted meanwhile.
-pub(crate) async fn follow_up_ended(shared: &Arc<Shared>, key: SessionKey) {
-    match shared.store(move |store| store.read(|r| r.session(key))).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return,
-        Err(error) => {
-            tracing::warn!(%key, "cannot read the session: {error}");
-            return;
-        }
-    }
-    let worked = worked(shared, key).await;
-    let held = shared.git.lock(key).lock_owned().await;
-    let shared = Arc::clone(shared);
-    tokio::spawn(async move {
-        let unread = offer_stored(&shared, key, &worked).await;
-        drop(held);
-        offer_unread(&shared, key, unread).await;
-    });
-}
-
-/// Session `key`'s turn ended (its agent idle; what it told written): the items it `worked` on
-/// ([`worked`]) offered for linking, its worktree snapshotted. Done in the background,
-/// before anything else of the session's git work: this returns once it holds the session's lock.
-pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn, worked: Worked) {
-    // Background work ending from now on is snapshotted after this one.
-    turn.turning.end();
-    let held = shared.git.lock(key).lock_owned().await;
-    let shared = Arc::clone(shared);
-    tokio::spawn(async move {
-        #[cfg(test)]
-        let _ = shared.git.ends.read().await;
-        // First: a snapshot may take long.
-        let unread = offer_stored(&shared, key, &worked).await;
-        // Still its worktree: a session deleted meanwhile is left alone (its clone too).
-        let worktree = match &turn.worktree {
-            Some(worktree) => worktree_of(&shared, key).await.filter(|stored| stored == worktree),
-            None => None,
-        };
-        if let Some(worktree) = &worktree {
-            // Background work ending while idle is snapshotted the same way ([`Watcher`]).
-            if let Err(error) = snapshot_locked(&shared, key, worktree).await {
-                tracing::warn!(%key, "cannot snapshot the worktree: {error}");
-            }
-        }
-        drop(held);
-        offer_unread(&shared, key, unread).await;
-    });
-}
-
-/// What session `key`'s agent did since the user's last message ([`links::worked`]): read as its work
-/// ends, before anything that may take long: it may go on meanwhile, and what it does then is
-/// offered when that ends. Nothing when it cannot be read, logged.
-pub(crate) async fn worked(shared: &Shared, key: SessionKey) -> Worked {
-    links::worked(shared, key).await.unwrap_or_else(|error| {
-        tracing::warn!(%key, "cannot read what the agent worked on: {error}");
-        Worked::default()
-    })
-}
-
-/// Offers for linking what session `key`'s agent `worked` on: the pull or merge requests in its tool
-/// calls, the items in its last message. What is left of that message is returned to
-/// [`offer_unread`]: the items not stored, and all of a listing, only what it is about being
-/// offered, told once the whole of it is read. The session's lock is held.
-async fn offer_stored(shared: &Shared, key: SessionKey, worked: &Worked) -> links::Named {
-    // What the session knows already uses up none of these few.
-    let mut known = known_links(shared, key).await;
-    let mut found = links::in_tool_calls(shared, worked, &known);
-    // Offered already: not read from its source to tell what it is.
-    known.extend(found.iter().cloned());
-    let mut named = links::in_last_message(shared, worked, &known)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%key, "cannot find the items the agent named: {error}");
-            links::Named::default()
-        });
-    if !named.listing {
-        found.append(&mut named.stored);
-    }
-    suggest(shared, key, found).await;
-    named
-}
-
-/// Offers what is left of `named` ([`offer_stored`]): those its source has, or the stacks among
-/// them when it is a listing. The session's lock is not held: the next prompt does not wait for a
-/// forge.
-async fn offer_unread(shared: &Shared, key: SessionKey, named: links::Named) {
-    let mut read = named.stored;
-    for candidates in &named.unread {
-        match crate::fetch::named(shared, candidates).await {
-            Ok(item) => read.extend(item),
-            Err(error) => tracing::debug!(%key, "cannot read an item the agent named: {error}"),
-        }
-    }
-    if named.listing {
-        read = links::work_of(read);
-    }
-    if read.is_empty() {
-        return;
-    }
-    // Its source may name it otherwise (an issue moved to another repository).
-    let known = known_links(shared, key).await;
-    read.retain(|item| !known.contains(item));
-    suggest(shared, key, read).await;
-}
-
-/// What session `key` knows already ([`links::known`]); nothing when it cannot be read, logged.
-async fn known_links(shared: &Shared, key: SessionKey) -> std::collections::HashSet<ItemKey> {
-    links::known(shared, key).await.unwrap_or_else(|error| {
-        tracing::warn!(%key, "cannot read the session's links: {error}");
-        std::collections::HashSet::new()
-    })
-}
-
-/// Offers `items`, named by the agent, for linking to session `key`.
-async fn suggest(shared: &Shared, key: SessionKey, items: Vec<ItemKey>) {
-    if items.is_empty() {
-        return;
-    }
-    let found: Vec<(ItemKey, LinkFound)> = items.into_iter().map(|item| (item, LinkFound::Named)).collect();
-    let now = Timestamp::now();
-    if let Err(error) = shared.write(move |w| w.suggest_links(key, &found, now)).await {
-        tracing::warn!(%key, "cannot offer what the agent worked on: {error}");
-    }
-}
-
-/// What the agent of a session working in a worktree tells about it, followed so that its
-/// background work ending while idle is snapshotted (ACP v2), as at a turn's end: kept by the
-/// agent's publisher, from when it is attached until it ends (dropped: what it listed is not known
-/// any more).
-pub(crate) struct Watcher {
-    shared: Weak<Shared>,
-    key: SessionKey,
-    epoch: u64,
-}
-
-impl Watcher {
-    /// Session `key`, working in a worktree, has a new agent: followed.
-    pub(crate) fn new(shared: &Arc<Shared>, key: SessionKey) -> Self {
-        Self {
-            shared: Arc::downgrade(shared),
-            key,
-            epoch: shared.git.background.attached(key),
-        }
-    }
-
-    /// The agent told `update` about the session, in order: the first ending of a batch starts
-    /// its snapshot, after a while ([`background::DEBOUNCE`]).
-    /// What cannot matter (most of what an agent streams) is let through first, without a look
-    /// at the sessions followed.
-    pub(crate) fn observed(&self, update: &Update) {
-        if !background::concerns(update) {
-            return;
-        }
-        let Some(shared) = self.shared.upgrade() else {
-            return;
-        };
-        let Some(batch) = shared.git.background.observed(self.key, self.epoch, update) else {
-            return;
-        };
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => {
-                runtime.spawn(background_ended(shared, self.key, batch));
-            }
-            // No runtime (the engine stopping): the batch is dropped.
-            Err(_) => {
-                shared.git.background.due(self.key, batch.number());
-            }
-        }
-    }
-}
-
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        if let Some(shared) = self.shared.upgrade() {
-            shared.git.background.detached(self.key, self.epoch);
-        }
-    }
-}
-
-/// Batch `batch` of background work ended in session `key`: after a while, its worktree
-/// snapshotted under its lock, unless a turn started meanwhile (its end snapshots it), the agent
-/// works (when it tells idle), or the session was deleted: cancelled, it returns at once.
-async fn background_ended(shared: Arc<Shared>, key: SessionKey, mut batch: background::Batch) {
-    let shared = &shared;
-    if !shared.git.background.debounce(&mut batch).await {
-        return;
-    }
-    // Its lock looked up while the batch waits: a session deleted meanwhile gets none again.
-    let Some(lock) = shared
-        .git
-        .background
-        .waiting(key, batch.number(), || shared.git.lock(key))
-    else {
-        return;
-    };
-    let _held = lock.lock().await;
-    if !shared.git.background.due(key, batch.number()) {
-        return;
-    }
-    let Some(worktree) = worktree_of(shared, key).await else {
-        return;
-    };
-    shared.git.background.attempt();
-    if let Err(error) = snapshot_locked(shared, key, &worktree).await {
-        tracing::warn!(%key, "cannot snapshot the worktree after background work: {error}");
-    }
-}
-
-/// Snapshots `worktree`, session `key`'s, its lock held: one written is published
-/// ([`Changed::Snapshot`](crate::Changed::Snapshot)), before its lock goes (whoever reads the
-/// snapshots after the change reads it).
-async fn snapshot_locked(shared: &Shared, key: SessionKey, worktree: &Worktree) -> Result<Option<Snapshot>> {
-    let taken = snapshot::take(&shared.git.git, &worktree.path, key).await?;
-    if taken.is_some() {
-        snapshot_published(shared, key).await;
-    }
-    Ok(taken)
-}
-
-/// Tells the frontends session `key` has a new snapshot: a change of no write, at the store's
-/// current revision (nothing is recorded: a snapshot is a git ref).
-async fn snapshot_published(shared: &Shared, key: SessionKey) {
-    shared
-        .publish_unrecorded(gargouille_store::Entity::Snapshot, key.0.to_string())
-        .await;
-}
-
-/// Session `key`'s worktree, when it has one (it is about to be deleted).
-pub(crate) async fn worktree_of(shared: &Shared, key: SessionKey) -> Option<Worktree> {
-    shared
-        .store(move |store| store.read(|r| r.session_worktree(key)))
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%key, "cannot read the session's worktree: {error}");
-            None
-        })
-}
-
-/// Session `key` was deleted: its snapshots go, and its worktree with its branch when Gargouille
-/// created it (never the clone). A failure is logged.
-pub(crate) async fn session_deleted(shared: &Shared, key: SessionKey, worktree: Option<Worktree>) {
-    // First: a background snapshot waiting does not take its lock again.
-    shared.git.background.forget(key);
-    let lock = shared.git.lock(key);
-    let held = lock.lock().await;
-    if let Some(worktree) = worktree {
-        let git = &shared.git.git;
-        if let Err(error) = repo::delete_refs(git, &worktree.clone, &snapshot::prefix(key)).await {
-            tracing::warn!(%key, "cannot delete the session's snapshots: {error}");
-        }
-        discard(shared, &worktree).await;
-    }
-    drop(held);
-    shared.git.forget(key);
-}
-
-/// What deleting session `key` would lose of its worktree, its lock held: `None` without a
-/// worktree Gargouille created (the clone itself stays), one already gone, or nothing to lose.
-async fn unsaved_work(shared: &Shared, key: SessionKey) -> Result<Option<UnsavedWork>> {
-    let lock = shared.git.lock(key);
-    let _held = lock.lock().await;
-    let Some(worktree) = shared
-        .store(move |store| store.read(|r| r.session_worktree(key)))
-        .await?
-    else {
-        return Ok(None);
-    };
-    if !worktree.created || !worktree.path.exists() {
-        return Ok(None);
-    }
-    let known = [snapshot::base_ref(key), snapshot::pushed_ref(key)];
-    let work = repo::unsaved(&shared.git.git, &worktree.path, &known).await?;
-    if work.is_empty() {
-        return Ok(None);
-    }
-    // The branch it is on now: the agent may have made another, or left it on none.
-    let branch = repo::current_branch(&shared.git.git, &worktree.path).await?;
-    Ok(Some(UnsavedWork { branch, ..work }))
-}
-
-/// Session `key`'s worktree: [`Error::NoWorktree`] without one.
-async fn required(shared: &Shared, key: SessionKey) -> Result<Worktree> {
-    shared
-        .store(move |store| store.read(|r| r.session_worktree(key)))
-        .await?
-        .ok_or(Error::NoWorktree(key))
-}
-
-/// Pushes session `key`'s worktree to `options.branch` with the connection's write token, then
-/// opens a pull or merge request when asked, each logged; the one opened linked to the session.
-async fn push(shared: Arc<Shared>, key: SessionKey, options: PushOptions) -> Result<Pushed> {
-    let lock = shared.git.lock(key);
-    let _held = lock.lock().await;
-    let worktree = required(&shared, key).await?;
-    let git = &shared.git.git;
-    let branch = options.branch;
-    if !repo::valid_branch(git, &worktree.path, &branch).await? {
-        return Err(Error::Git(format!("{branch:?} is not a branch name")));
-    }
-    crate::ready(&shared).await?;
-    let forge = forge(&shared, &worktree.connection, &worktree.repository, TokenUse::Write)?;
-    let connector = shared.connector(&worktree.connection)?;
-    let id = logged(
-        &shared,
-        &forge,
-        &worktree.connection,
-        "push",
-        serde_json::json!({ "branch": branch }),
-        None,
-    )
-    .await?;
-    // The commit pushed, by its id: a commit made while it is pushed is not marked pushed.
-    let outcome = match repo::head(git, &worktree.path).await {
-        Ok(commit) => repo::push(
-            git,
-            &worktree.path,
-            &commit,
-            &forge.url,
-            &branch,
-            forge.credentials.as_ref(),
-        )
-        .await
-        .map(|()| commit),
-        Err(error) => Err(error),
-    };
-    finished(&shared, id, outcome.as_ref().err().map(ToString::to_string), None).await?;
-    let commit = outcome?;
-    // What was pushed is saved: deleting the session does not warn about it.
-    let pushed_ref = snapshot::pushed_ref(key);
-    if let Err(error) = git
-        .output(process::Run::new(
-            &worktree.path,
-            ["update-ref", "--", pushed_ref.as_str(), commit.as_str()],
-        ))
-        .await
-    {
-        tracing::warn!(%key, "cannot mark what was pushed: {error}");
-    }
-    let mut pushed = Pushed {
-        branch: branch.clone(),
-        change: None,
-        url: None,
-    };
-    let Some(OpenChange { title, body, base }) = options.open_change else {
-        return Ok(pushed);
-    };
-    let request = ChangeRequest {
-        head: branch,
-        base,
-        title,
-        body,
-    };
-    let opening = logged(
-        &shared,
-        &forge,
-        &worktree.connection,
-        "open_change",
-        serde_json::json!({ "head": request.head, "base": request.base, "title": request.title, "body": request.body }),
-        Some(id),
-    )
-    .await?;
-    let outcome = connector.open_change(&worktree.repository, &request).await;
-    let error = outcome.as_ref().err().map(ToString::to_string);
-    let link = outcome.as_ref().ok().map(|item| item.url.clone());
-    finished(&shared, opening, error, link).await?;
-    let item = outcome?;
-    // The user asked for it from this session: theirs, linked.
-    let (linked, now) = (item.key.clone(), Timestamp::now());
-    shared
-        .write(move |w| w.set_link(key, &linked, LinkState::Linked, LinkFound::Opened, now))
-        .await?;
-    pushed.change = Some(item.key);
-    pushed.url = Some(item.url);
-    Ok(pushed)
-}
-
-/// Logs a write about `forge`'s repository, before it is sent: its id.
-async fn logged(
-    shared: &Shared,
-    forge: &Forge,
-    connection: &str,
-    action: &'static str,
-    payload: serde_json::Value,
-    parent: Option<i64>,
-) -> Result<i64> {
-    let (about, connection) = (forge.logged_as.clone(), connection.to_owned());
-    let origin = if parent.is_some() {
-        Origin::FollowUp
-    } else {
-        Origin::Click
-    };
-    shared
-        .write(move |w| {
-            w.start_write_about(
-                &about,
-                &connection,
-                action,
-                Some(&payload),
-                origin,
-                parent,
-                Timestamp::now(),
-            )
-        })
-        .await
-}
-
-/// Logs how write `id` ended.
-async fn finished(shared: &Shared, id: i64, error: Option<String>, link: Option<String>) -> Result<()> {
-    shared
-        .write(move |w| w.finish_write(id, error.as_deref(), link.as_deref()))
-        .await
 }
 
 /// Clones `repository` of `connection` under the root (`clones/<connection>/<repository>`) with
@@ -1080,158 +552,5 @@ impl Engine {
     #[must_use]
     pub fn reaches_with_git(&self, connection: &str) -> bool {
         reaches_with_git(&self.shared, connection)
-    }
-
-    /// The default branch of the repository `session` works on, as the source has it (`main`),
-    /// asked with the connection's read token. [`Error::NoWorktree`] for a session not working in
-    /// git.
-    pub fn default_branch(&self, session: SessionKey) -> Handle<String> {
-        self.spawn(move |shared| {
-            Box::pin(async move {
-                let worktree = required(&shared, session).await?;
-                crate::ready(&shared).await?;
-                let forge = forge(&shared, &worktree.connection, &worktree.repository, TokenUse::Read)?;
-                let branch =
-                    repo::default_branch(&shared.git.git, &worktree.path, &forge.url, forge.credentials.as_ref())
-                        .await?;
-                Ok(branch.strip_prefix("refs/heads/").unwrap_or(&branch).to_owned())
-            })
-        })
-    }
-
-    /// What deleting `session` would lose of the worktree Gargouille created for it, to warn
-    /// first: changes not committed, untracked files (ignored ones not), commits since it
-    /// started that were never pushed (to a branch the clone tracks, or by Gargouille). `None`
-    /// when nothing would be: no worktree, the clone itself (it stays), or all saved.
-    pub fn unsaved_work(&self, session: SessionKey) -> Handle<Option<UnsavedWork>> {
-        self.spawn(move |shared| Box::pin(async move { unsaved_work(&shared, session).await }))
-    }
-
-    /// Where `session` works in git; `None` when it was started without a worktree.
-    pub fn worktree(&self, session: SessionKey) -> Handle<Option<Worktree>> {
-        self.spawn(move |shared| {
-            Box::pin(async move {
-                shared
-                    .store(move |store| store.read(|r| r.session_worktree(session)))
-                    .await
-            })
-        })
-    }
-
-    /// `session`'s snapshots, one per turn that changed its worktree (and per batch of background
-    /// work that ended while it was idle, ACP v2), in order; once the last turn's end is done.
-    /// Each new one is published as a [`Changed::Snapshot`](crate::Changed::Snapshot) before it
-    /// can be read. [`Error::NoWorktree`] for a session not working in git.
-    pub fn snapshots(&self, session: SessionKey) -> Handle<Vec<Snapshot>> {
-        self.spawn(move |shared| {
-            Box::pin(async move {
-                let lock = shared.git.lock(session);
-                let _held = lock.lock().await;
-                let worktree = required(&shared, session).await?;
-                snapshot::list(&shared.git.git, &worktree.path, session).await
-            })
-        })
-    }
-
-    /// Snapshots `session`'s worktree now, as at the end of a turn (published the same way):
-    /// `None` when nothing changed since the last snapshot.
-    pub fn snapshot(&self, session: SessionKey) -> Handle<Option<Snapshot>> {
-        self.spawn(move |shared| {
-            Box::pin(async move {
-                let lock = shared.git.lock(session);
-                let _held = lock.lock().await;
-                let worktree = required(&shared, session).await?;
-                snapshot_locked(&shared, session, &worktree).await
-            })
-        })
-    }
-
-    /// The changes of `session`'s worktree from `from` to `to`, as a patch (32 MiB at most):
-    /// between two snapshots, since the last one ([`SnapshotPoint::Now`]), from where the session
-    /// started ([`SnapshotPoint::Base`]: its worktree's `HEAD` then, commits made since included).
-    pub fn snapshot_diff(&self, session: SessionKey, from: SnapshotPoint, to: SnapshotPoint) -> Handle<String> {
-        self.spawn(move |shared| {
-            Box::pin(async move {
-                let lock = shared.git.lock(session);
-                let _held = lock.lock().await;
-                let worktree = required(&shared, session).await?;
-                snapshot::diff(&shared.git.git, &worktree.path, session, from, to).await
-            })
-        })
-    }
-
-    /// On the user's click: pushes `session`'s worktree (its `HEAD`) to `options.branch` at the
-    /// source, with the connection's write token in git's environment only (never forced, no
-    /// hook run), then opens a pull or merge request from it when asked, through the source.
-    /// Both are logged like every write; the one opened is linked to the session.
-    pub fn push(&self, session: SessionKey, options: PushOptions) -> Handle<Pushed> {
-        self.spawn(move |shared| Box::pin(push(shared, session, options)))
-    }
-
-    /// The pull and merge requests linked to `session`, offered for linking at the end of its
-    /// turns (named in its tool calls, or items of any kind in its agent's last message), or
-    /// dismissed; once the last turn's end is done, but for the items still being read from their
-    /// source. A new
-    /// offer is published as a [`Changed::Session`](crate::Changed::Session).
-    pub fn session_links(&self, session: SessionKey) -> Handle<Vec<SessionLink>> {
-        self.spawn(move |shared| {
-            Box::pin(async move {
-                let lock = shared.git.lock(session);
-                let _held = lock.lock().await;
-                shared
-                    .store(move |store| store.read(|r| r.session_links(session)))
-                    .await
-            })
-        })
-    }
-
-    /// The user links `item` to `session` (one offered, or any).
-    pub fn link_item(&self, session: SessionKey, item: ItemKey) -> Handle<()> {
-        self.set_links(session, vec![item], LinkState::Linked)
-    }
-
-    /// The user dismisses `item` for `session`: it is not offered again.
-    pub fn dismiss_link(&self, session: SessionKey, item: ItemKey) -> Handle<()> {
-        self.set_links(session, vec![item], LinkState::Dismissed)
-    }
-
-    /// The user links `items` to `session` at once (what its turns offered: Link all), in one
-    /// write.
-    pub fn link_items(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<()> {
-        self.set_links(session, items, LinkState::Linked)
-    }
-
-    /// The user dismisses `items` for `session` at once (Dismiss all), in one write: none is
-    /// offered again.
-    pub fn dismiss_links(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<()> {
-        self.set_links(session, items, LinkState::Dismissed)
-    }
-
-    fn set_links(&self, session: SessionKey, items: Vec<ItemKey>, state: LinkState) -> Handle<()> {
-        self.spawn(move |shared| {
-            Box::pin(async move {
-                let now = Timestamp::now();
-                // Nothing to set: nothing written.
-                if items.is_empty() {
-                    return Ok(());
-                }
-                let stored = shared
-                    .write(move |w| {
-                        for item in &items {
-                            // No such session: none of them is.
-                            if !w.set_link(session, item, state, LinkFound::User, now)? {
-                                return Ok(false);
-                            }
-                        }
-                        Ok(true)
-                    })
-                    .await?;
-                if stored {
-                    Ok(())
-                } else {
-                    Err(Error::UnknownSession(session))
-                }
-            })
-        })
     }
 }

@@ -391,7 +391,7 @@ fn an_action_while_a_prompt_starts_is_told_with_it() {
     let engine = engine_with(&dir, &script, &[]);
     let own = start(&engine, &dir, about(1));
     // The previous turn's git work: the prompt waits for it.
-    let lock = engine.shared.git.lock(own);
+    let lock = engine.shared.workspaces.lock(own);
     let held = block_on(lock.lock());
     let prompting = engine.prompt_text(own, "hello".into());
     let started = std::time::Instant::now();

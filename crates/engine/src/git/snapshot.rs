@@ -64,6 +64,14 @@ pub(crate) async fn mark_base(git: &Git, dir: &Path, session: SessionKey) -> Res
     Ok(())
 }
 
+/// Marks `commit`, of `session`'s worktree at `dir`, as pushed: it is saved.
+pub(crate) async fn mark_pushed(git: &Git, dir: &Path, session: SessionKey, commit: &str) -> Result<()> {
+    let name = pushed_ref(session);
+    git.output(Run::new(dir, ["update-ref", "--", name.as_str(), commit]))
+        .await?;
+    Ok(())
+}
+
 /// Where `session` started: its base when marked, else `HEAD` (`None` before the first commit).
 async fn base(git: &Git, dir: &Path, session: SessionKey) -> Option<String> {
     match verified(git, dir, &format!("{}^{{commit}}", base_ref(session))).await {

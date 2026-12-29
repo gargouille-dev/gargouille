@@ -1368,7 +1368,7 @@ fn a_prompt_during_a_follow_up_leaves_nothing_of_it_out() {
 fn what_an_agent_does_after_its_turn_is_not_offered_with_it() {
     let setup = Setup::new();
     let engine = setup.engine();
-    let ends = block_on(engine.shared.git.hold_ends());
+    let ends = block_on(engine.shared.workspaces.hold_ends());
     let (key, steps) = waiting_to_follow_up(&setup, &engine, "echo https://forge.test/acme/widget/pull/12");
     std::fs::write(steps.join("start"), "").unwrap();
     std::fs::write(steps.join("run"), "").unwrap();
@@ -1376,7 +1376,7 @@ fn what_an_agent_does_after_its_turn_is_not_offered_with_it() {
 
     drop(ends);
     // The turn's end is done once it lets go of the session's git.
-    drop(block_on(engine.shared.git.lock(key).lock_owned()));
+    drop(block_on(engine.shared.workspaces.lock(key).lock_owned()));
     assert_eq!(links(&engine, key), [], "it works still");
 
     std::fs::write(steps.join("end"), "").unwrap();
@@ -1395,7 +1395,7 @@ fn what_a_turns_tool_call_says_after_it_is_not_offered_with_it() {
 
     let setup = Setup::new();
     let engine = setup.engine();
-    let ends = block_on(engine.shared.git.hold_ends());
+    let ends = block_on(engine.shared.workspaces.hold_ends());
     let (key, steps) = waiting_to_follow_up(&setup, &engine, "echo done");
     assert!(ran(&engine, key, "follow-1"), "a tool call of the turn");
     engine.shared.transcripts.update(
@@ -1409,7 +1409,7 @@ fn what_a_turns_tool_call_says_after_it_is_not_offered_with_it() {
     block_on(engine.shared.transcripts.flush());
 
     drop(ends);
-    drop(block_on(engine.shared.git.lock(key).lock_owned()));
+    drop(block_on(engine.shared.workspaces.lock(key).lock_owned()));
     assert_eq!(links(&engine, key), []);
 
     // Told by the end of what the agent does next, it is offered then.
@@ -1450,12 +1450,12 @@ fn numbers(engine: &Engine, key: SessionKey) -> Vec<u64> {
 
 /// The background snapshots held back until released, then done: how many were attempted.
 fn released(engine: &Engine) -> usize {
-    engine.shared.git.release_background();
+    engine.shared.workspaces.release_background();
     assert!(
-        eventually(|| engine.shared.git.background_settled()),
+        eventually(|| engine.shared.workspaces.background_settled()),
         "background snapshots pending"
     );
-    engine.shared.git.background_attempts()
+    engine.shared.workspaces.background_attempts()
 }
 
 /// An idle session whose background terminal writes a file in the worktree, then exits, gets a
@@ -1465,7 +1465,7 @@ fn released(engine: &Engine) -> usize {
 fn background_work_ending_while_idle_is_snapshotted() {
     let setup = Setup::new();
     let engine = setup.engine();
-    engine.shared.git.hold_background();
+    engine.shared.workspaces.hold_background();
     let key = setup.start(&engine, "fake-v2", WorktreeAt::Change(7)).unwrap();
     let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
     let head = setup.git(&path, &["rev-parse", "HEAD"]);
@@ -1499,7 +1499,7 @@ fn background_work_ending_while_idle_is_snapshotted() {
 fn background_work_ending_with_nothing_changed_gives_no_snapshot() {
     let setup = Setup::new();
     let engine = setup.engine();
-    engine.shared.git.hold_background();
+    engine.shared.workspaces.hold_background();
     let key = setup.start(&engine, "fake-v2", WorktreeAt::Change(7)).unwrap();
     let go = setup.dir.0.join("go");
 
@@ -1519,7 +1519,7 @@ fn background_work_ending_with_nothing_changed_gives_no_snapshot() {
 fn background_items_ending_together_give_one_snapshot() {
     let setup = Setup::new();
     let engine = setup.engine();
-    engine.shared.git.hold_background();
+    engine.shared.workspaces.hold_background();
     let key = setup.start(&engine, "fake-v2", WorktreeAt::Change(7)).unwrap();
     let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
     let go = setup.dir.0.join("go");
@@ -1545,7 +1545,7 @@ fn background_items_ending_together_give_one_snapshot() {
 fn a_turn_starting_cancels_the_pending_background_snapshot() {
     let setup = Setup::new();
     let engine = setup.engine();
-    engine.shared.git.hold_background();
+    engine.shared.workspaces.hold_background();
     let key = setup.start(&engine, "fake-v2", WorktreeAt::Change(7)).unwrap();
     let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
     let go = setup.dir.0.join("go");
@@ -1568,7 +1568,7 @@ fn a_turn_starting_cancels_the_pending_background_snapshot() {
 fn no_background_snapshot_without_a_known_list_or_a_worktree() {
     let setup = Setup::new();
     let engine = setup.engine();
-    engine.shared.git.hold_background();
+    engine.shared.workspaces.hold_background();
 
     // v1: no background work, whatever ends.
     let v1 = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
