@@ -158,6 +158,13 @@ fn check_deps() -> Result<()> {
             "backend crates depend on gpui (only {UI_CRATES:?} may; the backend stays testable without a GPU): {leaks:?}"
         );
     }
+    let crossed = crossed_sandbox_boundaries(&own_dependencies(&metadata));
+    if !crossed.is_empty() {
+        bail!(
+            "{crossed:?}: the engine knows no sandbox provider, a provider knows no engine, and gargouille-sandbox \
+             none of our crates (docs/architecture/sandbox.md)"
+        );
+    }
     let async_runtimes = desktop_runtime_dependencies(&metadata);
     if !async_runtimes.is_empty() {
         bail!(
@@ -166,6 +173,54 @@ fn check_deps() -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Which of our crates each of our crates depends on, but in its tests.
+fn own_dependencies(metadata: &cargo_metadata::Metadata) -> Vec<(String, String)> {
+    let packages = metadata.workspace_packages();
+    let ours: BTreeSet<&str> = packages.iter().map(|package| package.name.as_str()).collect();
+    packages
+        .iter()
+        .flat_map(|package| {
+            package
+                .dependencies
+                .iter()
+                .filter(|dependency| dependency.kind != cargo_metadata::DependencyKind::Development)
+                .filter(|dependency| ours.contains(dependency.name.as_str()))
+                .map(|dependency| (package.name.to_string(), dependency.name.clone()))
+        })
+        .collect()
+}
+
+/// What among `ours` ties the engine and a sandbox provider together, or the abstraction between
+/// them to anything, through other crates of ours too: no other crate depends on ours.
+fn crossed_sandbox_boundaries(ours: &[(String, String)]) -> Vec<String> {
+    let provider = |name: &str| name.starts_with("gargouille-sandbox-");
+    let crates: BTreeSet<&str> = ours.iter().map(|(from, _)| from.as_str()).collect();
+    crates
+        .into_iter()
+        .flat_map(|from| {
+            reached(ours, from)
+                .into_iter()
+                .filter(move |to| match from {
+                    "gargouille-sandbox" => true,
+                    "gargouille-engine" => provider(to),
+                    from => provider(from) && *to == "gargouille-engine",
+                })
+                .map(move |to| format!("{from} → {to}"))
+        })
+        .collect()
+}
+
+/// Every crate `from` depends on in `ours`, itself or through others.
+fn reached<'a>(ours: &'a [(String, String)], from: &'a str) -> BTreeSet<&'a str> {
+    let mut reached = BTreeSet::new();
+    let mut next = vec![from];
+    while let Some(name) = next.pop() {
+        let depended = ours.iter().filter(|(by, _)| by == name).map(|(_, on)| on.as_str());
+        next.extend(depended.filter(|on| reached.insert(*on)));
+    }
+    reached
 }
 
 /// Async runtimes the desktop crates name as direct dependencies.
@@ -279,6 +334,37 @@ mod tests {
                     | `gargouille-ui` | components |\n<!-- crates:end -->\n";
         let crates = documented_crates(text).unwrap();
         assert_eq!(crates, BTreeSet::from(["xtask".to_owned(), "gargouille-ui".to_owned()]));
+    }
+
+    #[test]
+    fn the_engine_and_the_sandbox_providers_do_not_know_each_other() {
+        let ours = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+            all.iter()
+                .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
+                .collect()
+        };
+        let fine = ours(&[
+            ("gargouille-engine", "gargouille-sandbox"),
+            ("gargouille-sandbox-host", "gargouille-sandbox"),
+            ("gargouille-sandbox-host", "gargouille-platform"),
+            ("gargouille", "gargouille-sandbox-host"),
+        ]);
+        assert_eq!(crossed_sandbox_boundaries(&fine), Vec::<String>::new());
+        let crossed = ours(&[
+            ("gargouille-engine", "gargouille-sandbox-host"),
+            ("gargouille-sandbox-host", "gargouille-engine"),
+            ("gargouille-sandbox", "gargouille-model"),
+        ]);
+        assert_eq!(crossed_sandbox_boundaries(&crossed).len(), 3);
+        // Through another crate.
+        let through = ours(&[
+            ("gargouille-engine", "gargouille-agent"),
+            ("gargouille-agent", "gargouille-sandbox-host"),
+        ]);
+        assert_eq!(
+            crossed_sandbox_boundaries(&through),
+            ["gargouille-engine → gargouille-sandbox-host"]
+        );
     }
 
     #[test]

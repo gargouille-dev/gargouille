@@ -6,7 +6,7 @@ Dependencies point down: no crate depends on the one that uses it, or on a sibli
 modules.
 
 **The backend never depends on gpui.** The backend crates (`gargouille-model`, `-source`, the source kinds (`-github`, `-gitlab`, `-jira`),
-`-store`, `-agent`, `-llm`, `-engine`, `-platform`) are used by the desktop app and stay testable without a GPU;
+`-store`, `-agent`, `-sandbox`, `-llm`, `-engine`, `-platform`) are used by the desktop app and stay testable without a GPU;
 `cargo xtask check-deps` fails if one of them reaches a gpui crate, even indirectly. Only the
 desktop crates (`gargouille`, `gargouille-ui`, `gargouille-update`) may.
 
@@ -25,6 +25,7 @@ Read this index, then only the topic file your task touches (each is a few KB).
 | `gargouille-gitlab` | GitLab, gitlab.com or self-hosted. [Details](architecture/connectors.md). |
 | `gargouille-jira` | Jira, Cloud or Server and Data Center. [Details](architecture/connectors.md). |
 | `gargouille-agent` | Coding agents over the [Agent Client Protocol](https://agentclientprotocol.com), the only crate that depends on its SDK. [Details](architecture/acp.md). |
+| `gargouille-sandbox` | What the engine asks of any place a session runs: the traits `SandboxProvider` and `Sandbox`, a process and its streams, what a provider can do; no provider. Feature `test-support`: the conformance suite every provider passes, and a fake provider that passes it. [Details](architecture/sandbox.md). |
 | `gargouille-llm` | LLM providers: [`providers.toml`](configuration.md#providerstoml), provider tests and Gargouille's own model calls. [Details](architecture/llm-and-brief.md). |
 | `gargouille-brief` | Briefs, without I/O: rules, prompt, schema, guard, fingerprint. [Details](architecture/llm-and-brief.md). |
 | `gargouille-store` | The local database (SQLite, WAL): a rebuildable cache and authoritative user data. [Details](architecture/store.md). |
@@ -45,6 +46,7 @@ Read this index, then only the topic file your task touches (each is a few KB).
 - [Engine: briefs and model calls](architecture/engine-briefs.md): providers, `complete`, briefs and their outcomes
 - [Engine: agent sessions](architecture/engine-agents.md): agent config, sessions, prompts, attachments, sub-agents, the transcript writer
 - [Engine: workspaces and git](architecture/engine-git.md): where a session works, worktrees, clones, snapshots, links, push
+- [Sandboxes](architecture/sandbox.md): where a session runs, what a provider answers for, the conformance suite
 - [Store](architecture/store.md): tables, migrations, transcripts, the full-text index
 - [Model and source traits](architecture/model-and-source.md): plain types, `SourceKind`, `Connector`, the HTTP client
 - [GitHub, GitLab, Jira](architecture/connectors.md): what each source kind reads and writes
@@ -58,6 +60,7 @@ Read this index, then only the topic file your task touches (each is a few KB).
 - A change to what needs the user, a feed or background reads: [engine feeds](architecture/engine-sync.md).
 - Briefs or a model call: [engine briefs](architecture/engine-briefs.md), then [LLM and brief](architecture/llm-and-brief.md).
 - Agent sessions: [engine agents](architecture/engine-agents.md), [acp](architecture/acp.md), then [session views](architecture/session-views.md).
+- A new kind of place for sessions to run: [sandboxes](architecture/sandbox.md).
 - A session working in git: [engine git](architecture/engine-git.md).
 - A new table or migration: [store](architecture/store.md).
 - Search: [palette](architecture/palette.md).
