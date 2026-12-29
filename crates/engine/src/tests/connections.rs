@@ -12,7 +12,9 @@ use futures::future::BoxFuture;
 use gargouille_model::{Check, CheckStatus, FeedEntry, ItemKey, Reason, Section, Timestamp};
 use gargouille_source::{Error as SourceError, Poll, Scopes};
 
-use super::{Script, Staged, TempDir, entry, eventually, inbox, key, last_poll, poll, polled_after, scripted_options};
+use super::{
+    Script, Staged, TempDir, entry, eventually, inbox, key, last_poll, launched, poll, polled_after, scripted_options,
+};
 use crate::{Changed, Engine, EngineOptions, Error, InboxQuery, SourcesConfig, TokenStore, ViewId};
 
 /// Connections and their feeds: `(id, host, feeds)`, a feed `(id, kind)`.
@@ -70,6 +72,7 @@ fn start_on(dir: &TempDir, script: &Arc<Script>, declared: Declared<'_>, keychai
     })
     .unwrap();
     engine.sync_in_background();
+    launched(&engine);
     engine
 }
 
