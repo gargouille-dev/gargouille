@@ -1,9 +1,8 @@
 //! Mockups: the settings page where a user sets up sandboxes for their sessions (#1185).
 //!
 //! A section of the settings beside the agents: the templates, and under them where sandboxes run.
-//! A template is a form over the settings, as an AI provider is; the same form as a page of the
-//! tree, as an agent has, is the other variant (`sandbox-template-page`). A template's image is
-//! tested by making a sandbox from it: that is the only way to know what it holds.
+//! A template is a form over the settings, as an AI provider is. Its image is tested by making a
+//! sandbox from it: that is the only way to know what it holds.
 //!
 //! Nothing here is wired; what the catalogue lacks is composed here.
 
@@ -68,7 +67,6 @@ pub(super) fn stories() -> Vec<Story> {
         story("sandbox-template-edit", |w, cx| {
             settings(Page::Ready, Some(Form::Edit), w, cx)
         }),
-        story("sandbox-template-page", |w, cx| settings(Page::Template, None, w, cx)),
         Story {
             size: size(rems(1120. / 14.), rems(330. / 14.)),
             ..story("sandbox-template-test", test_states)
@@ -100,8 +98,6 @@ enum Page {
     Unreachable,
     /// Two gateways, the shared one not letting the user do what a session needs.
     NotAllowed,
-    /// The other variant: a template as a page of its own.
-    Template,
 }
 
 /// The form open over them.
@@ -150,7 +146,6 @@ struct Settings {
     search: Entity<InputState>,
     tree: Entity<TreeState>,
     found: Entity<FoundState>,
-    fields: Entity<Fields>,
 }
 
 impl Settings {
@@ -159,11 +154,6 @@ impl Settings {
             let sandboxes = TreeRow::new("sandboxes", "Sandboxes");
             let sandboxes = match page {
                 Page::Unreachable | Page::NotAllowed => sandboxes.mark("A gateway needs you"),
-                Page::Template => sandboxes.children([
-                    TreeRow::new("sandboxes/rust", RUST),
-                    TreeRow::new("sandboxes/web", "Web"),
-                    TreeRow::new("sandboxes/services", "Integration tests and their services"),
-                ]),
                 _ => sandboxes,
             };
             TreeState::new(
@@ -185,32 +175,26 @@ impl Settings {
                 cx,
             )
         };
-        let chosen = if page == Page::Template {
-            "sandboxes/rust"
-        } else {
-            "sandboxes"
-        };
         Self {
             page,
             focus: cx.focus_handle(),
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search settings")),
             tree: cx.new(|cx| {
                 let mut tree = tree(cx);
-                tree.choose(chosen, cx);
+                tree.choose("sandboxes", cx);
                 tree
             }),
             found: cx.new(|_| FoundState::new()),
-            fields: cx.new(|cx| Fields::new(Form::Edit, window, cx)),
         }
     }
 }
 
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (name, sections) = match self.page {
-            Page::Template => (RUST, template_page(self.fields.read(cx), cx)),
-            Page::NoGateway => ("Sandboxes", vec![no_gateway()]),
-            page => ("Sandboxes", vec![templates(page, cx), gateways(page, cx)]),
+        let name = "Sandboxes";
+        let sections = match self.page {
+            Page::NoGateway => vec![no_gateway()],
+            page => vec![templates(page, cx), gateways(page, cx)],
         };
         div()
             .size_full()
@@ -483,17 +467,11 @@ fn gateways(page: Page, cx: &App) -> AnyElement {
     };
     FormSection::new("gateways-section", "Where sandboxes run")
         .child(
-            column()
-                .gap(Space::Md)
-                .child(surface(rows, cx))
-                // Nothing set up yet: one thing to do, a template.
-                .when(page != Page::First, |section| {
-                    section.child(
-                        div()
-                            .flex()
-                            .child(Button::new("add-gateway", "Connect to a gateway…").leading_icon(IconName::Plus)),
-                    )
-                }),
+            column().gap(Space::Md).child(surface(rows, cx)).child(
+                div()
+                    .flex()
+                    .child(Button::new("add-gateway", "Connect to a gateway…").leading_icon(IconName::Plus)),
+            ),
         )
         .into_any_element()
 }
@@ -672,13 +650,17 @@ impl Fields {
             )
     }
 
-    fn size(&self) -> FieldRow {
+    fn size(&self) -> Div {
         let unit = |id: &'static str, unit: &'static str| Label::secondary(unit).id(id);
-        FieldRow::new("template-size")
+        let row = FieldRow::new("template-size")
             .field(Field::new("template-cpus-field", "CPUs").control(Input::new("template-cpus", &self.cpus, "CPUs")))
             .field(Field::new("template-memory-field", "Memory").control(
                 Input::new("template-memory", &self.memory, "Memory, in GB").trailing(unit("memory-unit", "GB")),
-            ))
+            ));
+        column()
+            .gap(Space::Xs)
+            .child(row)
+            .child(Label::secondary("The most a sandbox can use. Nothing is reserved for it.").id("size-about"))
     }
 
     fn variables(&self, cx: &App) -> Div {
@@ -849,40 +831,6 @@ fn open_form(form: Form, window: &mut Window, cx: &mut App) {
     if form == Form::New {
         name.update(cx, |name, cx| name.focus(window, cx));
     }
-}
-
-/// The other variant: a template as a page of the settings, nothing folded, each change written
-/// as it is made.
-fn template_page(fields: &Fields, cx: &App) -> Vec<AnyElement> {
-    let part = |id: &'static str, title: &'static str, body: AnyElement| {
-        FormSection::new(id, title)
-            .child(column().max_w(Width::Sheet).child(body))
-            .into_any_element()
-    };
-    vec![
-        part(
-            "template-section",
-            "Template",
-            column()
-                .gap(Space::Lg)
-                .child(
-                    Label::secondary("Kept in sandboxes.toml. A change applies to the next sessions.")
-                        .id("template-applies"),
-                )
-                .child(fields.name_field())
-                .child(image_field("template", &fields.image, Test::Passed, cx))
-                .child(access_field())
-                .into_any_element(),
-        ),
-        part("network-section", "Network", fields.network().into_any_element()),
-        part("size-section", "Size", fields.size().into_any_element()),
-        part(
-            "variables-section",
-            "Variables",
-            fields.variables(cx).into_any_element(),
-        ),
-        part("delete-section", "Deletion", fields.delete_field().into_any_element()),
-    ]
 }
 
 /// What the form keeps folded, open: two gateways to choose from, settings of `OpenShell`'s own in
