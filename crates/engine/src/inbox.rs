@@ -6,6 +6,7 @@ use gargouille_store::{BriefRow, CommentFold, Details, EntryRow, Reader, Store, 
 
 use crate::attention::{self, Facts, ReviewFacts, Why};
 use crate::briefs::{self, ItemBrief};
+use crate::connections::Snapshot;
 use crate::search::Search;
 use crate::{Result, Shared};
 
@@ -122,7 +123,7 @@ impl Known {
 
 /// Every entry of every feed, and what the rules read with them: what views read.
 pub(crate) async fn entries(shared: &Shared) -> Result<(Vec<EntryRow>, Known)> {
-    let logins = shared.logins.all();
+    let logins = shared.connections.now().logins();
     shared.store(move |store| Known::read(store, logins)).await
 }
 
@@ -131,7 +132,7 @@ pub(crate) async fn entries(shared: &Shared) -> Result<(Vec<EntryRow>, Known)> {
 /// in the inbox only when an event brings it too.
 pub(crate) async fn event_entries(shared: &Shared) -> Result<(Vec<EntryRow>, Known)> {
     let (entries, known) = entries(shared).await?;
-    Ok((events_only(entries, &shared.event_feeds()), known))
+    Ok((events_only(entries, &shared.connections.now().event_feeds()), known))
 }
 
 /// The entries among `entries` of the feeds `events`.
@@ -249,6 +250,7 @@ impl StoredItem {
 /// is `stored` of it, all read together; `None` when it is not stored.
 pub(crate) async fn item_view(
     shared: &Shared,
+    now: &Snapshot,
     key: &ItemKey,
     entries: &[EntryRow],
     known: &Known,
@@ -264,7 +266,7 @@ pub(crate) async fn item_view(
     let lone = lone.and_then(|(item, state)| lone_row(item, state, known));
     let row = merge(entries, known).into_iter().next().or(lone)?;
     let sections = details.as_ref().map(|details| details.sections.clone());
-    let actions = shared.connector(&row.item.connection).map_or_else(
+    let actions = now.connector(&row.item.connection).map_or_else(
         |_| Vec::new(),
         |connector| connector.actions(&row.item, sections.as_deref().unwrap_or_default()),
     );

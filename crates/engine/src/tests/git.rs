@@ -21,7 +21,7 @@ use gargouille_source::{
     Secrets, SourceKind,
 };
 
-use super::{TempDir, fake_agent, options};
+use super::{TempDir, changes_from_now, fake_agent, options};
 use crate::git::tests::{Scratch, files_holding};
 use crate::{AgentsConfig, Changed, Engine, EngineOptions, GitOptions, SourcesConfig, TokenStore};
 
@@ -1047,8 +1047,9 @@ fn what_a_turn_offered_is_linked_or_dismissed_all_at_once() {
         key,
         "tool opened https://forge.test/acme/widget/pull/12 and https://forge.test/acme/widget/pull/13",
     );
-    let mut changes = engine.changes();
-    while changes.try_recv().is_ok() {}
+    // Read once the turn's end wrote them: what is told from now on is this test's.
+    assert_eq!(offered(&engine, key), [change(12), change(13)]);
+    let mut changes = changes_from_now(&engine);
     block_on(engine.link_items(key, vec![change(12), change(13)])).unwrap();
     let commits: Vec<_> = std::iter::from_fn(|| changes.try_recv().ok()).collect();
     assert_eq!(commits.len(), 1, "one write");
@@ -1933,4 +1934,26 @@ fn a_repository_path_is_joined_with_the_platform_s_separator() {
         under.display().to_string(),
         base.join("acme").join("team").join("widget").display().to_string()
     );
+}
+
+/// The clones are matched to the connections there are: kept in memory, never for others (#1073).
+#[test]
+fn the_clones_are_matched_again_when_the_connections_change() {
+    let setup = Setup::new();
+    let origin = format!("{}acme/widget.git", setup.forge.base_url);
+    setup.user_repository("widget", &[("origin", &origin)]);
+    let engine = setup.engine_with("version = 1\n", Arc::new(ForgeTokens), None);
+    let matched = || {
+        let clones = block_on(engine.local_clones(false)).unwrap();
+        let repositories = clones.into_iter().flat_map(|clone| clone.repositories);
+        repositories.map(|found| found.connection).collect::<Vec<_>>()
+    };
+    assert_eq!(matched(), Vec::<String>::new());
+
+    let forge = "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
+    block_on(engine.set_sources(SourcesConfig::parse(forge).unwrap())).unwrap();
+    assert_eq!(matched(), ["forge"]);
+
+    block_on(engine.set_sources(SourcesConfig::default())).unwrap();
+    assert_eq!(matched(), Vec::<String>::new());
 }

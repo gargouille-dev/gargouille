@@ -21,7 +21,7 @@ use crate::{AgentsConfig, Engine, EngineOptions, Error, InboxQuery, Origin, Sour
 // ----- a fake source kind -----
 
 #[derive(Default)]
-struct Script {
+pub(crate) struct Script {
     polls: Mutex<VecDeque<Result<Poll, SourceError>>>,
     performed: Mutex<Vec<(ItemKey, Action)>>,
     tokens_seen: Mutex<Option<String>>,
@@ -158,7 +158,7 @@ struct Staged {
     outcome: Result<Poll, SourceError>,
 }
 
-struct FakeKind(Arc<Script>);
+pub(crate) struct FakeKind(pub(crate) Arc<Script>);
 /// The fake's connector, with the read and write tokens it was connected with, and its
 /// connection's id.
 struct FakeConnector(Arc<Script>, Option<String>, Option<String>, String);
@@ -749,23 +749,28 @@ fn host_finding(path: gargouille_platform::ProgramPath) -> Arc<dyn gargouille_sa
 
 /// Reads feed `id` once, now; returns once it is stored.
 fn read_feed(engine: &Engine, id: &str) {
-    let feed = engine
-        .shared
-        .sources
-        .feeds
-        .iter()
-        .find(|feed| feed.id == id)
-        .unwrap()
-        .clone();
+    let now = engine.shared.connections.now();
+    let feed = Arc::clone(now.feeds().find(|feed| feed.config.id == id).unwrap());
     futures::executor::block_on(engine.spawn(move |shared| {
         Box::pin(async move {
             crate::ready(&shared).await?;
-            let connector = shared.connector(&feed.connection)?;
+            let connector = feed.connection.connector()?;
             crate::sync::poll_once(&shared, connector.as_ref(), &feed, &mut 0).await;
             Ok(())
         })
     }))
     .unwrap();
+}
+
+/// Waits until `engine`'s connections were tried, and that told: what comes next is the test's doing.
+fn launched(engine: &Engine) {
+    eventually(|| engine.status().borrow().ready);
+}
+
+/// What `engine` tells once [`launched`]: the first change is what the test does.
+fn changes_from_now(engine: &Engine) -> tokio::sync::broadcast::Receiver<crate::Commit> {
+    launched(engine);
+    engine.changes()
 }
 
 /// Waits (up to 5 s) until `check` holds.
@@ -1055,7 +1060,9 @@ fn done_on_an_item_whose_source_is_not_connected_says_so() {
         .push_back(Ok(poll(vec![entry(1, Reason::Mention, Timestamp(100))], "e1")));
     let engine = start(&dir, &script);
     eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
-    engine.shared.connectors.write().unwrap().clear();
+    // Its token refused from now on.
+    script.refused.lock().unwrap().push("fake".into());
+    futures::executor::block_on(engine.token_changed("fake".into())).unwrap();
 
     let outcome = futures::executor::block_on(engine.mark_done(key(1), Origin::Click));
 
@@ -1703,7 +1710,7 @@ fn an_item_never_synced_is_fetched_by_its_key_once() {
         .push(entry(9, Reason::Other, Timestamp(90)).item);
     let engine = start_idle(&dir, &script);
     futures::executor::block_on(engine.sync_once()).unwrap();
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
 
     let fetched = futures::executor::block_on(engine.fetch_item(key(9))).unwrap();
     assert_eq!(fetched.map(|item| item.title), Some("Change 9".to_owned()));
@@ -1846,7 +1853,7 @@ fn an_item_view_has_its_row_details_and_actions() {
     assert_eq!((view.row.care, view.sections.is_none()), (Care::NeedsMe, true));
     assert_eq!(view.actions, [Action::MarkDone]);
 
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
     futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
     let commit = futures::executor::block_on(changes.recv()).unwrap();
     assert_eq!(commit.changes[0].entity, gargouille_store::Entity::Details);
@@ -3140,6 +3147,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
 mod attachments;
 mod background;
 mod briefs;
+mod connections;
 mod context;
 mod default_views;
 mod details;

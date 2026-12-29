@@ -14,7 +14,7 @@ use gargouille_source::replay::ok;
 use serde_json::{Value, json};
 
 use super::providers::{KEY, Keys, Provider, Reach};
-use super::{Script, TempDir, entry, key, poll, scripted_options};
+use super::{Script, TempDir, changes_from_now, entry, key, poll, scripted_options};
 use crate::{
     BriefGroup, BriefOutcome, BriefRule, BriefsStatus, Engine, EngineOptions, InboxQuery, InboxRow, ItemBrief,
     Suggested,
@@ -1330,7 +1330,7 @@ fn a_model_chosen_briefs_at_once_and_none_stops_it() {
     let engine = start(&dir, &script(&[1], failed()), &provider);
     sync(&engine);
     assert_eq!(row(&engine, 1).brief.unwrap().written, None, "the rules only");
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
 
     let chosen = crate::ModelChoice {
         provider: "company".into(),

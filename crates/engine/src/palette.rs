@@ -234,20 +234,18 @@ pub(crate) async fn forge_search(shared: &Shared, connection: String, text: Stri
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
-    crate::ready(shared).await?;
-    fetch::may_ask(shared, &connection, fetch::Asking::Search)?;
-    let connector = shared.connector(&connection)?;
+    let connected = fetch::may_ask(shared, &connection, fetch::Asking::Search).await?;
+    let connector = connected.connector()?;
     let found = {
         let _slot = shared.fetches.slot().await?;
-        connector.lookup(&Lookup::Search(text)).await
+        let search = async {
+            connector.lookup(&Lookup::Search(text)).await.inspect_err(|error| {
+                fetch::pass_by(shared, &connection, fetch::Asking::Search, error);
+            })
+        };
+        connected.run(search).await
     };
-    let items = match found {
-        Ok(items) => items,
-        Err(error) => {
-            fetch::pass_by(shared, &connection, fetch::Asking::Search, &error);
-            return Err(error.into());
-        }
-    };
+    let items = found.ok_or_else(|| crate::Error::NotConnected(connection.clone()))??;
     let stored = items.clone();
     shared
         .write(move |w| stored.iter().try_for_each(|item| w.put_item(item)))

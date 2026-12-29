@@ -26,14 +26,16 @@ async fn people(shared: &Shared, item: ItemKey, text: String) -> Result<Vec<Pers
     if text.is_empty() {
         return Ok(Vec::new());
     }
-    crate::ready(shared).await?;
-    let connection = fetch::asked_about(shared, &item, fetch::Asking::People)?;
-    let connector = shared.connector(&connection)?;
-    let _turn = shared.fetches.people_turn(&connection).await;
+    let asked = fetch::asked_about(shared, &item, fetch::Asking::People).await?;
+    let _turn = shared.fetches.people_turn(asked.id()).await;
     // A limit met by the one before, while this one waited.
-    fetch::may_ask(shared, &connection, fetch::Asking::People)?;
-    connector.people(&item, text).await.map_err(|error| {
-        fetch::pass_by(shared, &connection, fetch::Asking::People, &error);
-        error.into()
-    })
+    let connection = fetch::may_ask(shared, asked.id(), fetch::Asking::People).await?;
+    let connector = connection.connector()?;
+    let search = async {
+        connector.people(&item, text).await.inspect_err(|error| {
+            fetch::pass_by(shared, connection.id(), fetch::Asking::People, error);
+        })
+    };
+    let found = connection.run(search).await;
+    Ok(found.ok_or_else(|| crate::Error::NotConnected(connection.id().to_owned()))??)
 }

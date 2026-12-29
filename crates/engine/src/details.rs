@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use gargouille_model::{Care, Item, ItemKey, Timestamp};
 use gargouille_source::{Connector, Error as SourceError, Fetched, Quota, Validator};
 
+use crate::connections::Connection;
 use crate::{Error, Result, Shared, inbox, items, stacks, sync};
 
 /// Items of one connection read in a round, at most.
@@ -49,8 +50,10 @@ pub(crate) struct Schedule {
     round: tokio::sync::Mutex<()>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Read {
+    /// The connection it was read through.
+    connection: String,
     version: Timestamp,
     at: Instant,
     /// How long after `at` it is read again though it did not change: while its checks run
@@ -88,6 +91,7 @@ impl Schedule {
         self.reads.lock().unwrap_or_else(PoisonError::into_inner).insert(
             item.key.clone(),
             Read {
+                connection: item.connection.clone(),
                 version: item.updated_at,
                 at,
                 again_after,
@@ -141,6 +145,22 @@ impl Schedule {
             .retain(|key, _| kept.contains(key));
     }
 
+    /// Forgets what was read, refused and spent through `connections`: they ended.
+    pub(crate) fn forget(&self, connections: &[String]) {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, read| !connections.contains(&read.connection));
+        self.paused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|connection, _| !connections.contains(connection));
+        self.stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|connection| !connections.contains(connection));
+    }
+
     /// Whether `connection`'s quota is spent at `now`.
     fn paused(&self, connection: &str, now: Instant) -> bool {
         let mut paused = self.paused.lock().unwrap_or_else(PoisonError::into_inner);
@@ -162,71 +182,27 @@ impl Schedule {
     }
 }
 
-/// Who the user is on each connection, asked once (in memory only: an account name is never
-/// written down), and the connections that cannot say (no account).
-#[derive(Debug, Default)]
-pub(crate) struct Logins {
-    known: Mutex<HashMap<String, String>>,
-    none: Mutex<HashSet<String>>,
-}
-
-impl Logins {
-    /// Remembers `connection`'s login; whether it is new.
-    pub(crate) fn learn(&self, connection: &str, login: &str) -> bool {
-        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        if known.get(connection).is_some_and(|known| known == login) {
-            return false;
-        }
-        known.insert(connection.to_owned(), login.to_owned());
-        true
-    }
-
-    /// Every login known, by connection.
-    pub(crate) fn all(&self) -> HashMap<String, String> {
-        self.known.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    /// The connections whose login is still to ask.
-    fn unknown(&self, connections: impl IntoIterator<Item = String>) -> Vec<String> {
-        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        let none = self.none.lock().unwrap_or_else(PoisonError::into_inner);
-        connections
-            .into_iter()
-            .filter(|connection| !known.contains_key(connection) && !none.contains(connection))
-            .collect()
-    }
-
-    fn has_none(&self, connection: &str) {
-        self.none
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(connection.to_owned());
-    }
-}
-
 /// Asks the connections whose login is not known yet who the user is on them (once each, the
 /// connections at the same time); a connection without an account is not asked again.
 async fn learn_logins(shared: &Shared) {
-    let connected: Vec<String> = shared
-        .connectors
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .keys()
-        .cloned()
-        .collect();
-    let unknown = shared.logins.unknown(connected);
-    futures::future::join_all(unknown.into_iter().map(|connection| async move {
-        let Ok(connector) = shared.connector(&connection) else {
-            return;
-        };
-        match connector.login().await {
-            Ok(login) => shared.learned_login(&connection, &login).await,
-            Err(SourceError::Unauthorized(_) | SourceError::Unsupported | SourceError::NotFound) => {
-                shared.logins.has_none(&connection);
+    let now = shared.connections.now();
+    let unasked = now.connected().filter(|connection| connection.login_unasked());
+    futures::future::join_all(unasked.map(|connection| {
+        connection.run(async {
+            let Ok(connector) = connection.connector() else {
+                return;
+            };
+            match connector.login().await {
+                Ok(login) => shared.learned_login(connection, &login).await,
+                Err(SourceError::Unauthorized(_) | SourceError::Unsupported | SourceError::NotFound) => {
+                    connection.has_no_login();
+                }
+                // Asked again on the next round.
+                Err(error) => {
+                    tracing::info!(connection = connection.id(), "cannot ask who the user is: {error}");
+                }
             }
-            // Asked again on the next round.
-            Err(error) => tracing::info!(connection, "cannot ask who the user is: {error}"),
-        }
+        })
     }))
     .await;
 }
@@ -278,10 +254,9 @@ pub(crate) async fn round(shared: &Shared, now: Instant) {
             return;
         }
     };
-    futures::future::join_all(
-        due.into_iter()
-            .map(|(connector, items)| read_connection(shared, connector, items, now)),
-    )
+    futures::future::join_all(due.into_iter().map(|(connection, items)| async move {
+        connection.run(read_connection(shared, &connection, items, now)).await
+    }))
     .await;
 }
 
@@ -297,7 +272,7 @@ pub(crate) fn in_background(connector: &dyn Connector, row: &inbox::InboxRow) ->
 }
 
 /// The items to read, by connection, the newest first, [`MAX_PER_ROUND`] at most each.
-async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<dyn Connector>, Vec<Item>)>> {
+async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<Connection>, Vec<Item>)>> {
     let (entries, known) = inbox::event_entries(shared).await?;
     let mut open: Vec<inbox::InboxRow> = inbox::merge(entries, &known)
         .into_iter()
@@ -314,35 +289,45 @@ async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<dyn Connector>, V
         .iter()
         .map(|(id, status)| (id.clone(), status.quota))
         .collect();
-    let mut by_connection: Vec<(String, Arc<dyn Connector>, Vec<Item>)> = Vec::new();
+    let connections = shared.connections.now();
+    let mut by_connection: Vec<(Arc<Connection>, Vec<Item>)> = Vec::new();
     for row in open {
         let item = &row.item;
-        let at = if let Some(at) = by_connection.iter().position(|(id, ..)| *id == item.connection) {
+        let at = if let Some(at) = by_connection
+            .iter()
+            .position(|(connection, _)| connection.id() == item.connection)
+        {
             at
         } else {
             if shared.details.paused(&item.connection, now) || low(quotas.get(&item.connection).copied().flatten()) {
                 continue;
             }
-            let Ok(connector) = shared.connector(&item.connection) else {
+            let Ok(connection) = connections.connection(&item.connection) else {
                 continue;
             };
-            by_connection.push((item.connection.clone(), connector, Vec::new()));
+            if connection.connector().is_err() {
+                continue;
+            }
+            by_connection.push((Arc::clone(connection), Vec::new()));
             by_connection.len() - 1
         };
-        let (_, connector, items) = &mut by_connection[at];
-        if items.len() < MAX_PER_ROUND && in_background(connector.as_ref(), &row) && shared.details.due(item, now) {
+        let (connection, items) = &mut by_connection[at];
+        let reads = |connector: Arc<dyn Connector>| in_background(connector.as_ref(), &row);
+        if items.len() < MAX_PER_ROUND && connection.connector().is_ok_and(reads) && shared.details.due(item, now) {
             items.push(row.item);
         }
     }
     Ok(by_connection
         .into_iter()
-        .filter(|(_, _, items)| !items.is_empty())
-        .map(|(_, connector, items)| (connector, items))
+        .filter(|(_, items)| !items.is_empty())
         .collect())
 }
 
 /// Reads `items` of one connection one after another; stops when the source cannot answer.
-async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: Vec<Item>, now: Instant) {
+async fn read_connection(shared: &Shared, connection: &Connection, items: Vec<Item>, now: Instant) {
+    let Ok(connector) = connection.connector() else {
+        return;
+    };
     for item in items {
         match read(shared, connector.as_ref(), &item).await {
             Ok(running) => shared.details.read(&item, now, running),

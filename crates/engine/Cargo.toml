@@ -33,6 +33,8 @@ thiserror.workspace = true
 # `process`, `io-util`, `fs`: git as a subprocess, what it answers bounded, a temporary index.
 # `net`: the loopback listener a sign-in in the browser comes back to.
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+# `CancellationToken` and, with `rt`, `TaskTracker`: what a connection was doing cut and waited for.
+tokio-util = { workspace = true, features = ["rt"] }
 toml.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true

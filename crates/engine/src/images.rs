@@ -39,6 +39,8 @@ use gargouille_source::Connector;
 use gargouille_source::http::{Fetch, Request, Response};
 use sha2::{Digest as _, Sha256};
 
+use crate::failures::{Asking, Failures};
+
 /// What one image may weigh, at most (bytes): GitHub's own limit for an attached image.
 pub const MAX_IMAGE: usize = 10 * 1024 * 1024;
 
@@ -213,10 +215,11 @@ pub(crate) struct Images {
     max_bytes: u64,
     memory_bytes: usize,
     memory: Mutex<Memory>,
-    /// When each image that could not be had failed, and of what, by its key ([`key`]).
-    failed: Mutex<HashMap<String, (Timestamp, ImageProblem)>>,
-    /// The images being read, by key, with who waits for each besides its reader.
-    reading: Mutex<HashMap<String, Vec<Waiter>>>,
+    /// The images that could not be had, and of what, by key ([`key`]).
+    failed: Mutex<Failures<ImageProblem>>,
+    /// The images being read, by key and what they are asked of, with who waits for each besides its
+    /// reader: once the connections changed, a read from before is not waited for.
+    reading: Mutex<HashMap<(String, Asking), Vec<Waiter>>>,
     permits: tokio::sync::Semaphore,
 }
 
@@ -282,7 +285,7 @@ impl Images {
             max_bytes: MAX_BYTES,
             memory_bytes: MEMORY_BYTES,
             memory: Mutex::default(),
-            failed: Mutex::default(),
+            failed: Mutex::new(Failures::new(retry_after())),
             reading: Mutex::default(),
             permits: tokio::sync::Semaphore::new(AT_ONCE),
         }
@@ -296,9 +299,20 @@ impl Images {
         self
     }
 
+    /// What could not be had may be asked again: the connections changed.
+    pub(crate) fn forget_failures(&self) {
+        self.failed.lock().unwrap_or_else(PoisonError::into_inner).forget();
+    }
+
+    /// What the images asked for from now on are asked of ([`get`](Self::get)): taken before looking
+    /// at the connections.
+    pub(crate) fn asking(&self) -> Asking {
+        self.failed.lock().unwrap_or_else(PoisonError::into_inner).asking()
+    }
+
     /// Clears the directory of what is not to stay: the attachments of a connection no longer
-    /// among `connections`, files no write finished, files of another format. Run once as the
-    /// engine starts.
+    /// among `connections`, files no write finished, files of another format. Run as the
+    /// engine starts, and as the connections change.
     pub(crate) async fn tidy(&self, connections: Vec<String>) {
         let dir = self.dir.clone();
         let _ = tokio::task::spawn_blocking(move || {
@@ -330,7 +344,7 @@ impl Images {
     }
 
     /// The image at `url`, at `now`, `asked` for by the user or not. Through the first of
-    /// `connectors` (by connection) whose attachment it is: kept, or read with its credentials.
+    /// `connectors` (by connection; looked at after `asking`) whose attachment it is: kept, or read with its credentials.
     /// Any other: kept and fresh, or read without credentials when asked
     /// ([`reads_unasked`]), else [`ImageOutcome::AskFirst`]. Read once however many ask for it
     /// meanwhile; not asked again for [`IMAGE_RETRY`] once it failed.
@@ -338,6 +352,7 @@ impl Images {
         &self,
         url: &str,
         connectors: &[(String, Arc<dyn Connector>)],
+        asking: Asking,
         asked: bool,
         now: Timestamp,
     ) -> Result<ImageOutcome, Refused> {
@@ -354,24 +369,22 @@ impl Images {
         if let Some(kept) = kept.filter(|kept| kept.fresh(now)) {
             return Ok(ImageOutcome::Image(kept.image));
         }
-        {
-            let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
-            failed.retain(|_, (at, _)| now.0.saturating_sub(at.0) < retry_after());
-            if let Some((_, problem)) = failed.get(&key) {
-                return Err(Refused {
-                    problem: *problem,
-                    why: "failed a moment ago".to_owned(),
-                });
-            }
+        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner).of(&key, now);
+        if let Some(problem) = failed {
+            return Err(Refused {
+                problem,
+                why: "failed a moment ago".to_owned(),
+            });
         }
+        let read = (key.clone(), asking);
         let waiting = {
             let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(waiters) = reading.get_mut(&key) {
+            if let Some(waiters) = reading.get_mut(&read) {
                 let (sender, receiver) = futures::channel::oneshot::channel();
                 waiters.push(sender);
                 Some(receiver)
             } else {
-                reading.insert(key.clone(), Vec::new());
+                reading.insert(read.clone(), Vec::new());
                 None
             }
         };
@@ -393,7 +406,7 @@ impl Images {
                 self.failed
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(key.clone(), (now, why.problem));
+                    .add(asking, &key, now, why.problem);
             }
         }
         let outcome = outcome.map(|kept| kept.map_or(ImageOutcome::AskFirst, |kept| ImageOutcome::Image(kept.image)));
@@ -401,7 +414,7 @@ impl Images {
             .reading
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key)
+            .remove(&read)
             .unwrap_or_default();
         for waiter in waiters {
             let _ = waiter.send(outcome.clone());

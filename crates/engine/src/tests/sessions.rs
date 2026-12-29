@@ -11,7 +11,7 @@ use gargouille_model::agent::{
     SessionSummary, StartOptions, StopReason, SystemPromptSent, ToolStatus, Transcript, Workplace,
 };
 
-use super::{TempDir, start_with_fake_agent};
+use super::{TempDir, changes_from_now, start_with_fake_agent};
 use crate::{Changed, Engine, Error};
 
 /// Where the fake agent keeps its sessions, and appends the ids of its processes.
@@ -133,7 +133,7 @@ fn a_v2_agents_session_is_stored_as_a_v1_agents() {
 fn a_session_and_its_transcript_are_stored_and_their_changes_published() {
     let dir = TempDir::new();
     let engine = engine_in(&dir, &[]);
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
     let folder = dir.0.clone();
 
     let key = block_on(engine.start_session(

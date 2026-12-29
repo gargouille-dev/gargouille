@@ -45,8 +45,7 @@ fn send(
             .store(move |store| store.read(|r| r.item(&lookup)))
             .await?
             .ok_or_else(|| Error::UnknownItem(key.clone()))?;
-        crate::ready(&shared).await?;
-        let connector = shared.connector(&item.connection)?;
+        let connector = shared.connections.connected(&item.connection).await?.connector()?;
         let (lookup, connection) = (key.clone(), item.connection.clone());
         let thread = shared
             .store(move |store| store.read(|r| r.thread(&lookup, &connection)))
@@ -150,9 +149,8 @@ pub(crate) async fn mark_done(shared: Arc<Shared>, key: ItemKey, origin: Origin)
         crate::agents::events::tell(&shared, &key, UserAction::MarkedDone).await;
     }
 
-    crate::ready(&shared).await?;
     // Done here already; the source must hear of it too, or the caller is told why not.
-    let connector = shared.connector(&item.connection)?;
+    let connector = shared.connections.connected(&item.connection).await?.connector()?;
     // Done at a source is a feed entry's (a notification, a todo): without one, there is
     // nothing to tell it.
     let (lookup, connection) = (key.clone(), item.connection.clone());

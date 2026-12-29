@@ -82,6 +82,7 @@ tokio = "1"
 # The tray icon and its native menu; on Linux over D-Bus (ksni), without GTK.
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 # Bridging tokio's pipes to the futures I/O traits the ACP SDK reads and writes.
+# Cutting what a connection was doing, and waiting for it.
 tokio-util = "0.7"
 toml = "1"
 # Editing sources.toml from the settings without losing the user's comments and order.

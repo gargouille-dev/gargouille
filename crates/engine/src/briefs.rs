@@ -38,6 +38,7 @@ use gargouille_llm::Role;
 use gargouille_model::{Care, ItemKey, ItemState, Timestamp};
 use gargouille_store::{BriefRow, NewBrief, WrittenRow};
 
+use crate::connections::Snapshot;
 use crate::{Result, Shared, agents, details, inbox, models, sync};
 
 /// How many brief calls a round has running at once.
@@ -284,18 +285,12 @@ pub(crate) struct Sorting {
 
 impl Sorting {
     /// Whether briefs are on (a configuration that cannot be read is off, as the briefs
-    /// themselves fall back to the rules), and which connections are connected, as of now.
-    pub(crate) async fn read(shared: &Shared) -> Self {
+    /// themselves fall back to the rules), and which connections are connected, `now`.
+    pub(crate) async fn read(shared: &Shared, now: &Snapshot) -> Self {
         let on = models::model(shared, Role::Brief)
             .await
             .is_ok_and(|choice| choice.is_some());
-        let connected = shared
-            .connectors
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .cloned()
-            .collect();
+        let connected = now.connected().map(|connection| connection.id().to_owned()).collect();
         Self { on, connected }
     }
 

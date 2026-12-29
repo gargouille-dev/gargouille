@@ -506,7 +506,7 @@ impl Drop for Alone {
 async fn fetch_all(avatars: &Avatars, forge: &Forge, wanted: Vec<(ItemKey, String)>, now: Timestamp) -> Vec<ItemKey> {
     let mut told = Vec::new();
     avatars
-        .fetch_each(forge, wanted, now, now, &mut |keys| told.extend(keys))
+        .fetch_each(forge, avatars.asking(), wanted, now, now, &mut |keys| told.extend(keys))
         .await;
     told.sort_by_key(ToString::to_string);
     told
@@ -566,7 +566,7 @@ async fn each_picture_is_told_once_kept_not_after_the_whole_read() {
     let ((), ()) = tokio::join!(
         async {
             avatars
-                .fetch_each(&alone.forge, wanted, at(0), at(0), &mut |keys| {
+                .fetch_each(&alone.forge, avatars.asking(), wanted, at(0), at(0), &mut |keys| {
                     sender.send(keys).unwrap();
                 })
                 .await;

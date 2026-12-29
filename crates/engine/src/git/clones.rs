@@ -56,14 +56,33 @@ pub fn default_clone_roots(home: &Path) -> Vec<PathBuf> {
 pub(crate) struct Clones {
     /// Where the user's are looked for, absolute.
     roots: Vec<PathBuf>,
-    /// The last list read, and when.
-    cached: Mutex<Option<(Instant, Arc<Vec<LocalClone>>)>>,
+    /// The last list read.
+    cached: Mutex<Option<Kept>>,
     /// One read at a time.
     reading: tokio::sync::Mutex<()>,
     /// A read runs in the background.
     refreshing: AtomicBool,
     /// How long a read may take ([`CLONES_READ_LIMIT`]).
     limit: Mutex<Duration>,
+}
+
+/// A list read.
+#[derive(Debug, Clone)]
+struct Kept {
+    /// When.
+    at: Instant,
+    /// What its clones were matched to: a list for other connections is none.
+    reach: Reach,
+    list: Arc<Vec<LocalClone>>,
+}
+
+/// The connections the clones are matched to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reach {
+    /// All of them, by id: Gargouille's own clones are in a folder of each.
+    connections: Vec<String>,
+    /// Those its git reaches, with where their repositories are: `(id, base URL)`.
+    reached: Vec<(String, String)>,
 }
 
 impl Clones {
@@ -90,34 +109,40 @@ impl Clones {
         *self.limit.lock().unwrap_or_else(PoisonError::into_inner) = limit;
     }
 
-    fn cached(&self) -> Option<(Instant, Arc<Vec<LocalClone>>)> {
-        self.cached.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    /// The list kept, when it is for the connections `reach`.
+    fn cached(&self, reach: &Reach) -> Option<Kept> {
+        let cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
+        cached.as_ref().filter(|kept| kept.reach == *reach).cloned()
     }
 
-    /// Keeps `list`: whether it differs from the one kept.
-    fn keep(&self, list: Arc<Vec<LocalClone>>) -> bool {
+    /// Keeps `list`, read for `reach`: whether it differs from the one kept.
+    fn keep(&self, reach: Reach, list: Arc<Vec<LocalClone>>) -> bool {
         let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
-        let changed = cached.as_ref().is_none_or(|(_, kept)| **kept != *list);
-        *cached = Some((Instant::now(), list));
+        let changed = cached.as_ref().is_none_or(|kept| *kept.list != *list);
+        *cached = Some(Kept {
+            at: Instant::now(),
+            reach,
+            list,
+        });
         changed
     }
 
     /// The list kept is stale (tests).
     #[cfg(test)]
     pub(crate) fn age(&self) {
-        if let Some((at, _)) = self.cached.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-            *at = Instant::now()
+        if let Some(kept) = self.cached.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            kept.at = Instant::now()
                 .checked_sub(CLONES_FRESH + Duration::from_secs(1))
-                .unwrap_or(*at);
+                .unwrap_or(kept.at);
         }
     }
 }
 
 /// The clones on this machine: the user's (by path), then Gargouille's own (by path). From
-/// memory unless `refresh` asks or none was read yet; stale, read again in the background.
+/// memory unless `refresh` asks or none was read yet for the connections as they are now; stale, read again in the background.
 pub(crate) async fn local(shared: &Arc<Shared>, refresh: bool) -> Vec<LocalClone> {
     let clones = &shared.git.clones;
-    if !refresh && let Some((at, list)) = clones.cached() {
+    if !refresh && let Some(Kept { at, list, .. }) = clones.cached(&reach(shared)) {
         if at.elapsed() >= CLONES_FRESH && !clones.refreshing.swap(true, Ordering::SeqCst) {
             let shared = Arc::clone(shared);
             tokio::spawn(async move {
@@ -131,7 +156,7 @@ pub(crate) async fn local(shared: &Arc<Shared>, refresh: bool) -> Vec<LocalClone
     }
     let _reading = clones.reading.lock().await;
     // Read meanwhile by another call.
-    if !refresh && let Some((_, list)) = clones.cached() {
+    if !refresh && let Some(Kept { list, .. }) = clones.cached(&reach(shared)) {
         return list.as_ref().clone();
     }
     read_again(shared).await.as_ref().clone()
@@ -149,8 +174,9 @@ impl Drop for Refreshed {
 /// Looks for the clones again and keeps them: published when they changed. Its caller holds
 /// the reading lock.
 async fn read_again(shared: &Arc<Shared>) -> Arc<Vec<LocalClone>> {
-    let list = Arc::new(read(shared).await);
-    if shared.git.clones.keep(Arc::clone(&list)) {
+    let reach = reach(shared);
+    let list = Arc::new(read(shared, &reach).await);
+    if shared.git.clones.keep(reach, Arc::clone(&list)) {
         shared.publish_unrecorded(Changed::LocalClones, String::new()).await;
     }
     list
@@ -188,7 +214,8 @@ pub(crate) fn destination_under(
 /// Where `repository` of `connection` is cloned for a session ([`destination_under`]): the first
 /// clone root there is now.
 pub(crate) fn destination(shared: &Shared, connection: &str, repository: &str) -> Result<PathBuf> {
-    let base_url = reached(shared)
+    let base_url = reach(shared)
+        .reached
         .into_iter()
         .find(|(id, _)| id == connection)
         .map(|(_, base_url)| base_url)
@@ -229,7 +256,7 @@ pub(crate) async fn may_clone_into(
     }
     let ours = std::fs::symlink_metadata(path.join(".git")).is_ok()
         && remotes(&shared.git.git, path).await.is_ok_and(|remotes| {
-            matched(&reached(shared), &remotes)
+            matched(&reach(shared).reached, &remotes)
                 .iter()
                 .any(|found| found.connection == connection && found.repository.eq_ignore_ascii_case(repository))
         });
@@ -246,7 +273,7 @@ pub(crate) async fn may_clone_into(
 /// Looks for the clones, within the read's time limit: under the roots, then under Gargouille's
 /// own root. A root not read in time is left out, said so; a clone whose remotes are not read in
 /// time is listed matched to nothing.
-async fn read(shared: &Shared) -> Vec<LocalClone> {
+async fn read(shared: &Shared, reach: &Reach) -> Vec<LocalClone> {
     let deadline = tokio::time::Instant::now() + shared.git.clones.limit();
     let own_root = shared.git.root.join("clones");
     let walked = |root: PathBuf, depth: Option<usize>| async move {
@@ -276,15 +303,9 @@ async fn read(shared: &Shared) -> Vec<LocalClone> {
             .collect();
     mine.sort();
     mine.dedup();
-    let connections: Vec<String> = shared
-        .sources
-        .connections
-        .iter()
-        .map(|config| config.id.clone())
-        .collect();
     let mut own = Vec::new();
-    for connection in connections {
-        let under = own_root.join(&connection);
+    for connection in &reach.connections {
+        let under = own_root.join(connection);
         for path in walked(under.clone(), None).await {
             let repository = path.strip_prefix(&under).ok().and_then(|relative| {
                 let parts: Vec<String> = relative
@@ -299,11 +320,10 @@ async fn read(shared: &Shared) -> Vec<LocalClone> {
         }
     }
     own.sort();
-    let reached = reached(shared);
     let git = &shared.git.git;
     let mut clones: Vec<LocalClone> = futures::stream::iter(mine)
         .map(|path| {
-            let reached = &reached;
+            let reached = &reach.reached;
             async move {
                 // A git past the deadline is killed with its future.
                 let repositories = match tokio::time::timeout_at(deadline, remotes(git, &path)).await {
@@ -335,17 +355,17 @@ async fn read(shared: &Shared) -> Vec<LocalClone> {
     clones
 }
 
-/// The connections Gargouille's git reaches, with where their repositories are: `(id, base URL)`.
-fn reached(shared: &Shared) -> Vec<(String, String)> {
-    shared
-        .sources
-        .connections
-        .iter()
-        .filter_map(|config| {
-            let kind = shared.kinds.iter().find(|kind| kind.id() == config.kind)?;
-            Some((config.id.clone(), kind.git_access(config)?.base_url))
-        })
-        .collect()
+/// The connections as they are now.
+fn reach(shared: &Shared) -> Reach {
+    let now = shared.connections.now();
+    let configured = &now.config.connections;
+    Reach {
+        connections: configured.iter().map(|config| config.id.clone()).collect(),
+        reached: configured
+            .iter()
+            .filter_map(|config| Some((config.id.clone(), now.kind_of(config)?.git_access(config)?.base_url)))
+            .collect(),
+    }
 }
 
 /// The repositories `remotes` (URLs, in order) are among those of `reached`, each once.
@@ -498,7 +518,7 @@ pub(crate) async fn choices(shared: &Arc<Shared>, refresh: bool) -> Result<Vec<R
         .collect();
     let mut choices: Vec<RepositoryChoice> = clones.into_iter().map(RepositoryChoice::Cloned).collect();
     let root = shared.git.clones.first_root().map(Path::to_path_buf);
-    for (connection, base_url) in reached(shared) {
+    for (connection, base_url) in reach(shared).reached {
         let listed = match super::repositories(shared, connection.clone(), refresh).await {
             Ok(listed) => listed,
             Err(error) => {

@@ -9,7 +9,7 @@ use futures::executor::block_on;
 use gargouille_model::{Check, CheckConclusion, CheckStatus, CheckStep, Reason, Section, Timestamp};
 use gargouille_source::{Error as SourceError, Fetched, Validator};
 
-use super::{Script, TempDir, entry, key, poll, start_idle};
+use super::{Script, TempDir, changes_from_now, entry, key, launched, poll, start_idle};
 use crate::Engine;
 use crate::live::{IDLE, LINGER, Next};
 
@@ -55,6 +55,8 @@ fn engine_with(dir: &TempDir, checks: Vec<Check>) -> (Arc<Script>, Engine) {
         .unwrap()
         .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
     let engine = start_idle(dir, &script);
+    // A connection tried starts the watchers that ended again: the test ticks its own.
+    launched(&engine);
     block_on(engine.sync_once()).unwrap();
     block_on(engine.refresh_details(key(1))).unwrap();
     script.details_read.lock().unwrap().clear();
@@ -134,7 +136,7 @@ fn a_shown_items_running_checks_are_read_every_ten_seconds_until_a_while_after_i
         value: vec![check("test", CheckStatus::InProgress, steps.clone())],
         validator: Some(Validator("j1".into())),
     }));
-    let mut changes = engine.changes();
+    let mut changes = changes_from_now(&engine);
     let start = Instant::now();
 
     assert!(hold(&engine), "the first panel starts its watcher");

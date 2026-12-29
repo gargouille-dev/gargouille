@@ -18,6 +18,7 @@ use gargouille_model::{Container, Item, ItemKey, Revision, Stack};
 use gargouille_source::ReferenceContext;
 use gargouille_store::EntryRow;
 
+use crate::connections::Snapshot;
 use crate::inbox::{self, InboxList, InboxQuery, InboxRow, ItemView, Known, StoredItem};
 use crate::palette::{self, PaletteResults};
 use crate::session::home;
@@ -139,18 +140,19 @@ impl RoundQuery {
 }
 
 pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
-    // What the store does not hold, read before it: how the inbox is sorted.
+    // What the store does not hold, read before it: the connections, how the inbox is sorted.
+    let now = shared.connections.now();
     let sorting = if query.inbox.is_some() || !query.searches.is_empty() {
-        Some(briefs::Sorting::read(shared).await)
+        Some(briefs::Sorting::read(shared, &now).await)
     } else {
         None
     };
-    let logins = shared.logins.all();
+    let logins = now.logins();
     // What the palette was asked, read against the source kinds before the store.
     let palette_asked = query.palette.as_deref().map(|text| palette::Asked::read(shared, text));
     let asked = query.clone();
     let asked_palette = palette_asked.clone();
-    let hosts: home::Hosts = shared.connection_hosts().collect();
+    let hosts: home::Hosts = now.hosts();
     let stored = shared
         .store(move |store| store.read(|r| read_stored(r, &asked, asked_palette.as_ref(), logins, &hosts)))
         .await?;
@@ -170,7 +172,7 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
     let unread = |why: &str| Error::View(format!("the views made cannot be read: {why}"));
 
     let event_entries = if sorting.is_some() {
-        inbox::events_only(entries.clone(), &shared.event_feeds())
+        inbox::events_only(entries.clone(), &now.event_feeds())
     } else {
         Vec::new()
     };
@@ -191,7 +193,7 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
         Vec::new()
     };
     let views = query.views.then(|| match &saved {
-        Ok(saved) => Ok(views::list_of(shared, &entries, &merged, saved)),
+        Ok(saved) => Ok(views::list_of(&now, &entries, &merged, saved)),
         Err(why) => Err(unread(why)),
     });
     let mut view_rows: Vec<(ViewId, Result<Vec<ViewRow>>)> = query
@@ -200,8 +202,8 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
         .map(|id| {
             let rows = match (&saved, id) {
                 (Err(why), ViewId::Saved(_)) => Err(unread(why)),
-                (Ok(saved), _) => Ok(views::rows_of(shared, id, &entries, merged.clone(), saved)),
-                (Err(_), _) => Ok(views::rows_of(shared, id, &entries, merged.clone(), &[])),
+                (Ok(saved), _) => Ok(views::rows_of(&now, id, &entries, merged.clone(), saved)),
+                (Err(_), _) => Ok(views::rows_of(&now, id, &entries, merged.clone(), &[])),
             };
             (id.clone(), rows)
         })
@@ -218,8 +220,8 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
         }
     }
     inbox::with_pictures(shared, rows.into_iter()).await;
-    let reference_context = query.reference_context.then(|| reference_context(shared, &entries));
-    let items = item_views(shared, &entries, &known, stored_of_items).await;
+    let reference_context = query.reference_context.then(|| reference_context(&now, &entries));
+    let items = item_views(shared, &now, &entries, &known, stored_of_items).await;
     Ok(Round {
         revision,
         inbox: inbox_list,
@@ -242,6 +244,7 @@ pub(crate) async fn read(shared: &Shared, query: RoundQuery) -> Result<Round> {
 /// Each of the items `stored` as its panel shows it.
 async fn item_views(
     shared: &Shared,
+    now: &Snapshot,
     entries: &[EntryRow],
     known: &Known,
     stored: Vec<(ItemKey, Result<StoredItem>)>,
@@ -249,7 +252,7 @@ async fn item_views(
     let mut items = Vec::with_capacity(stored.len());
     for (key, stored) in stored {
         let view = match stored {
-            Ok(stored) => Ok(inbox::item_view(shared, &key, entries, known, stored).await),
+            Ok(stored) => Ok(inbox::item_view(shared, now, &key, entries, known, stored).await),
             Err(error) => Err(error),
         };
         items.push((key, view));
@@ -415,7 +418,7 @@ fn names_entries(listed: Option<&[BackgroundWork]>) -> bool {
 
 /// What texts are read against, of the feeds' `entries`: the configured connections' hosts, the
 /// containers of the items they hold.
-fn reference_context(shared: &Shared, entries: &[EntryRow]) -> ReferenceContext {
+fn reference_context(now: &Snapshot, entries: &[EntryRow]) -> ReferenceContext {
     let mut containers: Vec<_> = entries
         .iter()
         .map(|entry| crate::container(&entry.row.item.key))
@@ -424,7 +427,7 @@ fn reference_context(shared: &Shared, entries: &[EntryRow]) -> ReferenceContext 
     containers.dedup();
     ReferenceContext {
         home: None,
-        hosts: shared.source_hosts(),
+        hosts: now.source_hosts(),
         containers,
     }
 }

@@ -42,7 +42,7 @@ pub(crate) struct Worked {
 
 /// Reads what session `key`'s agent did since the user's last message.
 async fn read(shared: &Shared, key: SessionKey) -> Result<Worked> {
-    let hosts = shared.connection_hosts().collect();
+    let hosts = shared.connections.now().hosts();
     shared
         .store(move |store| {
             store.read(|r| {
@@ -87,7 +87,7 @@ async fn read(shared: &Shared, key: SessionKey) -> Result<Worked> {
 fn in_tool_calls(shared: &Shared, worked: &Worked, known: &HashSet<ItemKey>) -> Vec<ItemKey> {
     let context = ReferenceContext {
         home: worked.home.clone(),
-        hosts: shared.source_hosts(),
+        hosts: shared.connections.now().source_hosts(),
         containers: Vec::new(),
     };
     // Only what is surely a pull or merge request, or a stack of them: a bare `#12` may be an issue.
