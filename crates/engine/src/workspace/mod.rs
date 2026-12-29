@@ -285,7 +285,7 @@ async fn snapshot_published(shared: &Shared, key: SessionKey) {
         .await;
 }
 
-/// Session `key`'s worktree, when it has one (it is about to be deleted).
+/// Session `key`'s worktree; `None` without one, or when it cannot be read, logged.
 async fn worktree_of(shared: &Shared, key: SessionKey) -> Option<Worktree> {
     shared
         .store(move |store| store.read(|r| r.session_worktree(key)))

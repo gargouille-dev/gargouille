@@ -25,13 +25,7 @@ pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
     let turning = shared.workspaces.background.turn_starts(key);
     let lock = shared.workspaces.lock(key);
     let _held = lock.lock().await;
-    let worktree = match shared.store(move |store| store.read(|r| r.session_worktree(key))).await {
-        Ok(worktree) => worktree,
-        Err(error) => {
-            tracing::warn!(%key, "cannot read the session's worktree: {error}");
-            None
-        }
-    };
+    let worktree = worktree_of(shared, key).await;
     if let Some(worktree) = &worktree
         && let Err(error) = snapshot::mark_base(&shared.git.git, &worktree.path, key).await
     {
