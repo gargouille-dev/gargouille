@@ -191,7 +191,10 @@ impl UpdateState {
     /// The user asks for a newer version: it is downloaded too, and what was found is told
     /// ([`Checked`] as an event).
     pub fn check(&mut self, cx: &mut Context<Self>) {
-        self.hidden = None;
+        // Shown again at once, even when a check already works and this one waits for it.
+        if self.hidden.take().is_some() {
+            cx.notify();
+        }
         self.start(true, cx);
     }
 
@@ -661,6 +664,25 @@ mod tests {
         state.update(cx, UpdateState::check);
         cx.run_until_parked();
         assert_eq!(notice(cx), Some(ready("0.0.3")), "asked");
+    }
+
+    #[gpui_kit::test]
+    fn a_version_hidden_shows_at_once_when_asked_during_a_check(cx: &mut TestAppContext) {
+        let (state, _) = updating(cx, &[Ok(Some("0.0.2"))], Fake::default());
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        state.update(cx, UpdateState::hide);
+        let notified = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&notified);
+        cx.update(|cx| cx.observe(&state, move |_, _| *counted.lock().unwrap() += 1).detach());
+        // A check of the app's own works, and the user's waits for it.
+        state.update(cx, |state, _| state.work = Some(Task::ready(())));
+        state.update(cx, UpdateState::check);
+        assert_eq!(
+            state.read_with(cx, |state, _| state.notice().cloned()),
+            Some(ready("0.0.2"))
+        );
+        assert_eq!(*notified.lock().unwrap(), 1, "the title bar draws it again");
     }
 
     #[gpui_kit::test]

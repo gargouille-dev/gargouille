@@ -580,6 +580,11 @@ impl Background {
             cx.quit();
             return;
         };
+        // Already leaving (a second click, deferred like the first): once is enough. Restarting
+        // twice would race two new copies, or one with the installer on Windows.
+        if this.read(cx).quitting {
+            return;
+        }
         let working = this.read(cx).working(cx);
         if working.is_empty() {
             this.update(cx, |this, cx| this.leave(leaving, cx));
@@ -606,6 +611,9 @@ impl Background {
     }
 
     fn leave(&mut self, leaving: Leaving, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
         match leaving {
             Leaving::Quit => self.quit_now(cx),
             Leaving::Restart => self.restart_now(cx),
@@ -873,9 +881,12 @@ fn ask_before_leaving(
                 true,
                 |_, window, _| window.remove_window(),
             ),
-            Leaving::Restart => dialog
-                .action(text("background.restart.later"), false, |_, _, _| {})
-                .action(text("background.restart.now"), true, leave),
+            // As quitting: what stops the agents is not what Enter does.
+            Leaving::Restart => dialog.action(text("background.restart.now"), false, leave).action(
+                text("background.restart.later"),
+                true,
+                |_, _, _| {},
+            ),
         }
     });
     background.update(cx, |background, _| background.prompt = prompt);

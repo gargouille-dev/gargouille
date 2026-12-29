@@ -192,16 +192,37 @@ fn restarting_asks_first_while_an_agent_works(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
     let asked = dialog_text(cx, window);
     assert!(asked.contains("Restart while 1 agent is working?"), "{asked}");
-    click(cx, window, dialog_action(0));
+    click(cx, window, dialog_action(1));
     wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_none());
     assert!(restarted.try_recv().unwrap().is_none(), "later");
     assert!(engine_runs(cx));
 
     click(cx, window, "update-restart");
     wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
-    click(cx, window, dialog_action(1));
+    click(cx, window, dialog_action(0));
     cx.run_until_parked();
     assert!(restarted.try_recv().unwrap().is_some(), "now");
+}
+
+/// Restarting is done once, however many times it is asked for: two new copies, or one with the
+/// installer on Windows, would race.
+#[gpui_kit::test]
+fn restarting_twice_restarts_once(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup_updating(&dir, &fake, &updater(&[Ok("9.0.0")])));
+    assert!(label(cx, window, "update-restart").is_some());
+    let mut first = cx.expect_restart();
+    cx.update(|cx| {
+        gargouille::app::background::Background::restart_to_update(cx);
+        gargouille::app::background::Background::restart_to_update(cx);
+    });
+    cx.run_until_parked();
+    assert!(first.try_recv().unwrap().is_some(), "restarted");
+
+    let mut again = cx.expect_restart();
+    cx.dispatch_action(window, gargouille::RestartToUpdate);
+    cx.run_until_parked();
+    assert!(again.try_recv().unwrap().is_none(), "not again");
 }
 
 /// An update the user asked for that fails says so in the title bar: why, and trying again.
