@@ -16,13 +16,14 @@ pub const GRACE: Duration = Duration::from_secs(2);
 /// secret.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Command {
-    /// The program: a path in the sandbox, or a name looked up as its shell would.
+    /// The program: a name looked up as its shell would, or a path in the sandbox, a relative one
+    /// (`./tool`) from `dir`.
     pub program: String,
     /// Its arguments, given as they are: no shell reads them.
     pub args: Vec<String>,
     /// Environment variables, over the sandbox's own.
     pub env: Vec<(String, String)>,
-    /// Its working directory; `None`: the workspace.
+    /// Its working directory; `None`: the workspace, which a relative one is in.
     pub dir: Option<PathBuf>,
 }
 

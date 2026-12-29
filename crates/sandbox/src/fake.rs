@@ -2,7 +2,7 @@
 //! uses one. It passes the conformance suite, so what a test sees of it, a real one does.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::future::BoxFuture;
@@ -61,9 +61,19 @@ impl Files {
     }
 }
 
-/// `path`, in the workspace when relative.
+/// `path`, in the workspace when relative, without `.` nor `..`: there are no links to follow.
 fn whole(path: &Path) -> PathBuf {
-    Path::new(WORKDIR).join(path)
+    let mut whole = PathBuf::new();
+    for part in Path::new(WORKDIR).join(path).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                whole.pop();
+            }
+            part => whole.push(part),
+        }
+    }
+    whole
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -132,6 +142,16 @@ impl FakeProvider {
         kept.by_id.get_mut(id).map(with).ok_or_else(|| Error::Gone(id.clone()))
     }
 
+    /// [`with`](Self::with), of a sandbox running.
+    fn running<T>(&self, id: &SandboxId, with: impl FnOnce(&mut State) -> T) -> Result<T> {
+        self.with(id, |state| {
+            if state.stopped {
+                return Err(Error::Stopped(id.clone()));
+            }
+            Ok(with(state))
+        })?
+    }
+
     fn sandbox(&self, id: SandboxId) -> Arc<dyn Sandbox> {
         Arc::new(FakeSandbox {
             id,
@@ -162,7 +182,7 @@ async fn shell(command: Command, mut streams: Streams) -> i32 {
                 return Ok(code);
             }
             Some(Script::Where) => {
-                let dir = command.dir.unwrap_or_else(|| WORKDIR.into());
+                let dir = whole(&command.dir.unwrap_or_default());
                 let value = command.env.iter().find(|(name, _)| name == "GARGOUILLE_TEST");
                 let value = value.map_or("", |(_, value)| value);
                 let said = format!("{}\n{value}\n", dir.display());
@@ -275,16 +295,13 @@ impl Sandbox for FakeSandbox {
 
     fn exec(&self, command: Command) -> BoxFuture<'_, Result<Process>> {
         Box::pin(async move {
-            let program = self.provider.programs.get(&command.program);
-            let program = program.ok_or_else(|| Error::NoProgram(command.program.clone()))?;
             let (stdin, its_stdin) = tokio::io::duplex(PIPE);
             let (its_stdout, stdout) = tokio::io::duplex(PIPE);
             let (its_stderr, stderr) = tokio::io::duplex(PIPE);
             let (end, ended) = watch::channel(None);
-            self.provider.with(&self.id, |state| {
-                if state.stopped {
-                    return Err(Error::Failed(format!("sandbox {} is stopped", self.id)));
-                }
+            self.provider.running(&self.id, |state| {
+                let program = self.provider.programs.get(&command.program);
+                let program = program.ok_or_else(|| Error::NoProgram(command.program.clone()))?;
                 let streams = Streams {
                     stdin: Box::new(its_stdin),
                     stdout: Box::new(its_stdout),
@@ -312,7 +329,7 @@ impl Sandbox for FakeSandbox {
 
     fn read<'a>(&'a self, path: &'a Path, limit: u64) -> BoxFuture<'a, Result<Vec<u8>>> {
         Box::pin(async move {
-            let content = self.provider.with(&self.id, |state| state.files.get(path))?;
+            let content = self.provider.running(&self.id, |state| state.files.get(path))?;
             let content = content.ok_or_else(|| Error::File {
                 path: path.to_owned(),
                 error: std::io::ErrorKind::NotFound.into(),
@@ -328,7 +345,7 @@ impl Sandbox for FakeSandbox {
     }
 
     fn write<'a>(&'a self, path: &'a Path, content: &'a [u8]) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move { self.provider.with(&self.id, |state| state.files.put(path, content)) })
+        Box::pin(async move { self.provider.running(&self.id, |state| state.files.put(path, content)) })
     }
 }
 

@@ -49,7 +49,8 @@ pub trait SandboxProvider: Send + Sync + std::fmt::Debug {
     /// [`Error::Unsupported`] when it can't make one so; nothing is left of one that fails.
     fn create<'a>(&'a self, spec: &'a SandboxSpec) -> BoxFuture<'a, Result<Arc<dyn Sandbox>>>;
 
-    /// Sandbox `id`, made before, by another run of Gargouille maybe.
+    /// Sandbox `id`, made before, by another run of Gargouille maybe. A stopped one is found, and
+    /// left so ([`start`](Self::start)).
     ///
     /// # Errors
     ///
@@ -65,7 +66,8 @@ pub trait SandboxProvider: Send + Sync + std::fmt::Debug {
     ///
     /// # Errors
     ///
-    /// [`Error::Unsupported`] without [`Capabilities::stops`].
+    /// [`Error::Unsupported`] without [`Capabilities::stops`]; [`Error::Gone`] when there is none
+    /// any more.
     fn stop<'a>(&'a self, id: &'a SandboxId) -> BoxFuture<'a, Result<()>>;
 
     /// Starts sandbox `id` again after a [`stop`](Self::stop), its workspace as it was. Running:
@@ -73,7 +75,8 @@ pub trait SandboxProvider: Send + Sync + std::fmt::Debug {
     ///
     /// # Errors
     ///
-    /// [`Error::Unsupported`] without [`Capabilities::stops`].
+    /// [`Error::Unsupported`] without [`Capabilities::stops`]; [`Error::Gone`] when there is none
+    /// any more.
     fn start<'a>(&'a self, id: &'a SandboxId) -> BoxFuture<'a, Result<()>>;
 
     /// Destroys sandbox `id` with what it was made: a workspace of its own, never a folder it was
@@ -82,7 +85,8 @@ pub trait SandboxProvider: Send + Sync + std::fmt::Debug {
     fn destroy<'a>(&'a self, id: &'a SandboxId) -> BoxFuture<'a, Result<()>>;
 }
 
-/// One session's place, running.
+/// One session's place. Stopped ([`SandboxProvider::stop`]), it runs nothing, and its files are not
+/// read nor written: [`Error::Stopped`], until it is started again. Destroyed: [`Error::Gone`].
 pub trait Sandbox: Send + Sync + std::fmt::Debug {
     /// What finds it again ([`SandboxProvider::attach`]).
     fn id(&self) -> &SandboxId;
@@ -139,7 +143,9 @@ impl std::fmt::Display for SandboxId {
     }
 }
 
-/// What a sandbox is told apart by among the provider's: its engine, its session.
+/// What a sandbox is told apart by among the provider's: its engine, its session. A name or a value
+/// is made of ASCII letters, digits, `-`, `_` and `.`, a letter or a digit at both ends, 63 at
+/// most: what every provider takes.
 pub type Labels = BTreeMap<String, String>;
 
 /// What a new sandbox is to be.
@@ -148,7 +154,7 @@ pub struct SandboxSpec {
     /// What it is made from, by a name the provider resolves (an image, its resources); `None`:
     /// the provider's default.
     pub template: Option<String>,
-    /// The folder of this machine it works in, there already, for a provider that works in them
+    /// The folder of this machine it works in, there already, absolute, for a provider that works in them
     /// ([`Capabilities::folders`]); `None`: a new, empty workspace of its own.
     pub folder: Option<PathBuf>,
     /// What finds it again among the provider's ([`SandboxProvider::list`]).
@@ -190,6 +196,9 @@ pub enum Error {
     /// There is no such sandbox any more.
     #[error("sandbox {0} is gone")]
     Gone(SandboxId),
+    /// The sandbox is stopped: it is to be started first.
+    #[error("sandbox {0} is stopped")]
+    Stopped(SandboxId),
     /// The command's program is not in the sandbox.
     #[error("{0} is not found")]
     NoProgram(String),

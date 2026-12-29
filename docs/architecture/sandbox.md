@@ -16,6 +16,9 @@ Read this to work on where a session runs, or to write a provider. The engine's 
 - **Life and inside are apart.** A sandbox left by another run is destroyed by its id, without starting it to get at it.
 - **It knows neither git nor a token.** The engine puts a repository in the workspace and takes commits out with git, run there as any command.
 - **What it can't do is said, never pretended**: `Error::Unsupported`, and the capability is off. The engine reads capabilities, never a provider's name.
+- **Stopped is not gone.** A stopped sandbox is found again (`attach`), and answers `Error::Stopped` until it is started; a destroyed one, `Error::Gone`.
+- **A relative path is the workspace's**, a file's as a command's `dir`; a relative program is from that `dir`.
+- **Labels** keep to what every provider takes: 63 ASCII letters, digits, `-`, `_` and `.` at most.
 - **An id is the provider's**: the engine keeps it and never reads it.
 - **A process ends with every process it started**, when it is stopped (two seconds to end by itself once its input is closed, then asked, then killed) and when it is dropped (killed at once).
 - **A `Command` is no shell's**: arguments go as they are. Its variables may be secrets: `Debug` never prints their values.
@@ -30,7 +33,7 @@ Read this to work on where a session runs, or to write a provider. The engine's 
    gargouille_sandbox::conformance!(Here);
    ```
 
-   `Here` is a `Fixture`: how to connect to the provider again, as another run would, and a spec for a new sandbox. The suite needs `sh`, `cat` and `sleep` in it. A capability that is off is checked to be refused.
+   `Here` is a `Fixture`: how to connect to the provider again, as another run would, and a spec for a new sandbox. The suite needs `sh`, `cat` and `sleep` in it. A capability that is off is checked to be refused. What a check makes is destroyed when it ends, failed or not.
 3. Only what the provider alone does is tested beside.
 
 `FakeProvider` (feature `test-support`) keeps its sandboxes in memory and runs programs written in Rust, for the tests of what uses a provider. It passes the suite too.
