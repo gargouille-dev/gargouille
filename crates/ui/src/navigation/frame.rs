@@ -591,6 +591,19 @@ impl RenderOnce for DocumentHead {
                     .child(label)
             })
             .collect();
+        // A column each, from nothing to its natural width: the room left is shared equally, what
+        // a short part doesn't need going to the others, so the longest is cut first (#985). A
+        // flex row would cut each in proportion to its length, a short one to its ellipsis.
+        let columns = u16::try_from(parts.len()).unwrap_or(u16::MAX);
+        let parts = (columns > 0).then(|| {
+            div()
+                .min_w_0()
+                .grid()
+                .grid_cols_max_content(columns)
+                .items_center()
+                .gap(Space::Lg)
+                .children(parts)
+        });
         let context = (!empty).then(|| {
             div()
                 .id((id.clone(), "row"))

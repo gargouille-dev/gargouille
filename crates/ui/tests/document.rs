@@ -657,36 +657,38 @@ const LONG_PARTS: [(IconName, &str); 3] = [
     ),
 ];
 
-/// The same session's head twice, one as narrow as a dialog, one with room for everything: long
-/// parts, the agent's state, then the session's actions.
+/// A session's head: `parts`, the agent's state, then the session's actions.
+fn session_head(id: &'static str, parts: &[(IconName, &'static str)]) -> DocumentHead {
+    let at = |name: &str| gpui_kit::ElementId::Name(format!("{id}-{name}").into());
+    let action = |name: &str, icon: IconName, label: &'static str| {
+        Button::icon(at(name), icon, label)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+    };
+    let tabs = TabBar::new(at("tabs"), "Open")
+        .selected(0)
+        .tab(Tab::new("Fix the dashboard"));
+    parts
+        .iter()
+        .fold(DocumentHead::new(id, tabs), |head, (icon, text)| {
+            head.part(Icon::new(*icon), *text)
+        })
+        .status(AgentStatus::new(at("state"), AgentState::Working, "Working"))
+        .trailing(
+            Button::new(at("changes"), "Changes")
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+        )
+        .trailing(action("rename", IconName::FilePen, "Rename"))
+        .trailing(action("done", IconName::Check, "Mark as done"))
+}
+
+/// The same session's head twice, one as narrow as a dialog, one with room for everything.
 struct LongHeads;
 
 impl Render for LongHeads {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let head = |id: &'static str| {
-            let at = |name: &str| gpui_kit::ElementId::Name(format!("{id}-{name}").into());
-            let action = |name: &str, icon: IconName, label: &'static str| {
-                Button::icon(at(name), icon, label)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-            };
-            let tabs = TabBar::new(at("tabs"), "Open")
-                .selected(0)
-                .tab(Tab::new("Fix the dashboard"));
-            LONG_PARTS
-                .iter()
-                .fold(DocumentHead::new(id, tabs), |head, (icon, text)| {
-                    head.part(Icon::new(*icon), *text)
-                })
-                .status(AgentStatus::new(at("state"), AgentState::Working, "Working"))
-                .trailing(
-                    Button::new(at("changes"), "Changes")
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm),
-                )
-                .trailing(action("rename", IconName::FilePen, "Rename"))
-                .trailing(action("done", IconName::Check, "Mark as done"))
-        };
+        let head = |id: &'static str| session_head(id, &LONG_PARTS);
         div()
             .size_full()
             .flex()
@@ -726,6 +728,122 @@ fn long_parts_give_way_to_the_heads_state_and_actions(cx: &mut TestAppContext) {
             );
             assert_eq!(part.label(), Some(*text), "part {index} is said whole");
         }
+    });
+}
+
+/// A session's head as wide as the window, and the least a cut part shows of its text: a letter
+/// and the ellipsis.
+struct SharedHead {
+    parts: Vec<(IconName, &'static str)>,
+}
+
+impl Render for SharedHead {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(session_head("shared", &self.parts).w_full())
+            .child(Label::secondary("W\u{2026}").id("least").flex_shrink_0())
+    }
+}
+
+/// The widths of the parts' texts in a window `width` wide and as low as the smallest one, and
+/// the width of the least a cut part shows.
+fn shared(parts: &[(IconName, &'static str)], width: f32, cx: &mut TestAppContext) -> (Vec<Pixels>, Pixels) {
+    let count = parts.len();
+    let parts = parts.to_vec();
+    let (_, cx) = cx.add_window_view(|_, _| SharedHead { parts });
+    cx.simulate_resize(gpui_kit::size(Pixels::from(width), Pixels::from(480.)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let state = window.find("shared-state").bounds();
+        let texts = (0..count)
+            .map(|index| {
+                let part = gpui_kit::ElementId::Name(format!("shared-part-{index}").into());
+                assert!(
+                    window.find(part.clone()).bounds().right() <= state.left(),
+                    "part {index} ends before the state"
+                );
+                let text = gpui_kit::ElementId::from((part, "text"));
+                window.find((text, "cut")).bounds().size.width
+            })
+            .collect();
+        (texts, window.find("least").bounds().size.width)
+    })
+}
+
+/// Wide enough for every part of these tests to be whole.
+const ROOMY: f32 = 4000.;
+
+/// Two widths that differ by no more than the rounding to pixels.
+fn same(a: Pixels, b: Pixels) -> bool {
+    (f32::from(a) - f32::from(b)).abs() <= 1.
+}
+
+#[gpui_kit::test]
+fn a_heads_longest_parts_give_way_first(cx: &mut TestAppContext) {
+    init(cx);
+    let five = [
+        (IconName::Bot, "Claude Code"),
+        (IconName::FolderGit2, "acme/widget"),
+        (
+            IconName::GitBranch,
+            "renovate/major-kubernetes-client-node-dependencies",
+        ),
+        (IconName::GitPullRequest, "Draft"),
+        (
+            IconName::LayoutDashboard,
+            "podman-desktop/extension-kubernetes-dashboard",
+        ),
+    ];
+    let one_long = [
+        (IconName::Bot, "Claude Code"),
+        (IconName::FolderGit2, "acme/widget"),
+        (IconName::GitBranch, LONG_PARTS[2].1),
+    ];
+    let all_long = [LONG_PARTS[1], LONG_PARTS[2], LONG_PARTS[1]];
+    for (name, parts) in [
+        ("an agent, a repository, a branch", LONG_PARTS.as_slice()),
+        ("one long part", &one_long),
+        ("only long parts", &all_long),
+        ("five parts", &five),
+    ] {
+        let (whole, least) = shared(parts, ROOMY, cx);
+        for width in [1200., 1000., 848., 700.] {
+            let (texts, _) = shared(parts, width, cx);
+            // As much for each as for the others, but what a shorter one leaves: a part is whole,
+            // or none is longer than it.
+            let longest = texts.iter().copied().fold(Pixels::ZERO, Pixels::max);
+            for (index, (text, whole)) in texts.iter().zip(&whole).enumerate() {
+                let at = format!("{name}, {width} wide, part {index}: {text:?} of {whole:?} in {texts:?}");
+                assert!(*text >= least.min(*whole), "shows some of its text; {at}");
+                assert!(
+                    same(*text, *whole) || same(*text, longest),
+                    "is cut only once the longer ones are cut to its length; {at}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_heads_parts_that_fit_are_whole_one_after_the_other(cx: &mut TestAppContext) {
+    init(cx);
+    let parts = [(IconName::Bot, "Claude Code"), (IconName::FolderGit2, "acme/widget")];
+    let (whole, _) = shared(&parts, ROOMY, cx);
+    let (texts, _) = shared(&parts, 848., cx);
+    assert_eq!(texts, whole, "nothing gives way while everything fits");
+    let (_, cx) = cx.add_window_view(|_, _| SharedHead { parts: parts.to_vec() });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let [first, second] = ["shared-part-0", "shared-part-1"].map(|part| window.find(part).bounds());
+        let gap = Space::Lg.rems().to_pixels(window.rem_size());
+        assert!(
+            same(second.left(), first.right() + gap),
+            "the second right after the first: {first:?}, {second:?}"
+        );
     });
 }
 
