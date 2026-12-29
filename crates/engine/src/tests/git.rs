@@ -21,7 +21,7 @@ use gargouille_source::{
     Secrets, SourceKind,
 };
 
-use super::{TempDir, fake_agent};
+use super::{TempDir, fake_agent, options};
 use crate::git::tests::{Scratch, files_holding};
 use crate::{AgentsConfig, Changed, Engine, EngineOptions, GitOptions, SourcesConfig, TokenStore};
 
@@ -261,24 +261,17 @@ impl Setup {
         .unwrap();
         file.save().unwrap();
         let engine = Engine::start(EngineOptions {
-            database: self.dir.0.join("gargouille.db"),
             sources: SourcesConfig::parse(sources).unwrap(),
             agents: AgentsConfig::load(&path).unwrap(),
-            providers: self.dir.0.join("providers.toml"),
-            llm: Arc::new(gargouille_llm::HttpConnect),
             kinds: vec![Arc::new(ForgeKind(Arc::clone(&self.forge)))],
             tokens,
-            poll_interval: Duration::from_secs(3600),
             git: GitOptions {
                 root: self.root(),
                 program,
                 environment: self.scratch.environment(),
                 clone_roots: vec![self.code(), self.scratch.path("nowhere")],
             },
-            avatars: self.dir.0.join("avatars"),
-            images: self.dir.0.join("images"),
-            pictures: Arc::new(super::Offline),
-            host: super::host(),
+            ..options(&self.dir)
         })
         .unwrap();
         block_on(engine.ready()).unwrap();

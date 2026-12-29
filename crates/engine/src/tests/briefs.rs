@@ -14,10 +14,10 @@ use gargouille_source::replay::ok;
 use serde_json::{Value, json};
 
 use super::providers::{KEY, Keys, Provider, Reach};
-use super::{FakeKind, SOURCES, Script, TempDir, entry, key, poll};
+use super::{Script, TempDir, entry, key, poll, scripted_options};
 use crate::{
-    AgentsConfig, BriefGroup, BriefOutcome, BriefRule, BriefsStatus, Engine, EngineOptions, InboxQuery, InboxRow,
-    ItemBrief, SourcesConfig, Suggested, TokenStore,
+    BriefGroup, BriefOutcome, BriefRule, BriefsStatus, Engine, EngineOptions, InboxQuery, InboxRow, ItemBrief,
+    Suggested,
 };
 
 const MODELS: &str =
@@ -40,19 +40,9 @@ fn start(dir: &TempDir, script: &Arc<Script>, provider: &Arc<Provider>) -> Engin
     keys.0.lock().unwrap().insert("provider/company".into(), KEY.into());
     keys.0.lock().unwrap().insert("fake".into(), "read-token".into());
     Engine::start(EngineOptions {
-        database: dir.0.join("gargouille.db"),
-        sources: SourcesConfig::parse(SOURCES).unwrap(),
-        agents: AgentsConfig::default(),
-        providers: dir.0.join("providers.toml"),
         llm: Arc::new(Reach(Arc::clone(provider))),
-        kinds: vec![Arc::new(FakeKind(Arc::clone(script)))],
-        tokens: keys as Arc<dyn TokenStore>,
-        poll_interval: std::time::Duration::from_secs(3600),
-        git: crate::GitOptions::new(dir.0.join("data")),
-        avatars: dir.0.join("avatars"),
-        images: dir.0.join("images"),
-        pictures: Arc::new(super::Offline),
-        host: super::host(),
+        tokens: keys,
+        ..scripted_options(dir, script)
     })
     .unwrap()
 }

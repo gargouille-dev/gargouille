@@ -680,23 +680,60 @@ fn start_idle(dir: &TempDir, script: &Arc<Script>) -> Engine {
 
 /// An engine with `agents`, reading its feeds only when asked.
 fn start_with_agents(dir: &TempDir, script: &Arc<Script>, agents: AgentsConfig) -> Engine {
-    start_with(dir, script, SOURCES, agents)
+    Engine::start(EngineOptions {
+        agents,
+        ..scripted_options(dir, script)
+    })
+    .unwrap()
 }
 
-/// An engine on `sources` with `agents`, reading its feeds only when asked.
-fn start_with(dir: &TempDir, script: &Arc<Script>, sources: &str, agents: AgentsConfig) -> Engine {
-    start_with_tokens(dir, script, sources, agents, FakeTokens::default())
+/// An engine on `sources`, reading its feeds only when asked.
+fn start_with_sources(dir: &TempDir, script: &Arc<Script>, sources: &str) -> Engine {
+    Engine::start(EngineOptions {
+        sources: SourcesConfig::parse(sources).unwrap(),
+        ..scripted_options(dir, script)
+    })
+    .unwrap()
 }
 
-/// An engine on `sources` with `agents` and `tokens`, reading its feeds only when asked.
-fn start_with_tokens(
-    dir: &TempDir,
-    script: &Arc<Script>,
-    sources: &str,
-    agents: AgentsConfig,
-    tokens: FakeTokens,
-) -> Engine {
-    start_on(dir, script, sources, agents, tokens, host())
+/// An engine on [`SOURCES`] whose keychain holds `tokens`, reading its feeds only when asked.
+fn start_with_tokens(dir: &TempDir, script: &Arc<Script>, tokens: FakeTokens) -> Engine {
+    Engine::start(EngineOptions {
+        tokens: Arc::new(tokens),
+        ..scripted_options(dir, script)
+    })
+    .unwrap()
+}
+
+/// The options of an engine on [`SOURCES`], its source scripted by `script`.
+fn scripted_options(dir: &TempDir, script: &Arc<Script>) -> EngineOptions {
+    EngineOptions {
+        sources: SourcesConfig::parse(SOURCES).unwrap(),
+        kinds: vec![Arc::new(FakeKind(Arc::clone(script)))],
+        pictures: Arc::new(Pictures(Arc::clone(&script.pictures))),
+        ..options(dir)
+    }
+}
+
+/// The options every test's engine starts from: everything it keeps in `dir`, no source, no
+/// agent of the user's, nothing polled on its own, its sessions on this machine. A test changes
+/// the fields it is about.
+fn options(dir: &TempDir) -> EngineOptions {
+    EngineOptions {
+        database: dir.0.join("gargouille.db"),
+        sources: SourcesConfig::default(),
+        agents: AgentsConfig::default(),
+        providers: dir.0.join("providers.toml"),
+        llm: Arc::new(gargouille_llm::HttpConnect),
+        kinds: Vec::new(),
+        tokens: Arc::new(FakeTokens::default()),
+        poll_interval: Duration::from_secs(3600),
+        git: crate::GitOptions::new(dir.0.join("data")),
+        avatars: dir.0.join("avatars"),
+        pictures: Arc::new(Offline),
+        images: dir.0.join("images"),
+        host: host(),
+    }
 }
 
 /// This machine, its programs found on the tests' own `PATH`.
@@ -708,34 +745,6 @@ fn host() -> Arc<dyn gargouille_sandbox::SandboxProvider> {
 fn host_finding(path: gargouille_platform::ProgramPath) -> Arc<dyn gargouille_sandbox::SandboxProvider> {
     let programs = gargouille_platform::Programs::fixed(path);
     Arc::new(gargouille_sandbox_host::HostProvider::new(programs))
-}
-
-/// An engine on `sources` with `agents` and `tokens`, its sessions on `host`, reading its feeds
-/// only when asked.
-fn start_on(
-    dir: &TempDir,
-    script: &Arc<Script>,
-    sources: &str,
-    agents: AgentsConfig,
-    tokens: FakeTokens,
-    host: Arc<dyn gargouille_sandbox::SandboxProvider>,
-) -> Engine {
-    Engine::start(EngineOptions {
-        database: dir.0.join("gargouille.db"),
-        sources: SourcesConfig::parse(sources).unwrap(),
-        agents,
-        providers: dir.0.join("providers.toml"),
-        llm: Arc::new(gargouille_llm::HttpConnect),
-        kinds: vec![Arc::new(FakeKind(Arc::clone(script)))],
-        tokens: Arc::new(tokens),
-        poll_interval: Duration::from_secs(3600),
-        git: crate::GitOptions::new(dir.0.join("data")),
-        avatars: dir.0.join("avatars"),
-        images: dir.0.join("images"),
-        pictures: Arc::new(Pictures(Arc::clone(&script.pictures))),
-        host,
-    })
-    .unwrap()
 }
 
 /// Reads feed `id` once, now; returns once it is stored.
@@ -1160,7 +1169,7 @@ fn a_feeds_success_keeps_the_error_of_another_feed_of_its_connection() {
     let script = Arc::new(Script::default());
     fail(&script, "inbox", SourceError::Other("boom".into()));
     fail(&script, "mentions", SourceError::Unreachable("VPN down".into()));
-    let engine = start_with(&dir, &script, TWO_FEEDS, AgentsConfig::default());
+    let engine = start_with_sources(&dir, &script, TWO_FEEDS);
 
     read_feed(&engine, "inbox");
     read_feed(&engine, "mentions");
@@ -1192,7 +1201,7 @@ fn a_connection_is_offline_while_one_of_its_feeds_cannot_reach_it() {
     let script = Arc::new(Script::default());
     fail(&script, "mentions", SourceError::Unreachable("VPN down".into()));
     fail(&script, "inbox", SourceError::Unauthorized("bad token".into()));
-    let engine = start_with(&dir, &script, TWO_FEEDS, AgentsConfig::default());
+    let engine = start_with_sources(&dir, &script, TWO_FEEDS);
 
     read_feed(&engine, "mentions");
     read_feed(&engine, "inbox");
@@ -1212,7 +1221,7 @@ fn a_feed_failing_otherwise_after_being_offline_is_not_offline() {
     let script = Arc::new(Script::default());
     fail(&script, "inbox", SourceError::Unreachable("VPN down".into()));
     fail(&script, "inbox", SourceError::Other("boom".into()));
-    let engine = start_with(&dir, &script, TWO_FEEDS, AgentsConfig::default());
+    let engine = start_with_sources(&dir, &script, TWO_FEEDS);
 
     read_feed(&engine, "inbox");
     read_feed(&engine, "inbox");
@@ -1228,7 +1237,7 @@ fn a_failure_meanwhile_is_not_wiped_by_a_read_fine() {
     let dir = TempDir::new();
     let script = Arc::new(Script::default());
     fail(&script, "mentions", SourceError::Other("boom".into()));
-    let engine = start_with(&dir, &script, TWO_FEEDS, AgentsConfig::default());
+    let engine = start_with_sources(&dir, &script, TWO_FEEDS);
     futures::executor::block_on(engine.ready()).unwrap();
     let (there, reached) = futures::channel::oneshot::channel();
     let (go_on, held) = futures::channel::oneshot::channel();
@@ -1501,13 +1510,7 @@ fn the_account_of_a_connection_is_asked_to_its_source() {
 #[test]
 fn a_stored_write_token_is_checked_too() {
     let dir = TempDir::new();
-    let engine = start_with_tokens(
-        &dir,
-        &Arc::new(Script::default()),
-        SOURCES,
-        AgentsConfig::default(),
-        FakeTokens(Some("write-token")),
-    );
+    let engine = start_with_tokens(&dir, &Arc::new(Script::default()), FakeTokens(Some("write-token")));
     let check = futures::executor::block_on(engine.account("fake".into())).unwrap();
     assert_eq!(check.read.scopes, Scopes::Listed(vec!["read-token".into()]));
     assert_eq!(check.read.can_write(), Some(false));
@@ -1557,7 +1560,7 @@ fn written_with(write: Option<&'static str>) -> Vec<Option<String>> {
         .lock()
         .unwrap()
         .push_back(Ok(poll(vec![entry(1, Reason::Mention, Timestamp(100))], "e1")));
-    let engine = start_with_tokens(&dir, &script, SOURCES, AgentsConfig::default(), FakeTokens(write));
+    let engine = start_with_tokens(&dir, &script, FakeTokens(write));
     engine.sync_in_background();
     eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
     futures::executor::block_on(engine.mark_done(key(1), Origin::Click)).unwrap();
@@ -1783,7 +1786,7 @@ fn an_item_is_read_through_a_connected_connection_and_none_is_no_miss() {
         .lock()
         .unwrap()
         .push(entry(9, Reason::Other, Timestamp(90)).item);
-    let engine = start_with(&dir, &script, TWO_ON_ONE_HOST, AgentsConfig::default());
+    let engine = start_with_sources(&dir, &script, TWO_ON_ONE_HOST);
     assert!(fetch(&engine, 9).is_some(), "read through the second");
     assert_eq!(*script.looked_up_by.lock().unwrap(), ["second"]);
     drop(engine);
@@ -1795,7 +1798,7 @@ fn an_item_is_read_through_a_connected_connection_and_none_is_no_miss() {
         .lock()
         .unwrap()
         .extend(["first".to_owned(), "second".to_owned()]);
-    let engine = start_with(&dir, &script, TWO_ON_ONE_HOST, AgentsConfig::default());
+    let engine = start_with_sources(&dir, &script, TWO_ON_ONE_HOST);
     assert!(fetch(&engine, 9).is_none());
     assert!(script.looked_up.lock().unwrap().is_empty(), "nothing to read through");
     assert!(!engine.shared.fetches.missed(&key(9)), "not connected is not missing");
@@ -1819,7 +1822,7 @@ fn a_lookup_rate_limited_or_unreachable_passes_its_connection_by_and_is_no_miss(
             .unwrap()
             .push(entry(9, Reason::Other, Timestamp(90)).item);
         *script.lookup_error.lock().unwrap() = Some(error);
-        let engine = start_with(&dir, &script, TWO_ON_ONE_HOST, AgentsConfig::default());
+        let engine = start_with_sources(&dir, &script, TWO_ON_ONE_HOST);
         assert!(fetch(&engine, 9).is_none(), "the first failed");
         assert!(!engine.shared.fetches.missed(&key(9)));
         assert!(fetch(&engine, 9).is_some(), "read through the second meanwhile");
@@ -2374,14 +2377,12 @@ fn an_agent_starts_with_the_path_it_was_found_on_unless_it_sets_its_own() {
     file.set_variable("own", "PATH", &EnvValue::Plain("/its/own".into()))
         .unwrap();
     file.save().unwrap();
-    let engine = start_on(
-        &dir,
-        &Arc::new(Script::default()),
-        SOURCES,
-        AgentsConfig::load(&path).unwrap(),
-        FakeTokens::default(),
-        host_finding(gargouille_platform::ProgramPath::new(resolved.clone(), None)),
-    );
+    let engine = Engine::start(EngineOptions {
+        agents: AgentsConfig::load(&path).unwrap(),
+        host: host_finding(gargouille_platform::ProgramPath::new(resolved.clone(), None)),
+        ..scripted_options(&dir, &Arc::new(Script::default()))
+    })
+    .unwrap();
     let start = |agent: &str| {
         futures::executor::block_on(engine.start_session(
             agent.into(),

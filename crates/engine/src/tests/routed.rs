@@ -17,8 +17,8 @@ use gargouille_source::replay::ok;
 use serde_json::{Value as Json, json};
 
 use super::providers::{Keys, Provider, Reach};
-use super::{TempDir, fake_agent};
-use crate::{AgentsConfig, AgentsFile, Engine, EngineOptions, Error, NewAgent, SourcesConfig, TokenStore};
+use super::{TempDir, fake_agent, options};
+use crate::{AgentsConfig, AgentsFile, Engine, EngineOptions, Error, NewAgent, TokenStore};
 
 /// A key only a fake keychain holds.
 const KEY: &str = "sk-routed-s3cret";
@@ -111,19 +111,10 @@ fn engine(dir: &TempDir, flags: &[&str], provider: Option<&str>) -> (Engine, Arc
         .openai
         .on(Method::Get, "/v1/models", ok(r#"{"data":[{"id":"gpt-5"}]}"#, &[]));
     let engine = Engine::start(EngineOptions {
-        database: dir.0.join("gargouille.db"),
-        sources: SourcesConfig::parse("version = 1\n").unwrap(),
         agents: AgentsConfig::load(&path).unwrap(),
-        providers: dir.0.join("providers.toml"),
         llm: Arc::new(Reach(Arc::clone(&listing))),
-        kinds: Vec::new(),
-        tokens: keys as Arc<dyn TokenStore>,
-        poll_interval: Duration::from_secs(3600),
-        git: crate::GitOptions::new(dir.0.join("data")),
-        avatars: dir.0.join("avatars"),
-        images: dir.0.join("images"),
-        pictures: Arc::new(super::Offline),
-        host: super::host(),
+        tokens: keys,
+        ..options(dir)
     })
     .unwrap();
     (engine, listing)

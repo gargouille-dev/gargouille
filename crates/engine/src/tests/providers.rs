@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
 
 use futures::executor::block_on;
 use futures::future::BoxFuture;
@@ -15,8 +14,8 @@ use gargouille_source::replay::{Replay, ok, status};
 use super::TempDir;
 use crate::providers::Registry;
 use crate::{
-    AgentsConfig, ApiForm, ApiKey, Connect, Engine, EngineOptions, Error, FormTest, KeyChange, ModelChoice,
-    NewProvider, Providers, SourcesConfig, TokenStore,
+    ApiForm, ApiKey, Connect, Engine, EngineOptions, Error, FormTest, KeyChange, ModelChoice, NewProvider, Providers,
+    TokenStore,
 };
 
 pub(super) const KEY: &str = "sk-test-s3cret";
@@ -109,26 +108,16 @@ impl Provider {
 }
 
 pub(super) fn start(dir: &TempDir, provider: &Arc<Provider>, keys: &Arc<Keys>) -> Engine {
-    start_with(dir, &dir.0.join("providers.toml"), provider, keys)
+    Engine::start(options(dir, provider, keys)).unwrap()
 }
 
-fn start_with(dir: &TempDir, providers: &Path, provider: &Arc<Provider>, keys: &Arc<Keys>) -> Engine {
-    Engine::start(EngineOptions {
-        database: dir.0.join("gargouille.db"),
-        sources: SourcesConfig::parse("version = 1\n").unwrap(),
-        agents: AgentsConfig::default(),
-        providers: providers.to_owned(),
+/// An engine's options, its providers reached through `provider`, their keys in `keys`.
+fn options(dir: &TempDir, provider: &Arc<Provider>, keys: &Arc<Keys>) -> EngineOptions {
+    EngineOptions {
         llm: Arc::new(Reach(Arc::clone(provider))),
-        kinds: Vec::new(),
         tokens: Arc::clone(keys) as Arc<dyn TokenStore>,
-        poll_interval: Duration::from_secs(3600),
-        git: crate::GitOptions::new(dir.0.join("data")),
-        avatars: dir.0.join("avatars"),
-        images: dir.0.join("images"),
-        pictures: Arc::new(super::Offline),
-        host: super::host(),
-    })
-    .unwrap()
+        ..super::options(dir)
+    }
 }
 
 /// The providers of `dir`'s `providers.toml` on their own: no engine, no database.
@@ -351,22 +340,10 @@ fn a_providers_file_is_checked_at_start_and_its_unknown_keys_are_warnings() {
     drop(engine);
 
     std::fs::write(dir.0.join("providers.toml"), "[[provider]]\n").unwrap();
-    let options = EngineOptions {
-        database: dir.0.join("gargouille.db"),
-        sources: SourcesConfig::parse("version = 1\n").unwrap(),
-        agents: AgentsConfig::default(),
-        providers: dir.0.join("providers.toml"),
-        llm: Arc::new(Reach(Arc::clone(&provider))),
-        kinds: Vec::new(),
-        tokens: keys,
-        poll_interval: Duration::from_secs(3600),
-        git: crate::GitOptions::new(dir.0.join("data")),
-        avatars: dir.0.join("avatars"),
-        images: dir.0.join("images"),
-        pictures: Arc::new(super::Offline),
-        host: super::host(),
-    };
-    assert!(Engine::start(options).is_err(), "no version, no fallback");
+    assert!(
+        Engine::start(options(&dir, &provider, &keys)).is_err(),
+        "no version, no fallback"
+    );
 }
 
 #[test]
