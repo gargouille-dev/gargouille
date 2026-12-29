@@ -29,7 +29,7 @@ impl Install {
         classify(&Observed {
             exe: exe.as_deref(),
             uninstaller,
-            ostree: Path::new("/run/ostree-booted").exists(),
+            ostree: cfg!(target_os = "linux") && Path::new("/run/ostree-booted").exists(),
         })
     }
 
