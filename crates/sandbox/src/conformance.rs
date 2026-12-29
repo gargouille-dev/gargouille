@@ -58,7 +58,8 @@ impl Script {
     }
 }
 
-/// Makes a `#[tokio::test]` of each check of the suite, on the [`Fixture`] `$fixture` makes.
+/// Makes a `#[tokio::test]` of each check of the suite, on the [`Fixture`] `$fixture` makes; of those
+/// named only, after a `;`, where not all can run.
 #[macro_export]
 macro_rules! conformance {
     ($fixture:expr) => {

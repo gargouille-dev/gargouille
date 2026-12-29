@@ -1,15 +1,17 @@
-//! This machine's folders pass the conformance suite, where there is a `sh`, and give a program
-//! the environment of the user's terminal.
-#![cfg(unix)]
+//! This machine's folders pass the conformance suite, and give a program the environment of the
+//! user's terminal. Windows has no `sh`: the checks that run nothing.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use gargouille_platform::{ProgramPath, Programs};
+#[cfg(unix)]
+use gargouille_sandbox::Command;
 use gargouille_sandbox::conformance::Fixture;
-use gargouille_sandbox::{Command, Error, SandboxProvider, SandboxSpec};
+use gargouille_sandbox::{Error, SandboxId, SandboxProvider, SandboxSpec};
 use gargouille_sandbox_host::HostProvider;
+#[cfg(unix)]
 use tokio::io::AsyncReadExt as _;
 
 /// This machine, with folders of the test's own, removed with it.
@@ -53,9 +55,21 @@ impl Fixture for Host {
     }
 }
 
+#[cfg(unix)]
 gargouille_sandbox::conformance!(Host::new());
 
+#[cfg(not(unix))]
+gargouille_sandbox::conformance!(Host::new();
+    files_are_read_and_written
+    a_file_too_large_is_not_read
+    a_sandbox_is_found_again
+    sandboxes_are_listed_by_their_labels
+    a_sandbox_stopped_keeps_its_workspace
+    a_sandbox_destroyed_is_gone_but_for_a_folder_given
+    a_workspace_it_can_t_make_is_refused);
+
 /// The `PATH` a program run with `env` has, programs being found on `path`.
+#[cfg(unix)]
 async fn path_given(path: &str, env: Vec<(String, String)>) -> String {
     let host = Host::new();
     let provider = HostProvider::new(Programs::fixed(ProgramPath::new(path, None)));
@@ -70,6 +84,7 @@ async fn path_given(path: &str, env: Vec<(String, String)>) -> String {
     said.trim().to_owned()
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_program_starts_with_the_path_it_is_found_on_unless_given_its_own() {
     assert_eq!(path_given("/usr/bin:/its/own", Vec::new()).await, "/usr/bin:/its/own");
@@ -77,6 +92,7 @@ async fn a_program_starts_with_the_path_it_is_found_on_unless_given_its_own() {
     assert_eq!(path_given("/usr/bin", own).await, "/given");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn what_is_not_a_file_is_not_waited_for() {
     let host = Host::new();
@@ -87,6 +103,44 @@ async fn what_is_not_a_file_is_not_waited_for() {
         let refused = sandbox.read(path.as_ref(), 16).await;
         assert!(matches!(refused, Err(Error::File { .. })), "{path}: {refused:?}");
     }
+}
+
+/// From the command's directory, never from this process's.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_relative_program_is_the_sandbox_s() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let host = Host::new();
+    let sandbox = host.provider().create(&host.spec()).await.unwrap();
+    let script = b"#!/bin/sh\necho ran\n";
+    sandbox.write("tools/tool".as_ref(), script).await.unwrap();
+    let executable = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(sandbox.workdir().join("tools/tool"), executable).unwrap();
+
+    for (program, dir) in [("tools/tool", None), ("./tool", Some("tools".into()))] {
+        let command = Command {
+            dir,
+            ..Command::new(program, [""; 0])
+        };
+        let mut said = String::new();
+        let mut process = sandbox.exec(command).await.unwrap();
+        process.stdout.read_to_string(&mut said).await.unwrap();
+        assert_eq!(said, "ran\n", "{program}");
+    }
+    let missing = sandbox.exec(Command::new("./tool", [""; 0])).await;
+    assert!(matches!(missing, Err(Error::NoProgram(_))), "{missing:?}");
+}
+
+#[tokio::test]
+async fn a_folder_given_from_here_is_found_again_from_anywhere() {
+    let provider = Host::new().provider();
+    // A folder of this crate, where its tests run.
+    let sandbox = provider.create(&SandboxSpec::in_folder("src".into())).await.unwrap();
+    assert!(sandbox.workdir().is_absolute(), "{}", sandbox.workdir().display());
+    assert!(provider.attach(sandbox.id()).await.is_ok());
+    let relative = provider.attach(&SandboxId::new("src")).await;
+    assert!(matches!(relative, Err(Error::Gone(_))), "{relative:?}");
 }
 
 #[tokio::test]

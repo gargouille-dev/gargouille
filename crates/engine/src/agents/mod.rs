@@ -204,7 +204,7 @@ pub(crate) fn list(shared: &Shared) -> Vec<ConfiguredAgent> {
             id: agent.id.clone(),
             name: agent.name.clone(),
             command: agent.command.clone(),
-            installed: shared.host.finds(&agent.command),
+            installed: shared.host.finds(&program(&agent.command)),
             is_default: config.default.as_ref() == Some(&agent.id),
             built_in: agent.built_in,
             provider: agent.provider.clone(),
@@ -231,7 +231,8 @@ async fn command(shared: &Shared, id: &str) -> Result<(Command, Launch)> {
         .cloned()
         .ok_or_else(|| Error::UnknownAgent(id.to_owned()))?;
     // Told before anything is made for its session.
-    if !shared.host.finds(&agent.command) {
+    let program = program(&agent.command);
+    if !shared.host.finds(&program) {
         return Err(gargouille_sandbox::Error::NoProgram(agent.command.clone()).into());
     }
     let mut env = Vec::new();
@@ -248,7 +249,7 @@ async fn command(shared: &Shared, id: &str) -> Result<(Command, Launch)> {
         env.push((name.clone(), value));
     }
     let command = Command {
-        program: agent.command.clone(),
+        program,
         args: agent.args.clone(),
         env,
         dir: None,
@@ -260,6 +261,15 @@ async fn command(shared: &Shared, id: &str) -> Result<(Command, Launch)> {
             secrets,
         },
     ))
+}
+
+/// `command` of `agents.toml`, as a sandbox is asked for it: a relative path is from the engine's
+/// working directory, not from the session's folder. A name stays one.
+fn program(command: &str) -> String {
+    if Path::new(command).components().count() < 2 {
+        return command.to_owned();
+    }
+    absolute(Path::new(command)).map_or_else(|_| command.to_owned(), |path| path.to_string_lossy().into_owned())
 }
 
 /// How many events about a session are held until the agent's session is known.
@@ -1556,6 +1566,17 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_relative_command_is_from_here_and_a_name_stays_one() {
+        assert_eq!(program("my-agent"), "my-agent");
+        let found = PathBuf::from(program("./tools/my-agent"));
+        assert!(
+            found.is_absolute() && found.ends_with("tools/my-agent"),
+            "{}",
+            found.display()
+        );
     }
 
     /// The system prompt goes before the first text, set apart; before a prompt not starting

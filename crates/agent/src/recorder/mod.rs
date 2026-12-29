@@ -216,8 +216,12 @@ async fn run_agent(
 ) -> io::Result<Tape> {
     let agent = &options.agent;
     let sandbox = host.create(&SandboxSpec::in_folder(folder.to_owned())).await;
-    // A relative path is the developer's, not the session folder's: found from where they are.
-    let process = sandbox.map_err(io::Error::other)?.exec(agent.clone()).await;
+    let mut command = agent.clone();
+    // A relative path is the developer's, not the session folder's.
+    if Path::new(&agent.program).components().count() > 1 {
+        command.program = std::path::absolute(&agent.program)?.to_string_lossy().into_owned();
+    }
+    let process = sandbox.map_err(io::Error::other)?.exec(command).await;
     let process = process.map_err(io::Error::other)?;
     tokio::spawn(async move {
         let mut lines = BufReader::new(process.stderr).lines();

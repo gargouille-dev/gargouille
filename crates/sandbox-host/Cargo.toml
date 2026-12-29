@@ -17,7 +17,8 @@ tokio = { workspace = true, features = ["fs", "io-util", "process", "rt", "time"
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+# `fs`: a file opened without blocking, so that a named pipe never hangs a read.
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 win32job.workspace = true

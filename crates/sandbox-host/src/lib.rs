@@ -33,12 +33,21 @@ impl HostProvider {
         Self { programs }
     }
 
-    fn sandbox(&self, folder: PathBuf) -> Arc<dyn Sandbox> {
-        Arc::new(HostSandbox {
-            id: SandboxId::new(folder.to_string_lossy()),
+    /// The one in `folder`, there and absolute.
+    async fn sandbox(&self, folder: PathBuf) -> io::Result<Arc<dyn Sandbox>> {
+        if !tokio::fs::metadata(&folder).await?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        // No agent could work there either: ACP gives it as text.
+        let id = folder
+            .to_str()
+            .map(SandboxId::new)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidFilename, "its path is not Unicode text"))?;
+        Ok(Arc::new(HostSandbox {
+            id,
             folder,
             programs: self.programs.clone(),
-        })
+        }))
     }
 }
 
@@ -51,8 +60,9 @@ impl SandboxProvider for HostProvider {
         }
     }
 
+    /// A relative path is from the command's directory: it cannot tell.
     fn finds(&self, program: &str) -> bool {
-        self.programs.find(program).is_some()
+        is_relative_path(program) || self.programs.find(program).is_some()
     }
 
     fn create<'a>(&'a self, spec: &'a SandboxSpec) -> BoxFuture<'a, Result<Arc<dyn Sandbox>>> {
@@ -64,19 +74,18 @@ impl SandboxProvider for HostProvider {
                 .folder
                 .clone()
                 .ok_or(Error::Unsupported("have a workspace of its own"))?;
-            check_folder(&folder).await.map_err(|error| Error::File {
-                path: folder.clone(),
-                error,
-            })?;
-            Ok(self.sandbox(folder))
+            let sandbox = async { self.sandbox(std::path::absolute(&folder)?).await };
+            sandbox.await.map_err(|error| Error::File { path: folder, error })
         })
     }
 
     fn attach<'a>(&'a self, id: &'a SandboxId) -> BoxFuture<'a, Result<Arc<dyn Sandbox>>> {
         Box::pin(async move {
             let folder = PathBuf::from(id.as_str());
-            check_folder(&folder).await.map_err(|_| Error::Gone(id.clone()))?;
-            Ok(self.sandbox(folder))
+            if !folder.is_absolute() {
+                return Err(Error::Gone(id.clone()));
+            }
+            self.sandbox(folder).await.map_err(|_| Error::Gone(id.clone()))
         })
     }
 
@@ -98,13 +107,20 @@ impl SandboxProvider for HostProvider {
     }
 }
 
-/// Fails unless `folder` is a folder.
-async fn check_folder(folder: &Path) -> io::Result<()> {
-    if tokio::fs::metadata(folder).await?.is_dir() {
-        Ok(())
-    } else {
-        Err(io::ErrorKind::NotADirectory.into())
-    }
+/// Whether `program` is a path from the working directory (`./tool`), not a name.
+fn is_relative_path(program: &str) -> bool {
+    let program = Path::new(program);
+    program.is_relative() && program.components().count() > 1
+}
+
+/// `path` opened to read, never waiting: on Unix, without blocking, so that a named pipe opens at
+/// once, to be refused.
+async fn open(path: &Path) -> io::Result<tokio::fs::File> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed());
+    options.open(path).await
 }
 
 /// A folder of this machine.
@@ -126,14 +142,19 @@ impl Sandbox for HostSandbox {
 
     fn exec(&self, command: Command) -> BoxFuture<'_, Result<Process>> {
         Box::pin(async move {
+            let dir = match &command.dir {
+                Some(dir) => self.folder.join(dir),
+                None => self.folder.clone(),
+            };
             let programs = self.programs.current();
-            let found = programs
-                .find(&command.program)
-                .ok_or_else(|| Error::NoProgram(command.program.clone()))?;
+            let found = if is_relative_path(&command.program) {
+                programs.find(&dir.join(&command.program).to_string_lossy())
+            } else {
+                programs.find(&command.program)
+            };
+            let found = found.ok_or_else(|| Error::NoProgram(command.program.clone()))?;
             let mut started = tokio::process::Command::new(found);
-            started
-                .args(&command.args)
-                .current_dir(command.dir.as_deref().unwrap_or(&self.folder));
+            started.args(&command.args).current_dir(dir);
             // The command's own `PATH`, when it has one, comes after and wins.
             if !programs.path().is_empty() {
                 started.env("PATH", programs.path());
@@ -150,13 +171,17 @@ impl Sandbox for HostSandbox {
                 path: whole.clone(),
                 error,
             };
-            // A named pipe, say, would be waited for.
-            if !tokio::fs::metadata(&whole).await.map_err(failed)?.is_file() {
+            // What was opened is looked at, not what is at `path` by then.
+            let file = open(&whole).await.map_err(failed)?;
+            let metadata = file.metadata().await.map_err(failed)?;
+            if !metadata.is_file() {
                 return Err(failed(io::Error::new(io::ErrorKind::InvalidInput, "not a file")));
             }
-            let file = tokio::fs::File::open(&whole).await.map_err(failed)?;
+            if metadata.len() > limit {
+                return Err(Error::TooLarge { path: whole, limit });
+            }
             let mut content = Vec::new();
-            // One more than the limit tells a file at it from one beyond.
+            // It may have grown, or not say its size: one more than the limit tells.
             file.take(limit.saturating_add(1))
                 .read_to_end(&mut content)
                 .await
