@@ -36,4 +36,5 @@ mod status_bar;
 mod support;
 mod tabs;
 mod tray;
+mod updates;
 mod views;

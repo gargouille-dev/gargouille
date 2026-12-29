@@ -22,6 +22,7 @@ mod read_at;
 mod review;
 mod sessions;
 pub(crate) mod stacks;
+mod updates;
 mod views;
 
 pub(crate) use self::agents::{AgentCheck, AgentsStore, Unwritten};
@@ -42,4 +43,5 @@ pub use self::sessions::{
     SessionList, SessionModel, SessionRow, TRANSCRIPT_PAGE, agent_for, background_count, subagent_state,
     title as session_title,
 };
+pub use self::updates::Updating;
 pub use self::views::{ViewItem, ViewList, ViewModel};

@@ -16,6 +16,9 @@ reduce_motion = true            # true or false (the system's, the default)
 
 [discussion]
 order = "oldest-first"          # "newest-first" (the default) or "oldest-first"
+
+[updates]
+automatic = false               # true (the default): the app looks for newer versions of itself
 ```
 
 A new session (Agents › New session, `+`, or several items chosen together: the inbox's selection, a
@@ -59,6 +62,10 @@ comment; or oldest first, the editor under the newest. Either way, comments that
 is read wait behind a "Show new comments" button where they will show (in the title newest first,
 above the editor oldest first), so what is being read does not move. It is a key
 of version 1: an older Gargouille logs it and leaves it in the file.
+
+`[updates] automatic = false` keeps Gargouille from looking for newer versions of itself, chosen in the
+version's menu, in the status bar: it then checks only when asked ([updates](../updates.md)). It has no
+effect where the app does not update itself, as with the RPM. A key of version 1 too.
 
 Without the file, the defaults hold. A file without a `version`, with one there is none of, of
 another shape, with a `root` or a `clone_roots` path that is not absolute, a `theme`, `density`,

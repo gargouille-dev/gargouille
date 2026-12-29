@@ -166,7 +166,7 @@ impl Setup {
             git_environment: Vec::new(),
             programs: Programs::login_shell(),
             desktop: Arc::new(SystemDesktop),
-            updates: updates(Install::detect()),
+            updates: updates(Install::detect())?,
             home: std::env::home_dir(),
         })
     }
@@ -221,10 +221,23 @@ impl Setup {
 }
 
 /// How a copy installed as `install` gets its new versions.
-fn updates(install: Install) -> Updates {
-    match install.update_command() {
-        Some(command) => Updates::Command(command),
-        None if install.updates_itself() && cfg!(feature = "self-update") => Updates::Itself,
-        None => Updates::Nobody,
+///
+/// # Errors
+///
+/// When the update channel of this build is not one.
+#[cfg_attr(
+    not(feature = "self-update"),
+    allow(clippy::unnecessary_wraps, reason = "only the updater can fail")
+)]
+fn updates(install: Install) -> anyhow::Result<Updates> {
+    if let Some(command) = install.update_command() {
+        return Ok(Updates::Command(command));
     }
+    #[cfg(feature = "self-update")]
+    if install.updates_itself() {
+        let updater =
+            gargouille_update::PackagerUpdater::new(env!("CARGO_PKG_VERSION"), gargouille_update::Channel::current())?;
+        return Ok(Updates::Itself(Arc::new(updater)));
+    }
+    Ok(Updates::Nobody)
 }

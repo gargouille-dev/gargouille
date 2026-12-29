@@ -2,7 +2,6 @@
 //! binds to it, and the places' shortcuts that the centre lists while nothing is open.
 
 use gargouille_ui::IconName;
-use gargouille_update::Updates;
 use gpui_kit::{Action, App, Context, KeyContext, Keystroke, SharedString, Window};
 
 use super::{OpenTab, Place, Shell, SidePanelCollapsed};
@@ -154,15 +153,13 @@ impl Shell {
                 window,
             ));
         }
-        if self.setup.updates != Updates::Itself {
-            commands.push(Command::app(
-                text("update.check"),
-                text("app.name"),
-                IconName::Repeat,
-                &CheckForUpdates,
-                window,
-            ));
-        }
+        commands.push(Command::app(
+            text("update.check"),
+            text("app.name"),
+            IconName::Repeat,
+            &CheckForUpdates,
+            window,
+        ));
         commands.push(Command::app(
             text("menu.quit"),
             text("app.name"),

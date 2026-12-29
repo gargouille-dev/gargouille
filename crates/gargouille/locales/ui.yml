@@ -2954,3 +2954,31 @@ update.nobody.title:
   en: Nothing updates this copy
 update.nobody.description:
   en: "It was built from source: build it again for a newer version."
+menu.check_for_updates:
+  en: Check for Updates…
+update.automatic:
+  en: Update automatically
+update.checking:
+  en: Checking…
+update.checked.newest:
+  en: "Up to date, checked %{ago}"
+update.checked.newer:
+  en: "%{version}, found %{ago}"
+update.checked.failed:
+  en: "Failed %{ago}"
+update.ago.now:
+  en: just now
+update.ago.minutes:
+  en: "%{minutes} min ago"
+update.ago.hours:
+  en: "%{hours} h ago"
+update.told.newest:
+  en: "Gargouille %{version} is the newest version"
+update.told.downloading:
+  en: "Gargouille %{version} is out: downloading it"
+update.told.ready:
+  en: "Gargouille %{version} is ready: it runs after a restart"
+update.told.failed:
+  en: "Couldn't check for updates: %{error}"
+update.told.not_installed:
+  en: "Couldn't download Gargouille %{version}: %{error}"

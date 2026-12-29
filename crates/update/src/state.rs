@@ -1,64 +1,122 @@
-//! What the UI shows about updates, and the work behind it.
+//! The update state the UI shows, and the work behind it.
 
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
-use gpui_kit::{AppContext as _, Context, SharedString, Task};
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use gpui_kit::{AppContext as _, Context, EventEmitter, SharedString, Task};
 
-use crate::{Release, Updater};
+use crate::{Package, Release, Updater};
 
-/// Where updating stands.
-#[derive(Debug, Clone)]
+/// How often the app looks for a newer version while it runs.
+pub const CHECK_EVERY: Duration = Duration::from_hours(4);
+
+/// Where updating stands. A check that finds nothing changes none of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateStatus {
-    /// This installation does not update itself; the reason is shown as is.
-    Unavailable(SharedString),
-    /// Nothing checked yet.
+    /// Nothing to install.
     Idle,
-    /// Asking the update server.
-    Checking,
+    /// Downloading a newer version.
+    Downloading {
+        /// The newer version.
+        version: String,
+        /// How much of it came, when its size is known.
+        percent: Option<u8>,
+    },
+    /// Replacing the app with a newer version.
+    Installing {
+        /// The newer version.
+        version: String,
+    },
+    /// The newer version runs after a restart.
+    Ready {
+        /// The newer version.
+        version: String,
+    },
+    /// What the user asked for failed to download or install. A failure of the app's own checks
+    /// is only a [`LastCheck`]'s.
+    Failed {
+        /// The version that could not be installed.
+        version: String,
+        /// Why.
+        error: SharedString,
+    },
+}
+
+/// What a check found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checked {
     /// The running version is the newest.
     UpToDate,
-    /// A newer release can be installed.
-    Available(Release),
-    /// Downloading, verifying and installing.
-    Installing(Release),
-    /// Installed; the app runs it after a restart.
-    ReadyToRestart(Release),
-    /// The last check or installation failed.
+    /// A newer version.
+    Newer(String),
+    /// Why it is not known.
     Failed(SharedString),
+    /// A newer version, which could not be downloaded or installed.
+    NotInstalled {
+        /// The newer version.
+        version: String,
+        /// Why.
+        error: SharedString,
+    },
 }
 
-/// The update state of the app. It owns its background work: a new request replaces (cancels)
-/// the running one, and a result arriving for a replaced request is dropped.
-pub struct UpdateState {
-    updater: Option<Arc<dyn Updater>>,
-    status: UpdateStatus,
-    request: u64,
-    task: Option<Task<()>>,
+/// The last check done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastCheck {
+    /// When it ended.
+    pub at: SystemTime,
+    /// What it found.
+    pub found: Checked,
 }
+
+/// The app's updates: it looks for a newer version, downloads it and, where the app can be
+/// replaced while it runs, installs it. The restart is the user's.
+///
+/// One thing at a time: a check asked for while another works is that one.
+pub struct UpdateState {
+    updater: Arc<dyn Updater>,
+    status: UpdateStatus,
+    last_check: Option<LastCheck>,
+    /// The check or the download going on.
+    work: Option<Task<()>>,
+    /// The user asked for the work going on: what it finds, and its failure, are told.
+    asked: bool,
+    /// What runs after a restart: kept should a still newer one fail.
+    ready: Option<String>,
+    /// Downloaded, to install as the app quits: where it can't be replaced while it runs.
+    waiting: Option<Package>,
+    /// Looking for newer versions while the app runs.
+    looking: Option<Task<()>>,
+}
+
+/// A check the user asked for ended.
+impl EventEmitter<Checked> for UpdateState {}
 
 impl std::fmt::Debug for UpdateState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UpdateState")
             .field("status", &self.status)
-            .field("request", &self.request)
+            .field("last_check", &self.last_check)
             .finish_non_exhaustive()
     }
 }
 
 impl UpdateState {
-    /// The state for `updater`, or for an installation that does not update itself (`Err`, with
-    /// the reason to show).
+    /// The state of an app `updater` updates. It checks nothing until asked
+    /// ([`UpdateState::check`]) or told to look by itself ([`UpdateState::look`]).
     #[must_use]
-    pub fn new(updater: Result<Arc<dyn Updater>, SharedString>) -> Self {
-        let (updater, status) = match updater {
-            Ok(updater) => (Some(updater), UpdateStatus::Idle),
-            Err(reason) => (None, UpdateStatus::Unavailable(reason)),
-        };
+    pub fn new(updater: Arc<dyn Updater>) -> Self {
         Self {
             updater,
-            status,
-            request: 0,
-            task: None,
+            status: UpdateStatus::Idle,
+            last_check: None,
+            work: None,
+            asked: false,
+            ready: None,
+            waiting: None,
+            looking: None,
         }
     }
 
@@ -68,185 +126,496 @@ impl UpdateState {
         &self.status
     }
 
-    /// Asks the update server for a newer release. Does nothing while a release is being
-    /// installed: the installation cannot be stopped, and its outcome must be shown.
-    pub fn check(&mut self, cx: &mut Context<Self>) {
-        let Some(updater) = self.updater.clone() else {
-            return;
-        };
-        if matches!(self.status, UpdateStatus::Installing(_)) {
+    /// The last check done, since the app started.
+    #[must_use]
+    pub fn last_check(&self) -> Option<&LastCheck> {
+        self.last_check.as_ref()
+    }
+
+    /// Whether it asks the update server now.
+    #[must_use]
+    pub fn is_checking(&self) -> bool {
+        self.work.is_some()
+            && !matches!(
+                self.status,
+                UpdateStatus::Downloading { .. } | UpdateStatus::Installing { .. }
+            )
+    }
+
+    /// Looks for newer versions by itself, now then every [`CHECK_EVERY`], or stops (what it
+    /// already downloads goes on).
+    pub fn look(&mut self, automatically: bool, cx: &mut Context<Self>) {
+        if automatically == self.looking.is_some() {
             return;
         }
-        self.run(UpdateStatus::Checking, cx, move || {
-            Ok(match updater.check()? {
-                Some(release) => UpdateStatus::Available(release),
-                None => UpdateStatus::UpToDate,
+        self.looking = automatically.then(|| {
+            cx.spawn(async move |this, cx| {
+                while this.update(cx, |this, cx| this.start(false, cx)).is_ok() {
+                    cx.background_executor().timer(CHECK_EVERY).await;
+                }
             })
         });
     }
 
-    /// Installs the available release. Does nothing when none is available.
-    pub fn install(&mut self, cx: &mut Context<Self>) {
-        let (Some(updater), UpdateStatus::Available(release)) = (self.updater.clone(), &self.status) else {
+    /// The user asks for a newer version: it is downloaded too, and what was found is told
+    /// ([`Checked`] as an event).
+    pub fn check(&mut self, cx: &mut Context<Self>) {
+        self.start(true, cx);
+    }
+
+    fn start(&mut self, asked: bool, cx: &mut Context<Self>) {
+        if self.work.is_some() {
+            self.asked |= asked;
+            // The check is over and found a newer version: told now, there is no other event.
+            if asked
+                && let UpdateStatus::Downloading { version, .. } | UpdateStatus::Installing { version } = &self.status
+            {
+                cx.emit(Checked::Newer(version.clone()));
+            }
             return;
+        }
+        self.asked = asked;
+        let updater = Arc::clone(&self.updater);
+        self.work = Some(cx.spawn(async move |this, cx| {
+            let checking = Arc::clone(&updater);
+            let found = cx.background_spawn(async move { checking.check() }).await;
+            // The entity may be gone; then nobody is left to update for.
+            let Ok(Some(release)) = this.update(cx, |this, cx| this.checked(found, cx)) else {
+                return;
+            };
+            let (progress, mut downloaded) = mpsc::unbounded();
+            let downloading = {
+                let (updater, release) = (Arc::clone(&updater), release.clone());
+                cx.background_spawn(async move {
+                    updater.download(&release, &move |percent| {
+                        let _ = progress.unbounded_send(percent);
+                    })
+                })
+            };
+            while let Some(percent) = downloaded.next().await {
+                let version = release.version.clone();
+                let status = UpdateStatus::Downloading {
+                    version,
+                    percent: Some(percent),
+                };
+                if this.update(cx, |this, cx| this.set(status, cx)).is_err() {
+                    return;
+                }
+            }
+            let package = match downloading.await {
+                Ok(package) => package,
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| this.failed(&release, &error, cx));
+                    return;
+                }
+            };
+            if !updater.replaces_running_app() {
+                let _ = this.update(cx, |this, cx| {
+                    this.waiting = Some(package);
+                    this.ready(&release, cx);
+                });
+                return;
+            }
+            let version = release.version.clone();
+            let installing = UpdateStatus::Installing { version };
+            if this.update(cx, |this, cx| this.set(installing, cx)).is_err() {
+                return;
+            }
+            let installed = cx.background_spawn(async move { updater.install(package) }).await;
+            let _ = this.update(cx, |this, cx| match installed {
+                Ok(()) => this.ready(&release, cx),
+                Err(error) => this.failed(&release, &error, cx),
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The check ended: the release to download, when it is newer than what runs and than what
+    /// waits for the restart.
+    fn checked(&mut self, found: anyhow::Result<Option<Release>>, cx: &mut Context<Self>) -> Option<Release> {
+        let (checked, release) = match found {
+            // What waits for the restart is as new, or newer (a release pulled): that one holds.
+            Ok(Some(release)) => match &self.ready {
+                Some(ready) if !newer(&release.version, ready) => (Checked::Newer(ready.clone()), None),
+                _ => (Checked::Newer(release.version.clone()), Some(release)),
+            },
+            Ok(None) => (Checked::UpToDate, None),
+            Err(error) => (Checked::Failed(format!("{error:#}").into()), None),
         };
-        let release = release.clone();
-        self.run(UpdateStatus::Installing(release.clone()), cx, move || {
-            updater.install(&release)?;
-            Ok(UpdateStatus::ReadyToRestart(release))
+        self.remember(checked.clone());
+        if let Some(release) = &release {
+            self.status = UpdateStatus::Downloading {
+                version: release.version.clone(),
+                percent: None,
+            };
+        } else {
+            self.work = None;
+            // An older failure is over: this check says what holds.
+            if matches!(self.status, UpdateStatus::Failed { .. }) {
+                self.status = UpdateStatus::Idle;
+            }
+        }
+        if self.asked {
+            cx.emit(checked);
+        }
+        cx.notify();
+        release
+    }
+
+    fn set(&mut self, status: UpdateStatus, cx: &mut Context<Self>) {
+        self.status = status;
+        cx.notify();
+    }
+
+    fn ready(&mut self, release: &Release, cx: &mut Context<Self>) {
+        self.work = None;
+        let version = release.version.clone();
+        self.ready = Some(version.clone());
+        self.set(UpdateStatus::Ready { version }, cx);
+    }
+
+    fn failed(&mut self, release: &Release, error: &anyhow::Error, cx: &mut Context<Self>) {
+        self.work = None;
+        let error: SharedString = format!("{error:#}").into();
+        let version = release.version.clone();
+        let not_installed = Checked::NotInstalled {
+            version: version.clone(),
+            error: error.clone(),
+        };
+        self.remember(not_installed.clone());
+        let status = match self.ready.clone() {
+            Some(ready) => {
+                // What waits stays, so the status doesn't show the failure: it is told.
+                if self.asked {
+                    cx.emit(not_installed);
+                }
+                UpdateStatus::Ready { version: ready }
+            }
+            None if self.asked => UpdateStatus::Failed { version, error },
+            None => UpdateStatus::Idle,
+        };
+        self.set(status, cx);
+    }
+
+    fn remember(&mut self, found: Checked) {
+        self.last_check = Some(LastCheck {
+            at: SystemTime::now(),
+            found,
         });
     }
 
-    /// Restarts into the installed release.
-    pub fn restart(&self, cx: &mut Context<Self>) {
-        if matches!(self.status, UpdateStatus::ReadyToRestart(_)) {
-            cx.restart();
-        }
+    /// What was downloaded and waits for the app to quit, to be installed then.
+    #[must_use]
+    pub fn waiting(&self) -> Option<&Package> {
+        self.waiting.as_ref()
     }
+}
 
-    /// Shows `pending`, runs `work` off the UI thread, then shows its outcome, unless another
-    /// request replaced this one meanwhile.
-    fn run(
-        &mut self,
-        pending: UpdateStatus,
-        cx: &mut Context<Self>,
-        work: impl FnOnce() -> anyhow::Result<UpdateStatus> + Send + 'static,
-    ) {
-        self.request += 1;
-        let request = self.request;
-        self.status = pending;
-        cx.notify();
-        let work = cx.background_spawn(async move { work() });
-        self.task = Some(cx.spawn(async move |this, cx| {
-            let outcome = work.await;
-            // The entity may be gone; then nobody is left to show the outcome to.
-            let _ = this.update(cx, |this, cx| {
-                if this.request != request {
-                    return;
-                }
-                this.status = outcome.unwrap_or_else(|error| UpdateStatus::Failed(format!("{error:#}").into()));
-                this.task = None;
-                cx.notify();
-            });
-        }));
+/// Whether `version` is newer than `than`. Versions that are not semver are only told apart.
+fn newer(version: &str, than: &str) -> bool {
+    match (semver::Version::parse(version), semver::Version::parse(than)) {
+        (Ok(version), Ok(than)) => version > than,
+        _ => version != than,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::sync::Mutex;
-    use std::sync::mpsc::{Receiver, Sender, channel};
 
     use gpui_kit::{Entity, TestAppContext};
 
     use super::*;
 
-    /// Answers each call with the next answer the test sent. It never blocks: gpui's test
+    /// Answers each call with the next answer the test gave it. It never blocks: gpui's test
     /// scheduler runs background work on the test thread.
+    #[derive(Default)]
     struct Fake {
-        answers: Mutex<Receiver<anyhow::Result<Option<&'static str>>>>,
+        checks: Mutex<VecDeque<Result<Option<&'static str>, &'static str>>>,
+        downloads: Mutex<VecDeque<Result<(), &'static str>>>,
+        installed: Mutex<Vec<String>>,
+        /// As on Windows: the app has to quit first.
+        replaced_after_quitting: bool,
     }
 
     impl Updater for Fake {
         fn check(&self) -> anyhow::Result<Option<Release>> {
-            let answer = self.answers.lock().unwrap().try_recv()?;
-            Ok(answer?.map(|version| Release::new(version, None, Arc::new(()))))
+            let answer = self.checks.lock().unwrap().pop_front().expect("a check not expected");
+            let found = answer.map_err(anyhow::Error::msg)?;
+            Ok(found.map(|version| Release::new(version, None, Arc::new(()))))
         }
 
-        fn install(&self, _release: &Release) -> anyhow::Result<()> {
-            self.answers.lock().unwrap().try_recv()?.map(|_| ())
+        fn download(&self, release: &Release, progress: &dyn Fn(u8)) -> anyhow::Result<Package> {
+            progress(50);
+            let answer = self.downloads.lock().unwrap().pop_front().unwrap_or(Ok(()));
+            answer.map_err(anyhow::Error::msg)?;
+            Ok(Package::new(release.clone(), vec![1, 2, 3]))
+        }
+
+        fn install(&self, package: Package) -> anyhow::Result<()> {
+            self.installed.lock().unwrap().push(package.release().version.clone());
+            Ok(())
+        }
+
+        fn replaces_running_app(&self) -> bool {
+            !self.replaced_after_quitting
         }
     }
 
-    fn state(cx: &mut TestAppContext) -> (Entity<UpdateState>, Sender<anyhow::Result<Option<&'static str>>>) {
-        let (send, answers) = channel();
-        let fake: Arc<dyn Updater> = Arc::new(Fake {
-            answers: Mutex::new(answers),
+    /// What a test follows, in order.
+    type Seen<T> = Arc<Mutex<Vec<T>>>;
+    type Checks<'a> = &'a [Result<Option<&'static str>, &'static str>];
+
+    fn updating(cx: &mut TestAppContext, checks: Checks<'_>, fake: Fake) -> (Entity<UpdateState>, Arc<Fake>) {
+        fake.checks.lock().unwrap().extend(checks.iter().copied());
+        let fake = Arc::new(fake);
+        let updater: Arc<dyn Updater> = Arc::clone(&fake) as Arc<dyn Updater>;
+        (cx.new(|_| UpdateState::new(updater)), fake)
+    }
+
+    /// Every status `state` goes through, and what is told of the checks asked for.
+    fn followed(state: &Entity<UpdateState>, cx: &mut TestAppContext) -> (Seen<UpdateStatus>, Seen<Checked>) {
+        let (statuses, told) = (Seen::<UpdateStatus>::default(), Seen::<Checked>::default());
+        let (seen, heard) = (Arc::clone(&statuses), Arc::clone(&told));
+        cx.update(|cx| {
+            cx.observe(state, move |state, cx| {
+                let status = state.read(cx).status().clone();
+                let mut seen = seen.lock().unwrap();
+                if seen.last() != Some(&status) {
+                    seen.push(status);
+                }
+            })
+            .detach();
+            cx.subscribe(state, move |_, checked: &Checked, _| {
+                heard.lock().unwrap().push(checked.clone());
+            })
+            .detach();
         });
-        (cx.new(|_| UpdateState::new(Ok(fake))), send)
+        (statuses, told)
     }
 
-    fn status(state: &Entity<UpdateState>, cx: &mut TestAppContext) -> String {
-        state.read_with(cx, |state, _| format!("{:?}", state.status()))
+    fn status(state: &Entity<UpdateState>, cx: &mut TestAppContext) -> UpdateStatus {
+        state.read_with(cx, |state, _| state.status().clone())
     }
 
-    #[gpui_kit::test]
-    fn a_check_finds_a_release_and_installs_it(cx: &mut TestAppContext) {
-        let (state, answer) = state(cx);
-        assert_eq!(status(&state, cx), "Idle");
+    fn last(state: &Entity<UpdateState>, cx: &mut TestAppContext) -> Option<Checked> {
+        state.read_with(cx, |state, _| state.last_check().map(|check| check.found.clone()))
+    }
 
-        state.update(cx, UpdateState::check);
-        assert_eq!(status(&state, cx), "Checking");
-        answer.send(Ok(Some("0.0.2"))).unwrap();
-        cx.run_until_parked();
-        assert!(status(&state, cx).starts_with("Available(Release { version: \"0.0.2\""));
-
-        state.update(cx, UpdateState::install);
-        assert!(status(&state, cx).starts_with("Installing("));
-        answer.send(Ok(None)).unwrap();
-        cx.run_until_parked();
-        assert!(status(&state, cx).starts_with("ReadyToRestart("));
+    fn ready(version: &str) -> UpdateStatus {
+        UpdateStatus::Ready {
+            version: version.to_owned(),
+        }
     }
 
     #[gpui_kit::test]
-    fn checking_during_an_installation_does_not_hide_it(cx: &mut TestAppContext) {
-        let (state, answer) = state(cx);
+    fn a_newer_version_is_downloaded_and_installed(cx: &mut TestAppContext) {
+        let (state, fake) = updating(cx, &[Ok(Some("0.0.2"))], Fake::default());
+        let (statuses, told) = followed(&state, cx);
         state.update(cx, UpdateState::check);
-        answer.send(Ok(Some("0.0.2"))).unwrap();
+        assert!(state.read_with(cx, |state, _| state.is_checking()));
         cx.run_until_parked();
-        state.update(cx, UpdateState::install);
 
-        state.update(cx, UpdateState::check);
-
-        assert!(status(&state, cx).starts_with("Installing("), "{}", status(&state, cx));
-        answer.send(Ok(None)).unwrap();
-        cx.run_until_parked();
-        assert!(status(&state, cx).starts_with("ReadyToRestart("));
+        assert_eq!(status(&state, cx), ready("0.0.2"));
+        assert_eq!(*fake.installed.lock().unwrap(), ["0.0.2"]);
+        assert_eq!(last(&state, cx), Some(Checked::Newer("0.0.2".into())));
+        assert_eq!(*told.lock().unwrap(), [Checked::Newer("0.0.2".into())]);
+        let version = || "0.0.2".to_owned();
+        let statuses = statuses.lock().unwrap();
+        for step in [
+            UpdateStatus::Downloading {
+                version: version(),
+                percent: Some(50),
+            },
+            UpdateStatus::Installing { version: version() },
+        ] {
+            assert!(statuses.contains(&step), "{step:?} in {statuses:?}");
+        }
     }
 
     #[gpui_kit::test]
-    fn no_newer_release_is_up_to_date(cx: &mut TestAppContext) {
-        let (state, answer) = state(cx);
+    fn where_the_app_must_quit_first_the_package_waits(cx: &mut TestAppContext) {
+        let fake = Fake {
+            replaced_after_quitting: true,
+            ..Fake::default()
+        };
+        let (state, fake) = updating(cx, &[Ok(Some("0.0.2"))], fake);
         state.update(cx, UpdateState::check);
-        answer.send(Ok(None)).unwrap();
         cx.run_until_parked();
-        assert_eq!(status(&state, cx), "UpToDate");
+
+        assert_eq!(status(&state, cx), ready("0.0.2"));
+        assert!(fake.installed.lock().unwrap().is_empty(), "nothing replaced yet");
+        let waiting = state.read_with(cx, |state, _| {
+            state.waiting().map(|package| package.release().version.clone())
+        });
+        assert_eq!(waiting.as_deref(), Some("0.0.2"));
     }
 
     #[gpui_kit::test]
-    fn a_failure_is_shown_with_its_reason(cx: &mut TestAppContext) {
-        let (state, answer) = state(cx);
-        state.update(cx, UpdateState::check);
-        answer.send(Err(anyhow::anyhow!("signature mismatch"))).unwrap();
+    fn it_looks_by_itself_until_told_not_to(cx: &mut TestAppContext) {
+        let (state, fake) = updating(cx, &[Ok(None), Ok(None)], Fake::default());
+        let (_, told) = followed(&state, cx);
+        state.update(cx, |state, cx| state.look(true, cx));
         cx.run_until_parked();
-        assert_eq!(status(&state, cx), "Failed(\"signature mismatch\")");
+        assert_eq!(fake.checks.lock().unwrap().len(), 1, "at once");
+        assert_eq!(last(&state, cx), Some(Checked::UpToDate));
+        cx.executor().advance_clock(CHECK_EVERY);
+        cx.run_until_parked();
+        assert_eq!(fake.checks.lock().unwrap().len(), 0, "then again");
+
+        // A check more would panic: none is expected.
+        state.update(cx, |state, cx| state.look(false, cx));
+        cx.executor().advance_clock(CHECK_EVERY * 3);
+        cx.run_until_parked();
+        assert!(told.lock().unwrap().is_empty(), "nobody asked");
     }
 
     #[gpui_kit::test]
-    fn checking_again_replaces_the_previous_outcome(cx: &mut TestAppContext) {
-        let (state, answer) = state(cx);
-        state.update(cx, UpdateState::check);
-        answer.send(Ok(Some("0.0.2"))).unwrap();
+    fn its_own_failures_are_quiet_and_those_asked_for_are_told(cx: &mut TestAppContext) {
+        let fake = Fake {
+            downloads: Mutex::new([Err("offline"), Err("signature mismatch")].into()),
+            ..Fake::default()
+        };
+        let checks = [
+            Err("no network"),
+            Ok(Some("0.0.2")),
+            Err("no network"),
+            Ok(Some("0.0.2")),
+            Ok(None),
+        ];
+        let (state, _) = updating(cx, &checks, fake);
+        let (_, told) = followed(&state, cx);
+
+        state.update(cx, |state, cx| state.look(true, cx));
         cx.run_until_parked();
-        state.update(cx, UpdateState::check);
-        assert_eq!(status(&state, cx), "Checking");
-        answer.send(Ok(None)).unwrap();
+        assert_eq!(status(&state, cx), UpdateStatus::Idle);
+        assert_eq!(
+            last(&state, cx),
+            Some(Checked::Failed("no network".into())),
+            "kept for the menu"
+        );
+        cx.executor().advance_clock(CHECK_EVERY);
         cx.run_until_parked();
-        assert_eq!(status(&state, cx), "UpToDate");
+        assert_eq!(status(&state, cx), UpdateStatus::Idle, "a download failing too");
+        assert_eq!(
+            last(&state, cx),
+            Some(Checked::NotInstalled {
+                version: "0.0.2".into(),
+                error: "offline".into()
+            })
+        );
+        assert!(told.lock().unwrap().is_empty());
+
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        assert_eq!(*told.lock().unwrap(), [Checked::Failed("no network".into())]);
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        assert_eq!(
+            status(&state, cx),
+            UpdateStatus::Failed {
+                version: "0.0.2".into(),
+                error: "signature mismatch".into()
+            }
+        );
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        assert_eq!(
+            status(&state, cx),
+            UpdateStatus::Idle,
+            "over once a check says otherwise"
+        );
     }
 
     #[gpui_kit::test]
-    fn an_installation_that_does_not_update_itself_stays_unavailable(cx: &mut TestAppContext) {
-        let state = cx.new(|_| UpdateState::new(Err("dnf updates Gargouille".into())));
-        state.update(cx, UpdateState::check);
-        cx.run_until_parked();
-        assert_eq!(status(&state, cx), "Unavailable(\"dnf updates Gargouille\")");
+    fn a_version_waiting_for_the_restart_is_replaced_only_by_a_newer_one(cx: &mut TestAppContext) {
+        let fake = Fake {
+            downloads: Mutex::new([Ok(()), Err("offline"), Ok(())].into()),
+            ..Fake::default()
+        };
+        let checks = [
+            Ok(Some("0.0.2")),
+            Ok(Some("0.0.2")),
+            Ok(Some("0.0.3")),
+            Ok(Some("0.0.3")),
+        ];
+        let (state, fake) = updating(cx, &checks, fake);
+        for (expected, installed) in [
+            ("0.0.2", vec!["0.0.2"]),
+            // The same again: not downloaded twice.
+            ("0.0.2", vec!["0.0.2"]),
+            // A newer one that fails leaves what waits.
+            ("0.0.2", vec!["0.0.2"]),
+            ("0.0.3", vec!["0.0.2", "0.0.3"]),
+        ] {
+            state.update(cx, UpdateState::check);
+            cx.run_until_parked();
+            assert_eq!(status(&state, cx), ready(expected));
+            assert_eq!(*fake.installed.lock().unwrap(), installed);
+        }
     }
 
     #[gpui_kit::test]
-    fn install_without_an_available_release_does_nothing(cx: &mut TestAppContext) {
-        let (state, _answer) = state(cx);
-        state.update(cx, UpdateState::install);
-        assert_eq!(status(&state, cx), "Idle");
+    fn a_newer_one_failing_over_what_waits_is_told(cx: &mut TestAppContext) {
+        let fake = Fake {
+            downloads: Mutex::new([Ok(()), Err("offline")].into()),
+            ..Fake::default()
+        };
+        let (state, _) = updating(cx, &[Ok(Some("0.0.2")), Ok(Some("0.0.3"))], fake);
+        let (_, told) = followed(&state, cx);
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        assert_eq!(status(&state, cx), ready("0.0.2"));
+        let failed = Checked::NotInstalled {
+            version: "0.0.3".into(),
+            error: "offline".into(),
+        };
+        assert_eq!(
+            *told.lock().unwrap(),
+            [Checked::Newer("0.0.2".into()), Checked::Newer("0.0.3".into()), failed]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_older_one_than_what_waits_is_left(cx: &mut TestAppContext) {
+        let (state, fake) = updating(cx, &[Ok(Some("0.0.3")), Ok(Some("0.0.2"))], Fake::default());
+        let (_, told) = followed(&state, cx);
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        assert_eq!(status(&state, cx), ready("0.0.3"));
+        assert_eq!(*fake.installed.lock().unwrap(), ["0.0.3"]);
+        assert_eq!(told.lock().unwrap().last(), Some(&Checked::Newer("0.0.3".into())));
+    }
+
+    #[gpui_kit::test]
+    fn asking_while_it_downloads_tells_what_it_downloads(cx: &mut TestAppContext) {
+        // No check expected: the one the app did is over, and found 0.0.2.
+        let (state, _) = updating(cx, &[], Fake::default());
+        let (_, told) = followed(&state, cx);
+        state.update(cx, |state, _| {
+            state.work = Some(Task::ready(()));
+            state.status = UpdateStatus::Downloading {
+                version: "0.0.2".into(),
+                percent: Some(10),
+            };
+        });
+        state.update(cx, UpdateState::check);
+        assert_eq!(*told.lock().unwrap(), [Checked::Newer("0.0.2".into())]);
+        assert!(state.read_with(cx, |state, _| state.asked), "its failure is told too");
+    }
+
+    #[gpui_kit::test]
+    fn asking_while_it_looks_waits_for_the_same_check(cx: &mut TestAppContext) {
+        let (state, _) = updating(cx, &[Ok(None)], Fake::default());
+        let (_, told) = followed(&state, cx);
+        state.update(cx, |state, cx| state.look(true, cx));
+        state.update(cx, UpdateState::check);
+        cx.run_until_parked();
+        assert_eq!(*told.lock().unwrap(), [Checked::UpToDate], "one check, told");
     }
 }

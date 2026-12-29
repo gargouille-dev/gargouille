@@ -62,6 +62,7 @@ Each folder of `crates/gargouille/src` is a layer, and imports only from those b
 
 ### `state/`
 
+- `updates` (`Updating`: how this copy gets its new versions, for every window; where the app updates itself, `gargouille-update`'s `UpdateState`, following `settings.toml`: [updates](../updates.md)).
 - `state` (the engine started, started again and let go of, `EngineRunner`; the bridge to it, see [the bridge](bridge.md); the coding agents, `AgentsStore`: `agents.toml`, their programs, what each said of itself, their secrets; the AI providers, `ProvidersStore`: those the engine lists, what a test of each found, the model of Gargouille's own calls, a sign-in under way; the connections, `ConnectionsStore`: `sources.toml`, which tokens the keychain holds, who they sign in as, what is wrong with each, and that the engine has to start again when they change. A store knows no window, and returns what went wrong for the page to say).
 
 ### `config/`

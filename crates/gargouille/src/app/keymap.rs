@@ -4,8 +4,8 @@ use gargouille_ui::FocusCommandPalette;
 use gpui_kit::{App, KeyBinding, Menu, MenuItem};
 
 use crate::common::actions::{
-    CloseTab, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ShowAgents, ShowInbox, ShowViews, ToggleSidePanel,
-    WORKSPACE,
+    CheckForUpdates, CloseTab, NextTab, OpenSettings, PreviousTab, Quit, SearchInbox, ShowAgents, ShowInbox, ShowViews,
+    ToggleSidePanel, WORKSPACE,
 };
 use crate::pages::inbox;
 use crate::text;
@@ -66,6 +66,8 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_menus([Menu {
         name: text("app.name"),
         items: vec![
+            MenuItem::action(text("menu.check_for_updates"), CheckForUpdates),
+            MenuItem::separator(),
             MenuItem::action(text("menu.settings"), OpenSettings),
             MenuItem::action(text("menu.side_panel"), ToggleSidePanel),
             MenuItem::separator(),

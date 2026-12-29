@@ -2822,7 +2822,7 @@ impl Render for Shell {
         } else {
             frame
         };
-        let version = version::version(self.setup.updates, cx);
+        let version = version::version(cx);
         let status = self.status.read(cx).bar("status", text("status.label"), cx);
         let status = if wanted {
             status.start(status::list_hidden(cx))

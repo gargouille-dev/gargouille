@@ -29,8 +29,9 @@ use crate::app::workspace::{self, Workspace};
 use crate::common::threads::on_its_thread;
 use crate::config::notifications::{NotificationSettings, OnClose};
 use crate::config::shared_notifications::SharedNotifications;
-use crate::shell::{Place, Shell};
-use crate::state::{Ask, Bridge, EngineRunner, Interrupt};
+use crate::config::shared_settings::SharedSettings;
+use crate::shell::{Place, Shell, version};
+use crate::state::{Ask, Bridge, EngineRunner, Interrupt, Updating};
 use crate::{Setup, text};
 
 /// How often a running Gargouille looks for another one's request to open its window.
@@ -136,6 +137,8 @@ impl Background {
                     let _ = this.update(cx, |this, cx| this.window_closed(id, cx));
                 }
             });
+            let settings = SharedSettings::install(setup.settings.clone(), cx);
+            Updating::install(&setup.updates, &settings, cx);
             let mut background = Self {
                 setup,
                 notices,
@@ -430,6 +433,27 @@ impl Background {
             }
         });
         this.update(cx, |this, _| this.keep(opened));
+    }
+
+    /// The user asks for a newer version from the app's menu, where the window doesn't handle it
+    /// (none is open, or the settings are): in the window, opened or brought forward for it. It
+    /// needs no frame, so it is checked while the engine starts or has stopped, and the settings
+    /// stay open.
+    pub(crate) fn check_for_updates(cx: &mut App) {
+        let Some(this) = Self::global(cx) else { return };
+        cx.defer(move |cx| {
+            let opening = Self::show_window(&this, cx);
+            let checking = cx.spawn(async move |cx| match opening.await {
+                Ok((handle, _)) => {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        version::check(window, cx);
+                    });
+                }
+                Err(error) => tracing::error!("cannot open the window: {error}"),
+            });
+            this.update(cx, |this, _| this.keep(checking));
+        });
     }
 
     /// Keeps `task` running for the user, with the work still going.

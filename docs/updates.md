@@ -25,6 +25,19 @@ The version running is at the end of the status bar, on every platform. Its menu
 opens the version's release notes and copies the version (`shell::version`). On the RPM, and on a
 copy built from source, "Check for updates" checks nothing: it says who updates this copy, and how.
 
+Where the app updates itself (`UpdateState`, shared by every window as `state::Updating`):
+
+- it looks for a newer version as it starts, then every four hours, and **downloads it at once**;
+  the signature is verified before anything is installed;
+- on macOS it then replaces the bundle, what runs staying as it is; on Windows the app has to quit
+  first, so the package waits;
+- it **never restarts by itself**;
+- what it does by itself fails quietly (offline, say): the version's menu says when the last check
+  was and what it found, so that a server that keeps serving an old version can be noticed. A check
+  the user asks for tells what it found;
+- "Update automatically", in the same menu, turns this off (`[updates] automatic` in
+  [`settings.toml`](configuration/settings.md)): it then checks, and downloads, only when asked.
+
 ## How an update is trusted
 
 - The app reads `latest.json` from its channel's endpoint, **over HTTPS only**. The updater
@@ -36,7 +49,7 @@ copy built from source, "Check for updates" checks nothing: it says who updates 
 - That check exists only on cargo-packager's main branch: the updater is pinned to one git
   revision (`Cargo.toml`), and the signing CLI must be installed from the same one.
 - **Known gap:** nothing detects a frozen manifest, a server that keeps serving an old, validly
-  signed release.
+  signed release; the version's menu only says when the last check was and what it found.
 
 ## Channels and keys
 

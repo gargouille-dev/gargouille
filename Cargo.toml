@@ -70,6 +70,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rust-i18n = "4.2"
 # Unix: signalling an agent's process group, through a safe API. Already in the graph (async-io, tempfile).
 rustix = "1"
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.11"
