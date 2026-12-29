@@ -321,7 +321,7 @@ fn an_image_waiting_to_be_asked_says_so_and_is_not_read_again() {
 #[test]
 fn what_could_not_be_had_is_read_again_once_the_connections_changed() {
     let mut slots = read(&["here"], (10, 10), DECODED_BYTES);
-    assert!(!slots.forget_unread(), "nothing to draw again");
+    assert!(!slots.connections_changed(), "nothing to draw again");
     for (url, read) in [
         ("failed", Outcome::Failed(ImageProblem::Unavailable)),
         ("other", Outcome::AskFirst),
@@ -331,7 +331,7 @@ fn what_could_not_be_had_is_read_again_once_the_connections_changed() {
     }
     let _ = slots.now("reading", view(1));
 
-    assert!(slots.forget_unread());
+    assert!(slots.connections_changed());
 
     assert!(
         slots.now("failed", view(1)).1 && slots.now("other", view(1)).1,
@@ -339,6 +339,29 @@ fn what_could_not_be_had_is_read_again_once_the_connections_changed() {
     );
     assert!(!slots.now("reading", view(1)).1, "still being read");
     assert!(matches!(slots.now("here", view(1)), (ImageLoad::Ready(_), false)));
+}
+
+/// A connection comes while an image is read without it: what that read says does not count, and who
+/// waited draws again, which reads it.
+#[test]
+fn an_image_read_while_the_connections_changed_is_read_again() {
+    for read in [Outcome::Failed(ImageProblem::Unavailable), Outcome::AskFirst] {
+        let mut slots = Slots::default();
+        let _ = slots.now("a", view(1));
+        slots.connections_changed();
+        assert_eq!(slots.settle("a", &read).views, [view(1)]);
+        assert!(slots.now("a", view(1)).1, "read again");
+        slots.settle("a", &read);
+        assert!(!slots.now("a", view(1)).1, "of the connections there are");
+    }
+
+    // The same as its bytes are read again to be decoded.
+    let mut slots = self::read(&["a"], (10, 10), DECODED_BYTES);
+    let _ = slots.pixels("a", 10, view(1));
+    slots.connections_changed();
+    let settled = slots.settle_pixels("a", Outcome::Failed(ImageProblem::Unavailable));
+    assert_eq!(settled.views, [view(1)]);
+    assert!(slots.now("a", view(1)).1);
 }
 
 #[test]

@@ -140,8 +140,8 @@ pub(crate) fn file_changed(path: &Path, cx: &mut App) {
 /// of them now. What is here stays.
 pub(crate) fn look_again(cx: &mut App) {
     if let Some(images) = cx.try_global::<Images>() {
-        let forgotten = images.0.slots().forget_unread();
-        if forgotten {
+        let unread = images.0.slots().connections_changed();
+        if unread {
             cx.refresh_windows();
         }
     }
@@ -190,6 +190,8 @@ struct Slots {
     clock: u64,
     /// What they may weigh together.
     bound: usize,
+    /// Bumped as the connections change: what could not be had, asked before, may be now.
+    connections: u64,
 }
 
 impl Default for Slots {
@@ -202,6 +204,7 @@ impl Default for Slots {
             came: false,
             clock: 0,
             bound: DECODED_BYTES,
+            connections: 0,
         }
     }
 }
@@ -209,14 +212,19 @@ impl Default for Slots {
 enum Slot {
     /// Being read: the views to draw again once it has come or failed, and the windows to, when
     /// the user asked for it (before any view drew it loading).
-    Reading(Vec<EntityId>, Vec<AnyWindowHandle>),
+    Reading(Vec<EntityId>, Vec<AnyWindowHandle>, Asked),
     /// Here.
     Here(Here),
-    /// It can't be had, and why: not asked again for [`IMAGE_RETRY`].
-    Failed(Instant, ImageProblem),
-    /// On another host than a connection's: its alt text until the user asks for it.
-    AskFirst,
+    /// It can't be had, and why: not asked again for [`IMAGE_RETRY`], or until the connections change.
+    Failed(Instant, ImageProblem, Asked),
+    /// On another host than a connection's: its alt text until the user asks for it, or the
+    /// connections change.
+    AskFirst(Asked),
 }
+
+/// Of which connections an image was asked ([`Slots`]'s `connections`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Asked(u64);
 
 /// An image that was read.
 struct Here {
@@ -224,8 +232,8 @@ struct Here {
     read: Read,
     /// Its pixels, while kept.
     pixels: Option<Pixels>,
-    /// The views waiting for pixels being decoded.
-    decoding: Option<Vec<EntityId>>,
+    /// The views waiting for pixels being decoded, its bytes asked for again.
+    decoding: Option<(Vec<EntityId>, Asked)>,
 }
 
 /// What reading an image said of it.
@@ -277,17 +285,22 @@ impl Slots {
     /// The image at `url` now, drawn by `view`, and whether it is to be read: `view` then waits
     /// for it.
     fn now(&mut self, url: &str, view: EntityId) -> (ImageLoad, bool) {
+        let asked = Asked(self.connections);
         let load = match self.by_url.get_mut(url) {
             Some(Slot::Here(here)) => ImageLoad::Ready(size(side(here.read.size.0), side(here.read.size.1))),
-            Some(Slot::Failed(at, problem)) if at.elapsed() < IMAGE_RETRY => ImageLoad::Failed(why(*problem)),
-            Some(Slot::AskFirst) => ImageLoad::Waiting(rust_i18n::t!("image.ask").into_owned().into()),
-            Some(Slot::Reading(views, _)) => {
+            Some(Slot::Failed(at, problem, of)) if *of == asked && at.elapsed() < IMAGE_RETRY => {
+                ImageLoad::Failed(why(*problem))
+            }
+            Some(Slot::AskFirst(of)) if *of == asked => {
+                ImageLoad::Waiting(rust_i18n::t!("image.ask").into_owned().into())
+            }
+            Some(Slot::Reading(views, ..)) => {
                 wait(views, view);
                 loading()
             }
-            Some(Slot::Failed(..)) | None => {
+            Some(Slot::Failed(..) | Slot::AskFirst(_)) | None => {
                 self.by_url
-                    .insert(url.to_owned(), Slot::Reading(vec![view], Vec::new()));
+                    .insert(url.to_owned(), Slot::Reading(vec![view], Vec::new(), asked));
                 return (loading(), true);
             }
         };
@@ -314,12 +327,12 @@ impl Slots {
         let decode = match &mut here.decoding {
             _ if enough => None,
             // Still too few once they come: asked again then, as the view is drawn again.
-            Some(views) => {
+            Some((views, _)) => {
                 wait(views, view);
                 None
             }
             None => {
-                here.decoding = Some(vec![view]);
+                here.decoding = Some((vec![view], Asked(self.connections)));
                 Some(wanted)
             }
         };
@@ -329,12 +342,14 @@ impl Slots {
     /// The user asked for the image at `url`, in `window`: whether it is to be read now (it was
     /// waiting to be asked for).
     fn ask(&mut self, url: &str, window: AnyWindowHandle) -> bool {
-        if !matches!(self.by_url.get(url), Some(Slot::AskFirst)) {
+        if !matches!(self.by_url.get(url), Some(Slot::AskFirst(_))) {
             return false;
         }
         self.asked.insert(url.to_owned());
-        self.by_url
-            .insert(url.to_owned(), Slot::Reading(Vec::new(), vec![window]));
+        self.by_url.insert(
+            url.to_owned(),
+            Slot::Reading(Vec::new(), vec![window], Asked(self.connections)),
+        );
         true
     }
 
@@ -352,7 +367,7 @@ impl Slots {
         match self.by_url.remove(url) {
             Some(Slot::Here(here)) => {
                 let mut settled = Settled {
-                    views: here.decoding.unwrap_or_default(),
+                    views: here.decoding.map_or_default(|(views, _)| views),
                     ..Settled::default()
                 };
                 if let Some(pixels) = here.pixels {
@@ -363,37 +378,41 @@ impl Slots {
                 }
                 settled
             }
-            Some(Slot::Reading(views, windows)) => Settled {
+            Some(Slot::Reading(views, windows, _)) => Settled {
                 views,
                 windows,
                 dropped: Vec::new(),
             },
-            Some(Slot::Failed(..) | Slot::AskFirst) | None => Settled::default(),
+            Some(Slot::Failed(..) | Slot::AskFirst(_)) | None => Settled::default(),
         }
     }
 
-    /// Forgets the images that could not be had, and those that wait to be asked for: whether there
-    /// were any.
-    fn forget_unread(&mut self) -> bool {
-        let before = self.by_url.len();
-        self.by_url
-            .retain(|_, slot| !matches!(slot, Slot::Failed(..) | Slot::AskFirst));
-        self.by_url.len() < before
+    /// The connections changed: what could not be had, or waits to be asked for, is read again when
+    /// next drawn, once it was if it is being read. Whether any is such now.
+    fn connections_changed(&mut self) -> bool {
+        self.connections += 1;
+        let unread = |slot: &Slot| matches!(slot, Slot::Failed(..) | Slot::AskFirst(_));
+        self.by_url.values().any(unread)
     }
 
     /// Keeps what reading `url` gave, its size: what waited for it.
     fn settle(&mut self, url: &str, read: &Outcome<Read>) -> Settled {
+        // As it was asked: the connections may have changed since, and it is then asked again.
+        let asked = match self.by_url.get(url) {
+            Some(Slot::Reading(_, _, asked)) => *asked,
+            _ => Asked(self.connections),
+        };
         let slot = match *read {
             Outcome::Got(read) => Slot::Here(Here {
                 read,
                 pixels: None,
                 decoding: None,
             }),
-            Outcome::Failed(problem) => Slot::Failed(Instant::now(), problem),
-            Outcome::AskFirst => Slot::AskFirst,
+            Outcome::Failed(problem) => Slot::Failed(Instant::now(), problem, asked),
+            Outcome::AskFirst => Slot::AskFirst(asked),
         };
         match self.by_url.insert(url.to_owned(), slot) {
-            Some(Slot::Reading(views, windows)) => Settled {
+            Some(Slot::Reading(views, windows, _)) => Settled {
                 views,
                 windows,
                 dropped: Vec::new(),
@@ -418,7 +437,11 @@ impl Slots {
         let Some(Slot::Here(here)) = self.by_url.get_mut(url) else {
             return settled;
         };
-        settled.views = here.decoding.take().unwrap_or_default();
+        let (views, asked) = here
+            .decoding
+            .take()
+            .unwrap_or_else(|| (Vec::new(), Asked(self.connections)));
+        settled.views = views;
         let previous = here.pixels.take();
         if let Some(previous) = &previous {
             self.weight -= weight(&previous.image);
@@ -443,10 +466,10 @@ impl Slots {
             }
             Outcome::Failed(problem) => {
                 self.by_url
-                    .insert(url.to_owned(), Slot::Failed(Instant::now(), problem));
+                    .insert(url.to_owned(), Slot::Failed(Instant::now(), problem, asked));
             }
             Outcome::AskFirst => {
-                self.by_url.insert(url.to_owned(), Slot::AskFirst);
+                self.by_url.insert(url.to_owned(), Slot::AskFirst(asked));
             }
         }
         self.came = true;
