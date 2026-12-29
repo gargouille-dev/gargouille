@@ -38,6 +38,12 @@ Where the app updates itself (`UpdateState`, shared by every window as `state::U
 - "Update automatically", in the same menu, turns this off (`[updates] automatic` in
   [`settings.toml`](configuration/settings.md)): it then checks, and downloads, only when asked.
 
+On macOS the app can only replace itself where its user may write: not on its disk image, nor in the
+read-only copy macOS runs of an app just downloaded (App Translocation), nor where someone else
+installed it. `gargouille_platform::bundle_replaceable` tells before anything is looked for: the app
+then checks nothing, and "Check for updates" says why and what to do. cargo-packager would otherwise
+ask for an administrator's password.
+
 ## How an update is trusted
 
 - The app reads `latest.json` from its channel's endpoint, **over HTTPS only**. The updater
@@ -59,8 +65,8 @@ Where the app updates itself (`UpdateState`, shared by every window as `state::U
 | End-to-end test (feature `e2e-key`) | `http://127.0.0.1:38917/latest.json` | `crates/update/keys/e2e-test.pub` | `12719E2CC679EAA0` |
 
 - The endpoint and the key are in the source, never read from the environment.
-- `gargouille update --info` prints the key id, the endpoint, the detected installation and
-  whether the updater is compiled in.
+- `gargouille update --info` prints the key id, the endpoint, the detected installation,
+  whether the updater is compiled in, and why the app can't replace itself, when it can't.
 - **The test key cannot reach a release build:** `e2e-key` refuses to compile without debug
   assertions. Its private half (`keys/e2e-test.key`, no password) is committed on purpose.
 - The release endpoint answers only once the repository is public.
@@ -90,7 +96,7 @@ Copies older than N must update through N; skipping it fails the signature check
 ## From the command line
 
 ```sh
-gargouille update --info   # key id, endpoint, installation, updater on/off
+gargouille update --info   # key id, endpoint, installation, updater on/off, blocked
 gargouille update          # checks for a newer version
 gargouille update --yes    # checks and installs it
 ```

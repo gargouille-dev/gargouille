@@ -2982,3 +2982,11 @@ update.told.failed:
   en: "Couldn't check for updates: %{error}"
 update.told.not_installed:
   en: "Couldn't download Gargouille %{version}: %{error}"
+update.blocked:
+  en: Gargouille can't update itself here
+update.blocked.title:
+  en: Gargouille can't update itself here
+update.blocked.read_only:
+  en: "It runs from a read-only place, such as its disk image. Quit it, move it to your Applications folder, and open it from there."
+update.blocked.not_allowed:
+  en: "Your account may not replace it. Whoever installed it can update it, or you can move your own copy to the Applications folder of your home."

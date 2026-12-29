@@ -1,5 +1,7 @@
 //! How the running app was installed, which decides who updates it.
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+use std::io;
 use std::path::Path;
 
 /// How the running app was installed.
@@ -48,6 +50,35 @@ impl Install {
             Self::MacApp | Self::WindowsInstaller | Self::Other => None,
         }
     }
+}
+
+/// Whether the running app's bundle (macOS) can be replaced by this user, who is asked for nothing:
+/// not run from its disk image, nor from the read-only copy macOS makes of an app just downloaded
+/// (`AppTranslocation`), nor installed by someone else.
+///
+/// # Errors
+///
+/// [`io::ErrorKind::ReadOnlyFilesystem`] when it runs from a read-only place, another kind when
+/// this user may not change it.
+#[cfg(target_os = "macos")]
+pub fn bundle_replaceable() -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    match exe.ancestors().nth(3) {
+        Some(bundle) if in_app_bundle(&exe) => replaceable(bundle),
+        _ => Err(io::Error::new(io::ErrorKind::NotFound, "not in a bundle")),
+    }
+}
+
+/// Whether the folder `bundle` can be moved away and another put in its place: it and the one it
+/// is in can be written.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn replaceable(bundle: &Path) -> io::Result<()> {
+    use rustix::fs::{Access, access};
+
+    for folder in bundle.ancestors().take(2) {
+        access(folder, Access::WRITE_OK)?;
+    }
+    Ok(())
 }
 
 /// What [`Install::detect`] looks at.
@@ -188,6 +219,41 @@ mod tests {
         assert_eq!(Install::LayeredRpm.update_command(), Some("rpm-ostree upgrade"));
         for install in [Install::MacApp, Install::WindowsInstaller, Install::Other] {
             assert_eq!(install.update_command(), None);
+        }
+    }
+
+    /// On every Unix: only a read-only file system cannot be made here. Not as root, whom
+    /// permissions don't stop.
+    #[cfg(unix)]
+    #[test]
+    fn a_bundle_is_replaceable_when_it_and_its_folder_can_be_written() {
+        use std::fs::{self, Permissions};
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::path::PathBuf;
+
+        /// Writable again and removed, whatever the test asserted.
+        struct Folder(PathBuf);
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                for path in [self.0.join("Gargouille.app"), self.0.clone()] {
+                    let _ = fs::set_permissions(path, Permissions::from_mode(0o755));
+                }
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let folder = Folder(std::env::temp_dir().join(format!("gargouille-bundle-{}", std::process::id())));
+        let bundle = folder.0.join("Gargouille.app");
+        fs::create_dir_all(&bundle).unwrap();
+        replaceable(&bundle).unwrap();
+        for locked in [&bundle, &folder.0] {
+            fs::set_permissions(locked, Permissions::from_mode(0o555)).unwrap();
+            let refused = replaceable(&bundle).map_err(|error| error.kind());
+            fs::set_permissions(locked, Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(refused, Err(io::ErrorKind::PermissionDenied), "{}", locked.display());
         }
     }
 

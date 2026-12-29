@@ -1,7 +1,7 @@
 //! How this copy gets its new versions, for every window: by itself ([`UpdateState`], following
 //! `settings.toml`'s `[updates]`), or not (docs/updates.md).
 
-use gargouille_update::{UpdateState, Updates};
+use gargouille_update::{Blocked, UpdateState, Updates};
 use gpui_kit::{App, AppContext as _, Entity, Global, Subscription};
 
 use crate::config::shared_settings::SharedSettings;
@@ -11,6 +11,8 @@ use crate::config::shared_settings::SharedSettings;
 pub enum Updating {
     /// It updates itself: where that stands.
     Itself(Entity<UpdateState>),
+    /// It would, but can't be replaced where it is.
+    Blocked(Blocked),
     /// A package manager does: the command that does it now.
     Command(&'static str),
     /// Nobody does.
@@ -39,6 +41,7 @@ impl Updating {
                 });
                 (Self::Itself(state), Some(following))
             }
+            Updates::Blocked(why) => (Self::Blocked(*why), None),
             Updates::Command(command) => (Self::Command(command), None),
             Updates::Nobody => (Self::Nobody, None),
         };

@@ -3,10 +3,12 @@
 use std::sync::{Arc, Mutex};
 
 use gargouille::CheckForUpdates;
+use gargouille_update::{Blocked, Updates};
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 
 use crate::support::{
-    Fake, FakeUpdater, TempDir, choose, click, dialog_text, menu_items, open, press, setup_updating, wait_until,
+    Fake, FakeUpdater, SOURCES, TempDir, choose, click, dialog_text, menu_items, open, press, setup, setup_updating,
+    wait_until,
 };
 
 fn updater(checks: &[Result<&'static str, &'static str>]) -> Arc<FakeUpdater> {
@@ -93,4 +95,29 @@ fn turned_off_it_checks_only_when_asked(cx: &mut TestAppContext) {
     cx.dispatch_action(window, CheckForUpdates);
     cx.run_until_parked();
     assert_eq!(*updater.installed.lock().unwrap(), ["9.0.0"]);
+}
+
+/// Where the app can't be replaced, nothing is looked for: the version's menu says so, and what to
+/// do about it.
+#[gpui_kit::test]
+fn blocked_it_says_why_and_what_to_do(cx: &mut TestAppContext) {
+    for (why, what) in [
+        (Blocked::ReadOnly, "move it to your Applications folder"),
+        (Blocked::NotAllowed, "Your account may not replace it"),
+    ] {
+        let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+        let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+        setup.updates = Updates::Blocked(why);
+        let window = open(cx, Arc::new(setup));
+        let menu = version_menu(cx, window);
+        assert!(menu.contains("Gargouille can't update itself here"), "{menu}");
+        assert!(!menu.contains("Update automatically"), "{menu}");
+
+        cx.dispatch_action(window, CheckForUpdates);
+        cx.run_until_parked();
+        let said = dialog_text(cx, window);
+        assert!(said.contains(what), "{said}");
+        cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+    }
 }

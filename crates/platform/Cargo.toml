@@ -14,9 +14,9 @@ png.workspace = true
 thiserror.workspace = true
 tray-icon.workspace = true
 
-# Stopping the login shell's process group when it hangs.
+# Stopping the login shell's process group when it hangs; whether the app's bundle can be replaced.
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 
 # The Secret Service.
 [target.'cfg(target_os = "linux")'.dependencies]

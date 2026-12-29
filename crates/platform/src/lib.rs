@@ -17,6 +17,8 @@ mod secrets;
 pub mod tray;
 
 pub use install::Install;
+#[cfg(target_os = "macos")]
+pub use install::bundle_replaceable;
 pub use programs::{ProgramPath, Programs, find_program};
 pub use secrets::{Keychain, SecretsError};
 

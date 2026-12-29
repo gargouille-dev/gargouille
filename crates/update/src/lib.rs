@@ -23,16 +23,29 @@ pub use state::{CHECK_EVERY, Checked, LastCheck, UpdateState, UpdateStatus};
 pub enum Updates {
     /// It updates itself.
     Itself(Arc<dyn Updater>),
+    /// It would, but can't be replaced where it is.
+    Blocked(Blocked),
     /// A package manager does, with everything else: the command that does it now.
     Command(&'static str),
     /// Nobody does: it was built from source.
     Nobody,
 }
 
+/// Why the app can't replace itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blocked {
+    /// It runs from a read-only place: its disk image, or the copy macOS runs of an app just
+    /// downloaded.
+    ReadOnly,
+    /// This user may not change it: someone else installed it.
+    NotAllowed,
+}
+
 impl fmt::Debug for Updates {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Itself(_) => f.write_str("Itself"),
+            Self::Blocked(why) => f.debug_tuple("Blocked").field(why).finish(),
             Self::Command(command) => f.debug_tuple("Command").field(command).finish(),
             Self::Nobody => f.write_str("Nobody"),
         }

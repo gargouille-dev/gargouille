@@ -126,7 +126,7 @@ pub(crate) fn open_window(
                 Updating::Itself(state) => Some(cx.subscribe_in(&state, window, |_, state, checked, window, cx| {
                     version::tell(state, checked, window, cx);
                 })),
-                Updating::Command(_) | Updating::Nobody => None,
+                Updating::Blocked(_) | Updating::Command(_) | Updating::Nobody => None,
             };
             let focus = cx.focus_handle();
             let stores = Stores {
