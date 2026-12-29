@@ -11,6 +11,8 @@ pub enum Install {
     WindowsInstaller,
     /// The RPM: `dnf` updates it.
     Rpm,
+    /// The RPM layered on a Fedora Atomic desktop (Silverblue, Kinoite): `rpm-ostree` updates it.
+    LayeredRpm,
     /// Anything else, `cargo run` included: nobody updates it.
     Other,
 }
@@ -27,6 +29,7 @@ impl Install {
         classify(&Observed {
             exe: exe.as_deref(),
             uninstaller,
+            ostree: cfg!(target_os = "linux") && Path::new("/run/ostree-booted").exists(),
         })
     }
 
@@ -39,7 +42,11 @@ impl Install {
     /// The command that updates it, when a package manager does.
     #[must_use]
     pub fn update_command(self) -> Option<&'static str> {
-        matches!(self, Self::Rpm).then_some("sudo dnf upgrade gargouille")
+        match self {
+            Self::Rpm => Some("sudo dnf upgrade gargouille"),
+            Self::LayeredRpm => Some("rpm-ostree upgrade"),
+            Self::MacApp | Self::WindowsInstaller | Self::Other => None,
+        }
     }
 }
 
@@ -49,6 +56,8 @@ struct Observed<'a> {
     exe: Option<&'a Path>,
     /// `uninstall.exe` sits next to the executable, as the NSIS installer leaves it.
     uninstaller: bool,
+    /// The system is an `OSTree` one, whose `/usr` only `rpm-ostree` changes.
+    ostree: bool,
 }
 
 fn classify(observed: &Observed<'_>) -> Install {
@@ -57,7 +66,11 @@ fn classify(observed: &Observed<'_>) -> Install {
     } else if cfg!(windows) && observed.uninstaller {
         Install::WindowsInstaller
     } else if cfg!(target_os = "linux") && observed.exe.is_some_and(in_usr_bin) {
-        Install::Rpm
+        if observed.ostree {
+            Install::LayeredRpm
+        } else {
+            Install::Rpm
+        }
     } else {
         Install::Other
     }
@@ -88,6 +101,7 @@ mod tests {
         Observed {
             exe: Some(Path::new(exe)),
             uninstaller: false,
+            ostree: false,
         }
     }
 
@@ -137,6 +151,21 @@ mod tests {
     }
 
     #[test]
+    fn on_an_atomic_desktop_the_rpm_is_layered() {
+        let mut seen = observed("/usr/bin/gargouille");
+        seen.ostree = true;
+        let expected = if cfg!(target_os = "linux") {
+            Install::LayeredRpm
+        } else {
+            Install::Other
+        };
+        assert_eq!(classify(&seen), expected);
+        let mut built = observed("/home/me/.local/bin/gargouille");
+        built.ostree = true;
+        assert_eq!(classify(&built), Install::Other);
+    }
+
+    #[test]
     fn a_cargo_build_is_other() {
         assert_eq!(
             classify(&observed("/src/gargouille/target/debug/gargouille")),
@@ -149,12 +178,14 @@ mod tests {
         assert!(Install::MacApp.updates_itself());
         assert!(Install::WindowsInstaller.updates_itself());
         assert!(!Install::Rpm.updates_itself());
+        assert!(!Install::LayeredRpm.updates_itself());
         assert!(!Install::Other.updates_itself());
     }
 
     #[test]
     fn only_the_rpm_is_updated_by_a_command() {
         assert_eq!(Install::Rpm.update_command(), Some("sudo dnf upgrade gargouille"));
+        assert_eq!(Install::LayeredRpm.update_command(), Some("rpm-ostree upgrade"));
         for install in [Install::MacApp, Install::WindowsInstaller, Install::Other] {
             assert_eq!(install.update_command(), None);
         }

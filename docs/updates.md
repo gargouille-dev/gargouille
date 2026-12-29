@@ -15,8 +15,15 @@ The packages are described in [packaging](packaging.md).
 |---|---|---|
 | macOS app | the binary is in `<Name>.app/Contents/MacOS/` | the app, replacing the bundle |
 | Windows installer | `uninstall.exe` next to the binary | the app, running the new installer |
-| RPM | the binary is in `/usr/bin/` | `dnf`: `gargouille update` gives the command |
+| RPM | the binary is in `/usr/bin/` | `dnf`: `gargouille update` and "Check for updates" give the command |
+| RPM, on a Fedora Atomic desktop | the same, and `/run/ostree-booted` exists | `rpm-ostree`, the same way |
 | anything else (`cargo run`…) | | nobody |
+
+## In the app
+
+The version running is at the end of the status bar, on every platform. Its menu checks for updates,
+opens the version's release notes and copies the version (`shell::version`). On the RPM, and on a
+copy built from source, "Check for updates" checks nothing: it says who updates this copy, and how.
 
 ## How an update is trusted
 

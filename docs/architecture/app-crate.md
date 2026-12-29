@@ -41,6 +41,7 @@ Each folder of `crates/gargouille/src` is a layer, and imports only from those b
 
 - `shell` (the window's frame H: the title bar with what opens the settings, the rail of places, the place's list, the open tabs, the status bar; `gargouille-ui`'s `AppFrame`; each tab a page (`Document`): its conversation in the reading column, or where it starts (`ConversationStart`: what the agent reads as removable chips, the agent and where it runs under the composer, things to ask; the first message starts the session about the item), and a margin beside it, always shown: the linked items on top, the chosen one under them, its header not naming it again while a row does; the item alone when it links nothing; the tabs of the frame before come back, each waiting until it is selected to be read (`waiting`)).
 - `status` (what the status bar says).
+- `version` (the version at the end of the status bar, its menu, and how this copy is updated: [updates](../updates.md)).
 
 ### `pages/`
 

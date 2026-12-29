@@ -1,15 +1,17 @@
-//! The status bar: when the sources were read, how far the briefs are.
+//! The status bar: when the sources were read, how far the briefs are, the version and its menu.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use gargouille::CheckForUpdates;
 use gargouille_model::Reason;
+use gargouille_update::Updates;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, Window};
 
 use crate::support::{
-    BRIEF_PROVIDERS, Fake, FakeLlm, SOURCES, TempDir, asked_details, click, entry, forge_actions, open, row_id, setup,
-    wait_until, written_by,
+    BRIEF_PROVIDERS, Fake, FakeLlm, SOURCES, TempDir, asked_details, choose, click, dialog_action, dialog_text, entry,
+    forge_actions, menu_items, open, row_id, setup, wait_until, written_by,
 };
 
 #[gpui_kit::test]
@@ -99,4 +101,76 @@ fn failed_briefs_are_told_and_retried_from_the_status_bar(cx: &mut TestAppContex
             && written_by(window, (row_id(1), "brief")).as_deref() == Some("· Checks failed on a renamed task")
             && window.try_find(marker.clone()).is_none()
     });
+}
+
+/// The version's menu, open.
+fn version_menu(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle) -> Vec<String> {
+    menu_items(cx, window, "status-version")
+        .into_iter()
+        .map(|(label, _)| label)
+        .collect()
+}
+
+fn copied(cx: &mut TestAppContext) -> Option<String> {
+    cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+}
+
+/// The version is at the end of the status bar; its menu copies it and opens its release notes.
+#[gpui_kit::test]
+fn the_status_bar_ends_with_the_version_and_its_menu(cx: &mut TestAppContext) {
+    let version = env!("CARGO_PKG_VERSION");
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("status-version")
+            .is_some_and(|button| button.label() == Some(&format!("Gargouille {version}")))
+    });
+    assert_eq!(
+        version_menu(cx, window),
+        ["Check for updates", "Release notes", "Copy the version"]
+    );
+    choose(cx, window, "Copy the version");
+    assert_eq!(copied(cx), Some(format!("Gargouille {version}")));
+
+    version_menu(cx, window);
+    choose(cx, window, "Release notes");
+    assert_eq!(
+        cx.opened_url(),
+        Some(format!(
+            "https://github.com/gargouille-dev/gargouille/releases/tag/v{version}"
+        ))
+    );
+}
+
+/// Installed by a package manager, the app never updates itself: it gives the command.
+#[gpui_kit::test]
+fn checking_for_updates_gives_the_package_managers_command(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    setup.updates = Updates::Command("sudo dnf upgrade gargouille");
+    let window = open(cx, Arc::new(setup));
+
+    version_menu(cx, window);
+    choose(cx, window, "Check for updates");
+    wait_until(cx, window, |window, _| window.try_find("update-command").is_some());
+    let said = dialog_text(cx, window);
+    assert!(said.contains("Your system updates Gargouille"), "{said}");
+    assert!(said.contains("sudo dnf upgrade gargouille"), "{said}");
+    click(cx, window, dialog_action(1));
+    assert_eq!(copied(cx).as_deref(), Some("sudo dnf upgrade gargouille"));
+    wait_until(cx, window, |window, _| window.try_find("update-command").is_none());
+}
+
+/// Built from source, nothing updates it: it says so.
+#[gpui_kit::test]
+fn checking_for_updates_says_when_nothing_updates_this_copy(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+
+    cx.dispatch_action(window, CheckForUpdates);
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(0)).is_some());
+    let said = dialog_text(cx, window);
+    assert!(said.contains("Nothing updates this copy"), "{said}");
 }

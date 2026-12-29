@@ -2938,3 +2938,19 @@ start.held:
   en: Can't be changed while the session starts
 start.busy:
   en: "A session about it is starting: send this once it has started."
+update.check:
+  en: Check for updates
+update.notes:
+  en: Release notes
+update.copy_version:
+  en: Copy the version
+update.package.title:
+  en: Your system updates Gargouille
+update.package.description:
+  en: "It gets new versions with everything else. To get the newest now, run this in a terminal:"
+update.package.copy:
+  en: Copy the command
+update.nobody.title:
+  en: Nothing updates this copy
+update.nobody.description:
+  en: "It was built from source: build it again for a newer version."
