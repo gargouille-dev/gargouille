@@ -1047,6 +1047,8 @@ fn what_a_turn_offered_is_linked_or_dismissed_all_at_once() {
         key,
         "tool opened https://forge.test/acme/widget/pull/12 and https://forge.test/acme/widget/pull/13",
     );
+    // Read once the turn's end wrote them: what is told from now on is this test's.
+    assert_eq!(offered(&engine, key), [change(12), change(13)]);
     let mut changes = changes_from_now(&engine);
     block_on(engine.link_items(key, vec![change(12), change(13)])).unwrap();
     let commits: Vec<_> = std::iter::from_fn(|| changes.try_recv().ok()).collect();
