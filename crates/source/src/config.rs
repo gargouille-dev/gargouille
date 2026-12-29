@@ -21,6 +21,24 @@ pub struct ConnectionConfig {
     pub options: serde_json::Map<String, serde_json::Value>,
 }
 
+impl ConnectionConfig {
+    /// Whether it connects to the same place, the same way, as `other`: what one's token is and may
+    /// do holds for the other. The default views hidden are the feeds' matter.
+    #[must_use]
+    pub fn connects_as(&self, other: &Self) -> bool {
+        // Each field named: a new one is to be thought of.
+        let Self {
+            id,
+            kind,
+            url,
+            auth,
+            hidden_views: _,
+            options,
+        } = self;
+        (id, kind, url, auth, options) == (&other.id, &other.kind, &other.url, &other.auth, &other.options)
+    }
+}
+
 /// How a connection authenticates.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]

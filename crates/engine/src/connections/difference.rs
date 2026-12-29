@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gargouille_source::{ConnectionConfig, FeedConfig};
+use gargouille_source::FeedConfig;
 
 use crate::SourcesConfig;
 
@@ -32,7 +32,7 @@ impl Difference {
             &old.connections,
             &new.connections,
             |connection| &connection.id,
-            |old, new| !again.contains(&new.id) && connects_the_same(old, new),
+            |old, new| !again.contains(&new.id) && old.connects_as(new),
         );
         let feeds = Changes::between(
             &old.feeds,
@@ -71,20 +71,6 @@ impl Changes {
     pub(crate) fn ended(&self) -> impl Iterator<Item = &String> {
         self.removed.iter().chain(&self.changed)
     }
-}
-
-/// Whether both connect to the same place the same way. The default views hidden are the feeds'
-/// matter: hiding one connects nothing again.
-fn connects_the_same(old: &ConnectionConfig, new: &ConnectionConfig) -> bool {
-    let ConnectionConfig {
-        id,
-        kind,
-        url,
-        auth,
-        hidden_views: _,
-        options,
-    } = old;
-    (id, kind, url, auth, options) == (&new.id, &new.kind, &new.url, &new.auth, &new.options)
 }
 
 #[cfg(test)]
