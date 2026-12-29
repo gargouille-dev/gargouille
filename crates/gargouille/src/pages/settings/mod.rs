@@ -4,8 +4,8 @@
 //!
 //! What the pages show comes from the stores of `state`: the connections, the AI providers, the
 //! agents. A change (a connection added in its dialog, a feed removed, a default agent) is written
-//! by its store; the engine starts again on a connection's (`agents.toml` and `providers.toml` are
-//! given to the running engine instead: running sessions keep going), and the settings stay open.
+//! by its store and taken by the running engine: running sessions, and the feeds of the other
+//! connections, keep going.
 
 mod components;
 mod dialog;

@@ -106,14 +106,14 @@ fn submitted_token(form: &WeakEntity<TokenForm>, kept: Result<(), SharedString>,
 }
 
 /// Opens the dialog replacing the token of connection `id`: pasted, or read from the forge's login
-/// tool; the engine starts again on it.
+/// tool; the engine connects again with it.
 pub(super) fn replace_token(connections: &Entity<ConnectionsStore>, id: &str, window: &mut Window, cx: &mut App) {
     token_dialog(connections, id, TokenUse::Read, window, cx);
 }
 
 /// Opens the dialog adding (or replacing) the write token of connection `id`, the one it acts
 /// with: pasted (the login tool's is the read token's), kept under `<id>:write` in the keychain;
-/// the engine starts again on it.
+/// the engine connects again with it.
 pub(super) fn write_token(connections: &Entity<ConnectionsStore>, id: &str, window: &mut Window, cx: &mut App) {
     token_dialog(connections, id, TokenUse::Write, window, cx);
 }

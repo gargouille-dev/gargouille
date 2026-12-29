@@ -1,7 +1,9 @@
 # `sources.toml`
 
 The connections and their feeds, written by Settings › Connections (Add a feed offers the feeds a
-connection can read).
+connection can read). The running engine takes each change made there, and what was changed by hand
+since with it: only the connections and feeds that differ stop, start or connect again. A file it
+cannot read changes nothing until it is corrected; at launch, it keeps the engine from starting.
 
 ## Jira notifications (experimental)
 

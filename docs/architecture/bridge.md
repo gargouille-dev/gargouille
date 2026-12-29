@@ -40,6 +40,14 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   palette searches every stored item instead, through the full-text index (below). The views' filter field parses with the same `Search`, over the
   items the view already holds.
 
+- **The engine lives as long as Gargouille:** a change of the connections is given to it
+  ([connections taken live](engine-sync.md#connections-taken-live)), so tabs and what they hold are
+  never made anew. It comes back as `Changed::Connections`: the round reads again the lists, what
+  texts are read against and every open item (what may be done on it), asks again for the items named
+  and the details that could not be read, then the bridge emits `ConnectionsChanged`, on which the
+  images that could not be had are asked for again. A model that keeps something of a connection
+  follows this; none waits for a new engine.
+
 - **An open item is one `Entity<ItemModel>`**, shared by every panel showing it; it is dropped
   with the last panel. Opening it reads it, then asks the source for its details, which come
   back as a change.

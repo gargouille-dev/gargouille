@@ -1,31 +1,21 @@
-//! The engine while Gargouille runs, window or not: started on the setup's files, started again
-//! when they change, let go of when Gargouille quits.
+//! The engine while Gargouille runs, window or not: started on the setup's files, let go of when
+//! Gargouille quits. It takes what the settings change while it runs; one that could not start is
+//! tried again once they changed.
 
-use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::sync::Arc;
 
 use gargouille_engine::Engine;
-use gpui_kit::{Context, Entity, SharedString, Task};
+use gpui_kit::{Context, Entity, SharedString};
 
 use super::Bridge;
 use crate::Setup;
 
-/// How long a restart waits at most for the old engine to be dropped before it starts the next
-/// one over it.
-const RESTART_GIVES_UP: Duration = Duration::from_secs(5);
-
-/// The engine running and its bridge, one at a time. It notifies when the engine is let go of
-/// and when the next one started, or could not.
+/// The engine and its bridge: one, for as long as Gargouille runs. It notifies when the engine starts
+/// after it could not, or still cannot, and when it is let go of.
 pub struct EngineRunner {
     setup: Arc<Setup>,
     /// The engine and its bridge, or why there is none.
     running: Result<(Arc<Engine>, Entity<Bridge>), SharedString>,
-    /// The last engine started, to tell whether it is gone when the next one starts.
-    last: Weak<Engine>,
-    /// Restarting: the old one let go of, waiting for it to be dropped.
-    restarting: Option<Task<()>>,
-    /// How many engines started while the one before still ran (on the same database).
-    overlaps: usize,
     /// Let go of for good: none starts again.
     closed: bool,
 }
@@ -34,7 +24,7 @@ impl std::fmt::Debug for EngineRunner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EngineRunner")
             .field("running", &self.running.is_ok())
-            .field("restarting", &self.restarting())
+            .field("closed", &self.closed)
             .finish_non_exhaustive()
     }
 }
@@ -43,42 +33,19 @@ impl EngineRunner {
     /// Starts the engine on the files of `setup`.
     #[must_use]
     pub fn new(setup: Arc<Setup>, cx: &mut Context<Self>) -> Self {
-        let mut runner = Self {
+        let running = start(&setup, cx);
+        Self {
             setup,
-            running: Err(SharedString::default()),
-            last: Weak::new(),
-            restarting: None,
-            overlaps: 0,
+            running,
             closed: false,
-        };
-        runner.start(cx);
-        runner
-    }
-
-    /// Starts an engine on the setup's files, the one before let go of.
-    fn start(&mut self, cx: &mut Context<Self>) {
-        if self.last.upgrade().is_some() {
-            tracing::warn!("an engine starts while the one before still runs");
-            self.overlaps += 1;
         }
-        self.running = match self.setup.start_engine() {
-            Ok(engine) => {
-                self.last = Arc::downgrade(&engine);
-                let bridge = Bridge::new(Arc::clone(&engine), cx);
-                Ok((engine, bridge))
-            }
-            Err(error) => {
-                tracing::error!("cannot start the engine: {error:#}");
-                Err(format!("{error:#}").into())
-            }
-        };
     }
 
     /// The engine and its bridge, or why there is none.
     ///
     /// # Errors
     ///
-    /// Why the engine could not start; Gargouille quits; nothing said while it restarts.
+    /// Why the engine could not start; Gargouille quits.
     pub fn running(&self) -> Result<(Arc<Engine>, Entity<Bridge>), SharedString> {
         self.running.clone()
     }
@@ -95,37 +62,14 @@ impl EngineRunner {
         self.running.as_ref().ok().map(|(_, bridge)| bridge)
     }
 
-    /// Starts the engine again on what the files say now: the running one let go of, the next
-    /// starts once it is dropped (whatever held it: the window's views, the bridge, a call in
-    /// flight), so that two never run on one database. Waiting is the app's, not a window's:
-    /// it goes on with no window. After 5 s the next starts anyway, over the old
-    /// one ([`EngineRunner::started_over_a_running_engine`] counts it, the window says so).
-    /// Nothing once let go of for good ([`EngineRunner::close`]).
-    pub fn restart(&mut self, cx: &mut Context<Self>) {
-        if self.closed {
+    /// Starts the engine if it could not before: the files say something else now. Nothing while one
+    /// runs, nor once let go of for good ([`EngineRunner::close`]).
+    pub fn try_again(&mut self, cx: &mut Context<Self>) {
+        if self.closed || self.running.is_ok() {
             return;
         }
-        self.running = Err(SharedString::default());
-        // The wait holds nothing of the engine.
-        let released = self.last.upgrade().map(|engine| engine.released());
-        self.restarting = Some(cx.spawn(async move |this, cx| {
-            if let Some(released) = released {
-                let given_up = cx.background_executor().timer(RESTART_GIVES_UP);
-                futures::future::select(std::pin::pin!(released), given_up).await;
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.restarting = None;
-                this.start(cx);
-                cx.notify();
-            });
-        }));
+        self.running = start(&self.setup, cx);
         cx.notify();
-    }
-
-    /// Whether the engine is restarting: the old one let go of, the next not started yet.
-    #[must_use]
-    pub fn restarting(&self) -> bool {
-        self.restarting.is_some()
     }
 
     /// Whether the engine was let go of for good: none starts again.
@@ -134,20 +78,26 @@ impl EngineRunner {
         self.closed
     }
 
-    /// How many engines started while the one before still ran: none, when restarts let go of
-    /// the old one first.
-    #[must_use]
-    pub fn started_over_a_running_engine(&self) -> usize {
-        self.overlaps
-    }
-
     /// Lets go of the engine for good, saying `why` from now on: it stops once its last holder
-    /// (the window's views) lets go too, and none starts again, not even by a restart that waits.
+    /// (the window's views) lets go too, and none starts again.
     pub fn close(&mut self, why: SharedString, cx: &mut Context<Self>) {
         self.closed = true;
-        self.restarting = None;
         self.running = Err(why);
         cx.notify();
+    }
+}
+
+/// An engine on `setup`'s files, and its bridge.
+fn start(setup: &Setup, cx: &mut Context<EngineRunner>) -> Result<(Arc<Engine>, Entity<Bridge>), SharedString> {
+    match setup.start_engine() {
+        Ok(engine) => {
+            let bridge = Bridge::new(Arc::clone(&engine), cx);
+            Ok((engine, bridge))
+        }
+        Err(error) => {
+            tracing::error!("cannot start the engine: {error:#}");
+            Err(format!("{error:#}").into())
+        }
     }
 }
 
@@ -173,94 +123,55 @@ mod tests {
     }
 
     impl Fixture {
-        /// `name`: the test's, no other's.
-        fn new(name: &str, cx: &mut TestAppContext) -> Self {
+        /// `name`: the test's, no other's; `sources`: what `sources.toml` says as it starts.
+        fn new(name: &str, sources: &str, cx: &mut TestAppContext) -> Self {
             // The engine works on threads of its own.
             cx.executor().allow_parking();
             let folder = std::env::temp_dir().join(format!("gargouille-runner-{}-{name}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("sources.toml"), sources).unwrap();
             let setup = Arc::new(setup(&folder, &Arc::new(Memory::default())));
             let runner = cx.new(|cx| EngineRunner::new(setup, cx));
             cx.run_until_parked();
             Self { folder, runner }
         }
 
-        /// The engine that runs, held: a restart waits for it.
-        fn held(&self, cx: &TestAppContext) -> Arc<Engine> {
-            self.runner
-                .read_with(cx, |runner, _| runner.engine().cloned())
-                .expect("an engine runs")
+        fn engine(&self, cx: &TestAppContext) -> Option<Arc<Engine>> {
+            self.runner.read_with(cx, |runner, _| runner.engine().cloned())
         }
 
-        fn restart(&self, cx: &mut TestAppContext) {
-            self.runner.update(cx, EngineRunner::restart);
-        }
-
-        fn close(&self, cx: &mut TestAppContext) {
-            self.runner.update(cx, |runner, cx| runner.close("Quitting".into(), cx));
-        }
-
-        /// Nothing runs nor will, and it says why.
-        fn assert_closed(&self, cx: &TestAppContext) {
-            self.runner.read_with(cx, |runner, _| {
-                assert!(runner.closed());
-                assert!(!runner.restarting());
-                assert_eq!(runner.running().err(), Some("Quitting".into()));
-                assert_eq!(runner.started_over_a_running_engine(), 0);
-            });
+        fn try_again(&self, cx: &mut TestAppContext) {
+            self.runner.update(cx, EngineRunner::try_again);
         }
     }
 
     #[gpui_kit::test]
-    fn closing_ends_a_restart_that_waits(cx: &mut TestAppContext) {
-        let fixture = Fixture::new("close-restarting", cx);
-        let held = fixture.held(cx);
-        fixture.restart(cx);
-        cx.run_until_parked();
-        assert!(fixture.runner.read_with(cx, |runner, _| runner.restarting()));
+    fn an_engine_that_could_not_start_is_tried_again(cx: &mut TestAppContext) {
+        let fixture = Fixture::new("again", "no version", cx);
+        assert!(fixture.engine(cx).is_none());
+        fixture.try_again(cx);
+        assert!(fixture.engine(cx).is_none(), "the file says the same");
 
-        fixture.close(cx);
-        fixture.assert_closed(cx);
-        // Neither the old one let go of nor the time running out starts another.
-        drop(held);
-        cx.executor().advance_clock(RESTART_GIVES_UP);
-        cx.run_until_parked();
-        fixture.assert_closed(cx);
-    }
-
-    #[gpui_kit::test]
-    fn a_restart_once_closed_does_nothing(cx: &mut TestAppContext) {
-        let fixture = Fixture::new("restart-closed", cx);
-        fixture.close(cx);
-        fixture.restart(cx);
-        fixture.assert_closed(cx);
-        cx.run_until_parked();
-        fixture.assert_closed(cx);
-    }
-
-    #[gpui_kit::test]
-    fn restarts_asked_together_start_one_engine(cx: &mut TestAppContext) {
-        let fixture = Fixture::new("restart-twice", cx);
-        let old = fixture.held(cx);
-        fixture.restart(cx);
-        fixture.restart(cx);
-        cx.run_until_parked();
-        assert!(fixture.runner.read_with(cx, |runner, _| runner.restarting()));
-
-        let gone = Arc::downgrade(&old);
-        drop(old);
-        cx.run_until_parked();
-        assert!(gone.upgrade().is_none());
-        let new = Arc::downgrade(&fixture.held(cx));
-        cx.executor().advance_clock(RESTART_GIVES_UP);
-        cx.run_until_parked();
-        fixture.runner.read_with(cx, |runner, _| {
-            assert!(!runner.restarting());
-            assert_eq!(runner.started_over_a_running_engine(), 0);
-        });
+        std::fs::write(fixture.folder.join("sources.toml"), "version = 1\n").unwrap();
+        fixture.try_again(cx);
+        let engine = fixture.engine(cx).expect("it starts");
+        fixture.try_again(cx);
         assert!(
-            new.upgrade().is_some(),
-            "the one started still runs, no other took its place"
+            fixture.engine(cx).is_some_and(|now| Arc::ptr_eq(&now, &engine)),
+            "one that runs is left alone"
         );
+    }
+
+    #[gpui_kit::test]
+    fn none_starts_once_closed(cx: &mut TestAppContext) {
+        let fixture = Fixture::new("closed", "version = 1\n", cx);
+        fixture
+            .runner
+            .update(cx, |runner, cx| runner.close("Quitting".into(), cx));
+        fixture.try_again(cx);
+        fixture.runner.read_with(cx, |runner, _| {
+            assert!(runner.closed());
+            assert_eq!(runner.running().err(), Some("Quitting".into()));
+        });
     }
 }

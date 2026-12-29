@@ -136,6 +136,17 @@ pub(crate) fn file_changed(path: &Path, cx: &mut App) {
     }
 }
 
+/// The connections changed: what could not be had, or waits to be asked for, may be read through one
+/// of them now. What is here stays.
+pub(crate) fn look_again(cx: &mut App) {
+    if let Some(images) = cx.try_global::<Images>() {
+        let forgotten = images.0.slots().forget_unread();
+        if forgotten {
+            cx.refresh_windows();
+        }
+    }
+}
+
 /// Sets the global on `engine`, or takes it away (`None`: no engine runs).
 pub fn install(engine: Option<Arc<Engine>>, cx: &mut App) {
     match engine {
@@ -359,6 +370,15 @@ impl Slots {
             },
             Some(Slot::Failed(..) | Slot::AskFirst) | None => Settled::default(),
         }
+    }
+
+    /// Forgets the images that could not be had, and those that wait to be asked for: whether there
+    /// were any.
+    fn forget_unread(&mut self) -> bool {
+        let before = self.by_url.len();
+        self.by_url
+            .retain(|_, slot| !matches!(slot, Slot::Failed(..) | Slot::AskFirst));
+        self.by_url.len() < before
     }
 
     /// Keeps what reading `url` gave, its size: what waited for it.

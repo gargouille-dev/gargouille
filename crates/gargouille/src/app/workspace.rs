@@ -7,10 +7,7 @@ use std::time::Duration;
 
 use gargouille_engine::Engine;
 use gargouille_platform::AppIdentity;
-use gargouille_ui::{
-    AlertVariant, AppFrame, FocusCommandPalette, Notification, SidePanelWidth, TitleBar, push_notification,
-    tokens::Width,
-};
+use gargouille_ui::{AppFrame, FocusCommandPalette, SidePanelWidth, TitleBar, tokens::Width};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -33,7 +30,9 @@ use crate::parts::images;
 use crate::shell::{
     MayClose, Place, Shell, SidePanelCollapsed, Stopped, TabsChanged, WindowChrome, page_least_width, version,
 };
-use crate::state::{AgentsStore, Bridge, ConnectionsStore, EngineFilesChanged, EngineRunner, ProvidersStore, Updating};
+use crate::state::{
+    AgentsStore, Bridge, ConnectionsChanged, ConnectionsStore, EngineRunner, ProvidersStore, SourcesUntaken, Updating,
+};
 use crate::{Setup, text};
 
 /// How long the window waits after the side panels stop being resized before it saves their width.
@@ -90,8 +89,8 @@ pub(crate) fn open_window(
             let resized = cx.observe_global::<SidePanelWidth>(Workspace::ui_state_changed);
             let collapsed = cx.observe_global::<SidePanelCollapsed>(Workspace::ui_state_changed);
             let dismissed = cx.observe_global::<BriefsOffDismissed>(Workspace::ui_state_changed);
-            // When what had the focus goes (the list of a place left, a tab closed, the frame of a
-            // restart), the workspace takes it back: its shortcuts would stop reaching it.
+            // When what had the focus goes (the list of a place left, a tab closed, the frame of an
+            // engine that could not start), the workspace takes it back: its shortcuts would stop reaching it.
             // Not from a dialog over it (the settings, a form), which keeps its own.
             let focus_lost = cx.on_focus_lost(window, |workspace, window, cx| {
                 if !gargouille_ui::has_open_dialog(window, cx) {
@@ -119,8 +118,8 @@ pub(crate) fn open_window(
             });
             let providers = cx.new(|_| ProvidersStore::new(agents.clone()));
             let connections = cx.new(|cx| ConnectionsStore::new(Arc::clone(&setup), cx));
-            let engine_files = cx.subscribe(&connections, |workspace: &mut Workspace, _, EngineFilesChanged, cx| {
-                workspace.restart(cx);
+            let untaken = cx.subscribe(&connections, |workspace: &mut Workspace, _, SourcesUntaken, cx| {
+                workspace.runner.update(cx, EngineRunner::try_again);
             });
             let updates = match Updating::global(cx) {
                 Updating::Itself(state) => Some(cx.subscribe_in(&state, window, |_, state, checked, window, cx| {
@@ -163,14 +162,13 @@ pub(crate) fn open_window(
                 counted: None,
                 ui_state,
                 open,
-                overlaps: runner.read(cx).started_over_a_running_engine(),
                 _engine: cx.observe_in(&runner, window, |workspace, _, window, cx| {
                     workspace.engine_changed(window, cx);
                 }),
                 runner,
                 pending: None,
                 saving: None,
-                _engine_files: engine_files,
+                _untaken: untaken,
                 _resized: resized,
                 _collapsed: collapsed,
                 _dismissed: dismissed,
@@ -209,7 +207,7 @@ pub struct Workspace {
     engine: Option<Arc<Engine>>,
     /// The connections, kept as the agents are.
     connections: Entity<ConnectionsStore>,
-    /// The coding agents, whatever the engine: kept across restarts, as the settings are.
+    /// The coding agents, whether the engine could start or not, as the settings are.
     agents: Entity<AgentsStore>,
     /// The AI providers, kept as the agents are.
     providers: Entity<ProvidersStore>,
@@ -228,11 +226,8 @@ pub struct Workspace {
     counted: Option<usize>,
     /// `ui.toml`: how the user left the window.
     ui_state: UiStateFile,
-    /// The tabs open in the frame shown, or in the last one, for the next one and for `ui.toml`.
+    /// The tabs open in the frame shown, or to be, for `ui.toml` and an engine that starts later.
     open: OpenTabs,
-    /// How many engines had started over a running one when its frame last started: one more
-    /// since is told.
-    overlaps: usize,
     /// Following the engine: the frame is of the one that runs.
     _engine: Subscription,
     /// What `ui.toml` is to say once the resizing stops, or the side panel was collapsed or
@@ -240,8 +235,8 @@ pub struct Workspace {
     pending: Option<UiState>,
     /// Saving `ui.toml` once the resizing stops; replaced (so cancelled) by each new change.
     saving: Option<Task<()>>,
-    /// The connections changed, which the engine starts on: it starts again.
-    _engine_files: Subscription,
+    /// The connections changed and no engine took them: one is tried.
+    _untaken: Subscription,
     _resized: Subscription,
     _collapsed: Subscription,
     _dismissed: Subscription,
@@ -274,18 +269,7 @@ impl Workspace {
     /// Shows the frame of the engine that runs, or why it could not start.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop(cx);
-        let (running, overlaps) = {
-            let runner = self.runner.read(cx);
-            (runner.running(), runner.started_over_a_running_engine())
-        };
-        if overlaps > self.overlaps {
-            push_notification(
-                window,
-                cx,
-                Notification::new(AlertVariant::Warning, text("engine.restarted_over_busy")),
-            );
-        }
-        self.overlaps = overlaps;
+        let running = self.runner.read(cx).running();
         match running {
             Ok((engine, bridge)) => {
                 self.set_engine(Some(&bridge), cx);
@@ -314,6 +298,8 @@ impl Workspace {
                     cx.observe_in(&inbox, window, move |workspace, _, window, cx| {
                         workspace.show_count(Some(&counted), window, cx);
                     }),
+                    // What a connection may have now, or give now.
+                    cx.subscribe(&bridge, |_, _, ConnectionsChanged, cx| images::look_again(cx)),
                     cx.subscribe(&shell, |workspace, shell, TabsChanged, cx| {
                         workspace.open = shell.read(cx).open_tabs();
                         workspace.ui_state_changed(cx);
@@ -357,14 +343,8 @@ impl Workspace {
             .update(cx, |connections, cx| connections.set_engine(bridge.cloned(), cx));
     }
 
-    /// Starts the engine again on what the files say now, after the settings changed them
-    /// ([`EngineRunner::restart`]). The frame follows it, as it does however the engine restarts.
-    pub fn restart(&mut self, cx: &mut Context<Self>) {
-        self.runner.update(cx, EngineRunner::restart);
-    }
-
-    /// The engine was let go of, or the next one started or could not: the frame lets go of the
-    /// one it shows, which a restart waits for, and starts again once there is something to show.
+    /// The engine started after it could not, still cannot, or was let go of: the frame is of the one
+    /// that runs, or says why none does.
     fn engine_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let runner = self.runner.read(cx);
         let shown = match (&self.engine, runner.engine()) {
@@ -375,7 +355,7 @@ impl Workspace {
             return;
         }
         // Let go of for good, Gargouille quits: nothing failed, so nothing is said.
-        if runner.restarting() || runner.closed() {
+        if runner.closed() {
             self.stop(cx);
         } else {
             self.start(window, cx);

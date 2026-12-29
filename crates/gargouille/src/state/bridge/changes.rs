@@ -34,14 +34,17 @@ impl SessionRead {
 /// Whether a change of `entity` may change what texts are read against: the containers of the
 /// items known, the connections.
 pub(super) fn touches_references(entity: Changed) -> bool {
-    matches!(entity, Changed::Item | Changed::Feed | Changed::Connection)
+    matches!(
+        entity,
+        Changed::Item | Changed::Feed | Changed::Connection | Changed::Connections
+    )
 }
 
 /// Whether `change` may change what open item `name` shows: anything keyed by it (its
 /// discussion's folds among them) but its review (a draft, a file viewed), which the review reads
-/// itself.
+/// itself; and the connections, which say what may be done on it.
 pub(super) fn touches_item(change: &Change, name: &str) -> bool {
-    change.key == name && change.entity != Changed::Review
+    change.entity == Changed::Connections || (change.key == name && change.entity != Changed::Review)
 }
 
 /// Whether a change of `entity` may change the views: their list, what the open ones keep.
@@ -231,6 +234,11 @@ mod tests {
             &change(Changed::Details),
             "github:github.com/acme/widget!13"
         ));
+        let connections = Change {
+            key: String::new(),
+            ..change(Changed::Connections)
+        };
+        assert!(touches_item(&connections, key), "what may be done on it");
     }
 
     #[test]

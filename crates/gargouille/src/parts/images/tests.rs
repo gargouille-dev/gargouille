@@ -317,6 +317,30 @@ fn an_image_waiting_to_be_asked_says_so_and_is_not_read_again() {
     assert!(matches!(slots.now("other", view(1)), (ImageLoad::Waiting(_), false)));
 }
 
+/// The connections changed: another may have what none could give; what is here is not read again.
+#[test]
+fn what_could_not_be_had_is_read_again_once_the_connections_changed() {
+    let mut slots = read(&["here"], (10, 10), DECODED_BYTES);
+    assert!(!slots.forget_unread(), "nothing to draw again");
+    for (url, read) in [
+        ("failed", Outcome::Failed(ImageProblem::Unavailable)),
+        ("other", Outcome::AskFirst),
+    ] {
+        let _ = slots.now(url, view(1));
+        slots.settle(url, &read);
+    }
+    let _ = slots.now("reading", view(1));
+
+    assert!(slots.forget_unread());
+
+    assert!(
+        slots.now("failed", view(1)).1 && slots.now("other", view(1)).1,
+        "read again"
+    );
+    assert!(!slots.now("reading", view(1)).1, "still being read");
+    assert!(matches!(slots.now("here", view(1)), (ImageLoad::Ready(_), false)));
+}
+
 #[test]
 fn one_the_user_asked_for_stays_asked_for() {
     let window = gpui_kit::WindowHandle::<gpui_kit::Empty>::new(1.into()).into();

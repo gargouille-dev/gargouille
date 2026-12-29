@@ -20,8 +20,8 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Pixels, Role, TestAppContext, W
 use crate::support::{
     Fake, SECONDARY, SOURCES, TempDir, child, child_of, click, click_labelled, engine, entry, fake_agent, focused,
     in_margin, key, label_of, open_workspace, painted, permission_request, place, question_request, row_id, send,
-    session_model, session_starts, setup, setup_with_git, start_in_folder, state_label, tab_says, tab_status, tab_to,
-    tabs, tabs_now, wait_until, write_agents, write_first_message,
+    session_model, session_starts, setup, setup_with_git, start_again, start_in_folder, state_label, tab_says,
+    tab_status, tab_to, tabs, tabs_now, wait_until, write_agents, write_first_message,
 };
 
 #[gpui_kit::test]
@@ -464,8 +464,8 @@ fn a_session_detached_by_a_restart_is_resumed_or_explained(cx: &mut TestAppConte
     ))
     .unwrap();
 
-    // The engine starts again: its sessions are detached.
-    cx.update(|cx| workspace.update(cx, Workspace::restart));
+    // Gargouille started again: its sessions are detached.
+    let (window, workspace) = start_again(cx, window, workspace, setup(&dir, &fake, SOURCES));
     let row = format!("session-row-{}", key.0);
     wait_until(cx, window, |window, _| window.try_find("place-agents").is_some());
     cx.update_window(window, |_, window, cx| window.click("place-agents", cx))

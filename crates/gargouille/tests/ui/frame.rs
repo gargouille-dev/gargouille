@@ -9,9 +9,9 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Pixels, Rems, Role, TestAppContext, point};
 
 use crate::support::{
-    Fake, NO_PLACE, SECONDARY, SOURCES, TempDir, child, click, close_settings, engine_of, entry, key, let_it_save,
-    margin, open, open_workspace, panel_shown, place, press, rail_selected, row_id, settings_shown, setup, tab_to,
-    tabs, ui_state_file, wait_until,
+    Fake, NO_PLACE, SECONDARY, SOURCES, TempDir, child, click, close_settings, entry, let_it_save, margin, open,
+    open_workspace, panel_shown, place, press, rail_selected, row_id, settings_shown, setup, tab_to, tabs,
+    ui_state_file, wait_until,
 };
 
 #[gpui_kit::test]
@@ -624,37 +624,6 @@ fn the_shortcuts_survive_closing_the_tab_that_had_the_focus(cx: &mut TestAppCont
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
     assert_eq!(tabs(cx, window).len(), 2);
     the_shortcuts_work(cx, window);
-}
-
-#[gpui_kit::test]
-fn the_shortcuts_survive_a_restart(cx: &mut TestAppContext) {
-    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
-    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
-    open_two(cx, window);
-
-    // As after the settings changed the files: a new frame, without the list that had the focus.
-    let before = engine_of(cx, &workspace);
-    cx.update(|cx| workspace.update(cx, Workspace::restart));
-    cx.run_until_parked();
-    assert_ne!(engine_of(cx, &workspace), before, "restarted");
-    open_two_again(cx, window, &workspace);
-    the_shortcuts_work(cx, window);
-}
-
-/// After a restart: items 1 and 3 opened again, through the frame (a click would focus the list).
-fn open_two_again(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui_kit::Entity<Workspace>) {
-    wait_until(cx, window, |window, _| {
-        window.try_find(row_id(1)).is_some() && window.try_find(row_id(3)).is_some()
-    });
-    let shell = cx.update(|cx| workspace.read(cx).shell().expect("the engine started").clone());
-    cx.update_window(window, |_, window, cx| {
-        shell.update(cx, |shell, cx| {
-            shell.open_item(key(1), window, cx);
-            shell.open_item(key(3), window, cx);
-        });
-    })
-    .unwrap();
 }
 
 /// Sets the side panels' width, as a drag does.

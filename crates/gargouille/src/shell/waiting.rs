@@ -1,4 +1,4 @@
-//! Tabs of a frame before this one (Gargouille closed, its window, or its engine restarted), kept
+//! Tabs of a frame before this one (Gargouille closed, or its window), kept
 //! until they are looked at. Each knows only what it shows ([`Opened`]): it reads its name from
 //! the lists the frame reads anyway, and its page is made, what it shows read, once it is the
 //! active tab ([`Shell::wake`]). Making a page never starts an agent.
@@ -104,7 +104,7 @@ impl Shell {
             if !matches!(waiting.unlisted, Unlisted::NotAsked) || list.read(cx).summary(key).is_some() {
                 continue;
             }
-            // The task holds the answer, never the engine: a restart waits for no read.
+            // The task holds the answer, never the engine.
             let read = engine.session_window(key, Entries::Last(0));
             waiting.unlisted = Unlisted::Asking(cx.spawn_in(window, async move |shell, cx| {
                 let read = read.await;

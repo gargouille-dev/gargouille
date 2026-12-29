@@ -202,7 +202,7 @@ impl FeedForm {
 }
 
 /// Opens the "add a feed" dialog for connection `id`; once added, the feed is in `sources.toml`
-/// and the engine starts again on it.
+/// and the engine reads it.
 pub(super) fn add_feed(connections: &Entity<ConnectionsStore>, id: &str, window: &mut Window, cx: &mut App) {
     let (setup, connection, login) = {
         let connections = connections.read(cx);

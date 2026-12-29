@@ -48,7 +48,7 @@ pub struct Background {
     setup: Arc<Setup>,
     /// `notifications.toml`, a pause, what the desktop allows.
     notices: Entity<SharedNotifications>,
-    /// The engine, started again when its files change.
+    /// The engine, tried again when its files change if it could not start.
     runner: Entity<EngineRunner>,
     /// Following the engine that runs: what interrupts the user, and what the tray's menu says
     /// (the inbox, the sessions, the status).
@@ -179,7 +179,7 @@ impl Background {
         cx.try_global::<Installed>().map(|global| global.0.clone())
     }
 
-    /// The engine was let go of, or the next one started: what interrupts the user and the tray's
+    /// The engine started after it could not, or was let go of: what interrupts the user and the tray's
     /// menu follow the one that runs.
     fn engine_changed(&mut self, cx: &mut Context<Self>) {
         self.follows_bridge = match self.runner.read(cx).bridge().cloned() {
@@ -201,7 +201,7 @@ impl Background {
         self.refresh_tray(cx);
     }
 
-    /// The engine: whether it runs, restarts, or why it could not start.
+    /// The engine: whether it runs, or why it could not start.
     #[must_use]
     pub fn runner(&self) -> &Entity<EngineRunner> {
         &self.runner

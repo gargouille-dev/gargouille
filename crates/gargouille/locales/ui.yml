@@ -54,8 +54,6 @@ image.preview.not_saved:
   en: "The image wasn't saved: %{why}"
 engine.failed:
   en: Gargouille could not start
-engine.restarted_over_busy:
-  en: "The engine before was still busy: Gargouille restarted anyway."
 rail.label:
   en: Places
 place.inbox:

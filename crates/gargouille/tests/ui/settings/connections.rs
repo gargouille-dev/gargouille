@@ -7,6 +7,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use gargouille::Vault;
 use gargouille_engine::TokenStore;
+use gargouille_model::Reason;
 use gargouille_source::{ConnectionConfig, Connector, FeedKind, Secrets, SourceKind};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Role, TestAppContext, Window};
@@ -14,8 +15,8 @@ use gpui_kit::{AppContext as _, Role, TestAppContext, Window};
 use super::{TOKEN_SOURCES, open_add_dialog, open_settings};
 use crate::support::{
     Fake, FakeKind, FakeVault, SECONDARY, SOURCES, TempDir, child_of, click, close_menu, close_settings,
-    connection_row, dialog_action, engine_of, focused, labels, menu_items, open_connection, press, said, settings_row,
-    settings_shown, settings_title, settle, setup, shown, type_in, wait_until,
+    connection_row, dialog_action, engine_of, entry, focused, key, labels, menu_items, open_connection, open_workspace,
+    press, row_id, said, settings_row, settings_shown, settings_title, settle, setup, shown, type_in, wait_until,
 };
 
 /// A keychain that blocks whoever asks it until it is let answer (or 3 s pass), as macOS's and
@@ -26,6 +27,8 @@ struct SlowVault {
     opened: std::sync::Condvar,
     /// The calls blocked right now.
     waiting: AtomicU32,
+    /// How many tokens the engine read.
+    read_by_the_engine: AtomicU32,
 }
 
 impl SlowVault {
@@ -56,6 +59,7 @@ impl SlowVault {
 
 impl TokenStore for SlowVault {
     fn get<'a>(&'a self, _account: &'a str) -> BoxFuture<'a, gargouille_engine::Result<Option<String>>> {
+        self.read_by_the_engine.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(Some("t".to_owned())) })
     }
 }
@@ -83,7 +87,7 @@ impl Vault for SlowVault {
 }
 
 #[gpui_kit::test]
-fn a_connection_added_in_the_settings_is_saved_its_token_kept_and_the_engine_restarted(cx: &mut TestAppContext) {
+fn a_connection_added_in_the_settings_is_saved_its_token_kept_and_the_engine_takes_it(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let setup = setup(&dir, &fake, "# Mine.\nversion = 1\n");
     let (sources, vault) = (setup.sources.clone(), Arc::clone(&setup.vault));
@@ -113,17 +117,17 @@ fn a_connection_added_in_the_settings_is_saved_its_token_kept_and_the_engine_res
         .unwrap();
     assert_eq!(stored.as_deref(), Some("s3cret"));
     cx.run_until_parked();
-    assert_ne!(
-        engine_of(cx, &workspace),
-        before,
-        "the main window runs on the new sources"
-    );
+    wait_until(cx, window, |_, cx| {
+        let engine = workspace.read(cx).engine().unwrap();
+        engine.connections().iter().any(|connection| connection.id == "example")
+    });
+    assert_eq!(engine_of(cx, &workspace), before, "the engine that ran");
     assert_eq!(
         settings_title(cx, window).as_deref(),
         Some("Connections"),
         "the settings stay as they were"
     );
-    // Over the new engine's frame, they still open what they show.
+    // They open what is new.
     click(cx, window, connection_row("example"));
     wait_until(cx, window, |window, _| window.try_find("account-row").is_some());
     assert_eq!(settings_title(cx, window).as_deref(), Some("example.org"));
@@ -426,36 +430,66 @@ fn a_public_connection_is_added_without_a_token(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_connection_gone_while_the_settings_are_closed_gives_way_to_its_section(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let setup = setup(&dir, &fake, SOURCES);
+    let vault = Arc::new(SlowVault::default());
+    vault.open();
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, TOKEN_SOURCES)).ok().unwrap();
+    setup.vault = Arc::clone(&vault) as Arc<dyn Vault>;
     let sources = setup.sources.clone();
-    let (window, workspace) = open_settings(cx, setup);
+    let (window, workspace) = open_settings(cx, Arc::new(setup));
     open_connection(cx, window, "fake");
+    wait_until(cx, window, |window, _| {
+        vault.waiting() == 0 && window.try_find("write-token-replace").is_some()
+    });
+    click(cx, window, "write-token-replace");
+    wait_until(cx, window, |window, _| window.try_find("token-input").is_some());
+    type_in(cx, window, "token-input", "new");
+    vault.shut();
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |_, _| vault.waiting() > 0);
+    press(cx, window, "escape");
+    wait_until(cx, window, |window, _| window.try_find("token-input").is_none());
     close_settings(cx, window);
 
-    // By hand, then the engine starts again.
-    std::fs::write(
-        &sources,
-        SOURCES
-            .replace("\"fake\"\nkind", "\"renamed\"\nkind")
-            .replace("connection = \"fake\"", "connection = \"renamed\""),
-    )
-    .unwrap();
-    let before = engine_of(cx, &workspace);
-    cx.update(|cx| workspace.update(cx, |workspace, cx| workspace.restart(cx)));
-    let running = workspace.clone();
-    wait_until(cx, window, move |_, cx| {
-        let now = running.read(cx).engine().map(|engine| Arc::as_ptr(engine) as usize);
-        now.is_some() && now != before
+    // Renamed by hand, read once the token is kept.
+    std::fs::write(&sources, TOKEN_SOURCES.replace("\"fake\"\nkind", "\"renamed\"\nkind")).unwrap();
+    vault.open();
+    wait_until(cx, window, |_, cx| {
+        workspace.read(cx).engine().unwrap().connections()[0].id == "renamed"
     });
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("open-settings", cx);
-    })
-    .unwrap();
+    click(cx, window, "open-settings");
     wait_until(cx, window, |window, _| window.try_find("connections-page").is_some());
     assert_eq!(settings_title(cx, window).as_deref(), Some("Connections"));
     assert!(shown(cx, window, settings_row("connection/renamed")));
     assert!(!shown(cx, window, settings_row("connection/fake")));
+}
+
+/// A connection's token corrected: an item open that could not be read is, with nothing asked.
+#[gpui_kit::test]
+fn an_item_that_could_not_be_read_is_once_its_connection_changes(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    *fake.refuse_details.lock().unwrap() = Some("the token expired".to_owned());
+    let feed = "\n[[feed]]\nid = \"inbox\"\nconnection = \"fake\"\nkind = \"notifications\"\n";
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, &format!("{TOKEN_SOURCES}{feed}")));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    let failed = |cx: &gpui_kit::App| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let item = shell.bridge().read(cx).item_model(&key(1)).unwrap();
+        item.read(cx).error().is_some()
+    };
+    wait_until(cx, window, |_, cx| failed(cx));
+
+    *fake.refuse_details.lock().unwrap() = None;
+    click(cx, window, "open-settings");
+    wait_until(cx, window, |window, _| window.try_find("connections-page").is_some());
+    open_connection(cx, window, "fake");
+    wait_until(cx, window, |window, _| window.try_find("write-token-add").is_some());
+    click(cx, window, "write-token-add");
+    wait_until(cx, window, |window, _| window.try_find("token-input").is_some());
+    type_in(cx, window, "token-input", "new");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |_, cx| !failed(cx));
 }
 
 #[gpui_kit::test]
@@ -553,13 +587,11 @@ fn a_connection_removed_leaves_the_settings_on_its_section(cx: &mut TestAppConte
         assert!(window.try_find(settings_row("connection/fake")).is_none());
     })
     .unwrap();
-    // The engine starts again under the settings, which stay.
     wait_until(cx, window, |_, cx| {
-        let engine = workspace.read(cx).engine();
-        engine.is_some_and(|engine| Some(Arc::as_ptr(engine) as usize) != before)
+        workspace.read(cx).engine().unwrap().connections().is_empty()
     });
+    assert_eq!(engine_of(cx, &workspace), before, "the engine that ran");
     assert!(settings_shown(cx, window));
-    // The button they opened from went with its frame, another took its place.
     close_settings(cx, window);
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-,"));
     assert!(settings_shown(cx, window), "the window's keys still reach it");
@@ -645,7 +677,7 @@ fn a_connections_error_shows_in_its_row_and_its_token_is_replaced(cx: &mut TestA
     });
     let stored = cx.update(|_| futures::executor::block_on(vault.get("fake"))).unwrap();
     assert_eq!(stored.as_deref(), Some("new"));
-    assert_ne!(engine_of(cx, &workspace), before, "the engine connects again with it");
+    assert_eq!(engine_of(cx, &workspace), before, "the engine that ran took it");
 }
 
 #[gpui_kit::test]
@@ -715,7 +747,7 @@ fn a_form_dismissed_while_it_saves_leaves_the_settings_open(cx: &mut TestAppCont
     assert_eq!(settings_title(cx, window).as_deref(), Some("example.com"));
 }
 
-/// The keychain keeps the token whether the form is there or not: the engine starts again on it.
+/// The keychain keeps the token whether the form is there or not: the engine connects again with it.
 #[gpui_kit::test]
 fn a_token_whose_form_is_dismissed_while_it_saves_is_used(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -723,12 +755,13 @@ fn a_token_whose_form_is_dismissed_while_it_saves_is_used(cx: &mut TestAppContex
     vault.open();
     let mut setup = Arc::try_unwrap(setup(&dir, &fake, TOKEN_SOURCES)).ok().unwrap();
     setup.vault = Arc::clone(&vault) as Arc<dyn Vault>;
-    let (window, workspace) = open_settings(cx, Arc::new(setup));
+    let (window, _) = open_settings(cx, Arc::new(setup));
     open_connection(cx, window, "fake");
     wait_until(cx, window, |window, _| {
         vault.waiting() == 0 && window.try_find("write-token-replace").is_some()
     });
-    let before = engine_of(cx, &workspace);
+    let tokens_read = || vault.read_by_the_engine.load(Ordering::SeqCst);
+    let before = tokens_read();
     click(cx, window, "write-token-replace");
     wait_until(cx, window, |window, _| window.try_find("token-input").is_some());
     type_in(cx, window, "token-input", "new");
@@ -741,13 +774,9 @@ fn a_token_whose_form_is_dismissed_while_it_saves_is_used(cx: &mut TestAppContex
     });
     press(cx, window, "escape");
     wait_until(cx, window, |window, _| window.try_find("token-input").is_none());
-    assert_eq!(engine_of(cx, &workspace), before, "not kept yet");
+    assert_eq!(tokens_read(), before, "not kept yet");
     vault.open();
-    let workspace = workspace.clone();
-    wait_until(cx, window, move |_, cx| {
-        let now = workspace.read(cx).engine().map(|engine| Arc::as_ptr(engine) as usize);
-        now.is_some() && now != before
-    });
+    wait_until(cx, window, |_, _| tokens_read() > before);
 }
 
 #[gpui_kit::test]
@@ -818,7 +847,7 @@ fn a_write_token_is_added_replaced_and_removed_from_its_row(cx: &mut TestAppCont
         "never in a file"
     );
     cx.run_until_parked();
-    assert_ne!(engine_of(cx, &workspace), before, "the engine connects again with it");
+    assert_eq!(engine_of(cx, &workspace), before, "the engine that ran took it");
     cx.update_window(window, |_, window, _| {
         assert!(!shown_anywhere(window, "wr1te"), "never shown after it was entered");
     })

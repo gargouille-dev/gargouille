@@ -506,8 +506,6 @@ pub struct Engine {
     shared: Arc<Shared>,
     /// Taken on drop, to shut down without waiting.
     runtime: Option<tokio::runtime::Runtime>,
-    /// Who waits for it to be dropped ([`Engine::released`]): told as the senders drop with it.
-    released: std::sync::Mutex<Vec<futures::channel::oneshot::Sender<()>>>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -885,25 +883,7 @@ impl Engine {
         Ok(Self {
             shared,
             runtime: Some(runtime),
-            released: std::sync::Mutex::default(),
         })
-    }
-
-    /// Resolves once this engine is dropped, every holder having let go of it, on any executor; it
-    /// holds nothing of the engine. Dropped means its handle: the agents' queued transcripts are
-    /// written and its runtime is told to stop, but work in flight on the runtime's blocking
-    /// threads (a store call, say) may still finish after, and an agent's process ends as its task
-    /// is dropped with the runtime's workers.
-    pub fn released(&self) -> impl std::future::Future<Output = ()> + Send + use<> {
-        let (sender, receiver) = futures::channel::oneshot::channel();
-        self.released
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(sender);
-        async move {
-            // Never sent to: the sender dropped with the engine is the signal.
-            let _ = receiver.await;
-        }
     }
 
     fn spawn<T: Send + 'static>(

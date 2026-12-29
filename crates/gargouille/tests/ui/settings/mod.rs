@@ -16,9 +16,9 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Pixels, Role, TestAppContext, Window, point};
 
 use crate::support::{
-    FAKE_KEY, Fake, SECONDARY, SOURCES, TempDir, click, close_settings, dialog_action, engine_of, entry, fake_agent,
-    focused, open_connection, open_workspace, press, rail_selected, row_id, said_by, settings_row, settings_title,
-    settle, setup, tab_to, tabs, type_in, wait_until,
+    FAKE_KEY, Fake, SECONDARY, SOURCES, TempDir, click, close_settings, dialog_action, entry, fake_agent, focused,
+    open_connection, open_workspace, press, rail_selected, row_id, said_by, settings_row, settings_title, settle,
+    setup, tab_to, tabs, type_in, wait_until,
 };
 
 /// What the warning `id` of the Notifications page says, once it shows.
@@ -351,40 +351,27 @@ fn a_setting_is_found_before_its_page_was_ever_shown(cx: &mut TestAppContext) {
     write_settings_agents(&dir);
     let setup = setup(&dir, &fake, TOKEN_SOURCES);
     write_providers(&dir, &setup.vault);
-    let (window, workspace) = open_settings(cx, setup);
-    let search = |cx: &mut TestAppContext| {
-        search_settings(cx, window, "briefs");
-        assert_eq!(tree_rows(cx, window), ["AI providers", "*Model"]);
-        wait_until(cx, window, |window, _| window.try_find("brief-model-field").is_some());
-        search_settings(cx, window, "model access");
-        // Not those not installed, which have nothing to say.
-        assert_eq!(
-            tree_rows(cx, window),
-            [
-                "Agents",
-                "Fake",
-                "*Model access",
-                "Old",
-                "Model access",
-                "Broken",
-                "Model access"
-            ]
-        );
-        wait_until(cx, window, |window, _| {
-            window.try_find("access-section-title").is_some()
-        });
-    };
-    search(cx);
-    // A new engine knows nothing again.
-    press(cx, window, "escape");
-    click(cx, window, settings_row("connections"));
-    let before = engine_of(cx, &workspace);
-    cx.update(|cx| workspace.update(cx, Workspace::restart));
-    wait_until(cx, window, |_, cx| {
-        let engine = workspace.read(cx).engine();
-        engine.is_some_and(|engine| Some(Arc::as_ptr(engine) as usize) != before)
+    let (window, _) = open_settings(cx, setup);
+    search_settings(cx, window, "briefs");
+    assert_eq!(tree_rows(cx, window), ["AI providers", "*Model"]);
+    wait_until(cx, window, |window, _| window.try_find("brief-model-field").is_some());
+    search_settings(cx, window, "model access");
+    // Not those not installed, which have nothing to say.
+    assert_eq!(
+        tree_rows(cx, window),
+        [
+            "Agents",
+            "Fake",
+            "*Model access",
+            "Old",
+            "Model access",
+            "Broken",
+            "Model access"
+        ]
+    );
+    wait_until(cx, window, |window, _| {
+        window.try_find("access-section-title").is_some()
     });
-    search(cx);
 }
 
 /// What is found changes with the settings while something is searched for: something found is

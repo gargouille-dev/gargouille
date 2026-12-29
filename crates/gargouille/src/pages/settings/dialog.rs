@@ -1,8 +1,8 @@
 //! The settings, in a dialog over the window: a search over the tree of their pages, and the page
 //! chosen in it.
 //!
-//! It belongs to the window, not to its frame: the engine starts again when a connection changes,
-//! which makes a new frame, and the settings stay open over it.
+//! It belongs to the window, not to its frame: an engine that could not start may once the settings
+//! changed, which makes a new frame, and the settings stay open over it.
 
 use std::rc::Rc;
 

@@ -2,18 +2,18 @@
 
 use std::sync::Arc;
 
-use gargouille::{CloseTab, NextTab, Workspace};
+use gargouille::{CloseTab, NextTab};
 use gargouille_engine::ViewId;
 use gargouille_model::Reason;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, Window};
 
 use crate::support::{
-    Fake, SECONDARY, SOURCES, SOURCES_WITH_BOARD, TempDir, check_menu, child, choose, click, close_settings, engine,
-    engine_of, entries, entry, field_focused, focused, inbox_of_three, key, let_it_save, margin, menu_entries, open,
-    open_draft, open_workspace, review_changes, row_id, send, settings_row, settings_shown, settings_title, setup,
-    start_again, start_in_folder, state_label, subagents_of, tab_to, tabs, ui_state_file, view_card, views_fake,
-    wait_until, with_shell, write_agents,
+    Fake, SECONDARY, SOURCES, SOURCES_WITH_BOARD, TempDir, add_public_connection, check_menu, child, choose, click,
+    close_settings, engine, engine_of, entries, entry, field_focused, field_value, focused, inbox_of_three, key,
+    let_it_save, margin, menu_entries, menu_items, open, open_connection, open_draft, open_workspace, review_changes,
+    row_id, send, setup, shown, start_again, start_in_folder, state_label, subagents_of, tab_to, tabs, tabs_now,
+    ui_state_file, view_card, views_fake, wait_until, with_shell, write_agents, write_in_composer,
 };
 
 #[gpui_kit::test]
@@ -515,39 +515,91 @@ fn a_draft_is_not_kept_and_leaves_the_front_to_its_neighbour(cx: &mut TestAppCon
     assert_eq!(tabs_said(cx, window), ["*acme/widget#1"]);
 }
 
-/// The settings changed: the engine starts again, every tab is still there, and the settings are
-/// open on the same page.
+/// A connection added, then removed: the engine takes both as it runs, and the window goes on as it
+/// was, what its tabs hold unsaved too.
 #[gpui_kit::test]
-fn the_tabs_open_stay_when_the_engine_starts_again(cx: &mut TestAppContext) {
+fn a_change_of_the_connections_keeps_the_tabs_and_what_they_hold(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention), entry(3, Reason::Mention)];
+    write_agents(&dir, &[]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+    let session = start_in_folder(cx, window, &workspace, &dir.0);
+    write_in_composer(cx, window, &workspace, session, "not sent yet");
     with_shell(cx, window, &workspace, |shell, window, cx| {
         shell.open_item_tab(key(1), window, cx);
         shell.open_item_tab(key(3), window, cx);
         shell.activate(0, window, cx);
     });
-    let open = ["*acme/widget#1", "acme/widget#3"];
-    assert_eq!(tabs_said(cx, window), open);
-    click(cx, window, "open-settings");
-    click(cx, window, settings_row("appearance"));
-
+    let open = tabs_said(cx, window);
     let before = engine_of(cx, &workspace);
-    cx.update(|cx| workspace.update(cx, Workspace::restart));
+    let frame = cx.update(|cx| workspace.read(cx).shell().unwrap().entity_id());
+    let as_it_was = |cx: &mut TestAppContext| {
+        assert_eq!(engine_of(cx, &workspace), before, "the engine that ran goes on");
+        assert_eq!(cx.update(|cx| workspace.read(cx).shell().unwrap().entity_id()), frame);
+        assert_eq!(tabs_said(cx, window), open);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(field_value(window, "session-composer"), "not sent yet");
+        })
+        .unwrap();
+    };
+
+    click(cx, window, "open-settings");
+    wait_until(cx, window, |window, _| window.try_find("connections-page").is_some());
+    add_public_connection(cx, window, "example");
     wait_until(cx, window, |_, cx| {
-        workspace
-            .read(cx)
-            .engine()
-            .is_some_and(|engine| Some(Arc::as_ptr(engine) as usize) != before)
+        let status = workspace.read(cx).engine().unwrap().status();
+        status
+            .borrow()
+            .connections
+            .get("example")
+            .is_some_and(|it| it.connected)
     });
-    assert_eq!(settings_title(cx, window).as_deref(), Some("Appearance"));
     close_settings(cx, window);
-    assert_eq!(tabs_said(cx, window), open);
-    // The keys reach the new frame.
-    cx.simulate_keystrokes(window, "ctrl-tab");
-    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
-    assert_eq!(tabs_said(cx, window), ["acme/widget#1", "*acme/widget#3"]);
+    as_it_was(cx);
+
+    click(cx, window, "open-settings");
+    open_connection(cx, window, "example");
+    let items = menu_items(cx, window, "account-more");
+    click(cx, window, items.last().unwrap().1.clone());
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+    wait_until(cx, window, |_, cx| {
+        let status = workspace.read(cx).engine().unwrap().status();
+        !status.borrow().connections.contains_key("example")
+    });
+    close_settings(cx, window);
+    as_it_was(cx);
+}
+
+/// A view's feed removed: its tab closes, as a deleted view's does; the item beside it stays.
+#[gpui_kit::test]
+fn a_view_whose_feed_is_removed_takes_its_tab_with_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), views_fake());
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES_WITH_BOARD));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    with_shell(cx, window, &workspace, |shell, window, cx| {
+        shell.open_item_tab(key(1), window, cx);
+        shell.open_view(ViewId::Board("roadmap".into()), window, cx);
+    });
+    assert_eq!(tabs_said(cx, window), ["acme/widget#1", "*Roadmap"]);
+
+    click(cx, window, "open-settings");
+    open_connection(cx, window, "fake");
+    let items = menu_items(cx, window, "feed-more-roadmap");
+    let remove = items.iter().find(|(label, _)| label.starts_with("Remove")).unwrap();
+    click(cx, window, remove.1.clone());
+    wait_until(cx, window, |window, _| {
+        window.try_find("ok").is_some() || window.try_find("feed-roadmap").is_none()
+    });
+    if shown(cx, window, "ok") {
+        click(cx, window, "ok");
+    }
+    wait_until(cx, window, |window, _| window.try_find("feed-roadmap").is_none());
+    close_settings(cx, window);
+    wait_until(cx, window, |window, _| tabs_now(window).len() == 1);
+    assert_eq!(tabs_said(cx, window), ["*acme/widget#1"]);
 }
 
 /// A sub-agent's session is not in the sessions' list: its tab comes back all the same, named.
@@ -607,34 +659,4 @@ fn the_tabs_open_come_back_with_the_window_and_say_what_the_agents_do(cx: &mut T
     });
     let dot = gpui_kit::ElementId::from("tabs-status-0");
     wait_until(cx, window, |window, _| window.try_find(dot.clone()).is_some());
-}
-
-/// The engine cannot start again on what the settings say now: the settings stay open over the
-/// error, and the tabs wait for an engine that starts.
-#[gpui_kit::test]
-fn the_tabs_open_are_kept_through_an_engine_that_cannot_start(cx: &mut TestAppContext) {
-    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
-    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
-    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    with_shell(cx, window, &workspace, |shell, window, cx| {
-        shell.open_item_tab(key(1), window, cx);
-    });
-    click(cx, window, "open-settings");
-
-    let sources = dir.0.join("sources.toml");
-    std::fs::write(&sources, "[[connection]]\nid = \"x\"\n").unwrap();
-    cx.update(|cx| workspace.update(cx, Workspace::restart));
-    wait_until(cx, window, |_, cx| workspace.read(cx).stopped().is_some());
-    assert!(settings_shown(cx, window), "over the error");
-    let_it_save(cx);
-    let kept = std::fs::read_to_string(ui_state_file(&dir)).unwrap();
-    assert!(kept.contains("kind = \"item\""), "{kept}");
-
-    std::fs::write(&sources, SOURCES).unwrap();
-    cx.update(|cx| workspace.update(cx, Workspace::restart));
-    wait_until(cx, window, |_, cx| workspace.read(cx).shell().is_some());
-    assert!(settings_shown(cx, window), "over the new frame");
-    close_settings(cx, window);
-    assert_eq!(tabs_said(cx, window), ["*acme/widget#1"]);
 }

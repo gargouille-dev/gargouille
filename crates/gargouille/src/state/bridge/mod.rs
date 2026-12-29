@@ -128,6 +128,12 @@ pub enum Ask {
 
 impl gpui_kit::EventEmitter<Interrupt> for Bridge {}
 
+/// The engine's connections changed, or one was tried: what a connection could not give, another may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConnectionsChanged;
+
+impl gpui_kit::EventEmitter<ConnectionsChanged> for Bridge {}
+
 impl std::fmt::Debug for Bridge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Bridge")
@@ -220,7 +226,7 @@ impl Bridge {
         })
         .detach();
         self.open_views.insert(id.clone(), model.downgrade());
-        // Asked now: the task holds the answer, never the engine (a restart waits for no read).
+        // Asked now: the task holds the answer, never the engine.
         let read = self.engine.round(RoundQuery {
             view_rows: vec![id],
             ..RoundQuery::default()
@@ -257,7 +263,7 @@ impl Bridge {
         let model = cx.new(|_| LiveQuery::new(query.clone(), agent_sorted));
         self.searches.retain(|search| search.upgrade().is_some());
         self.searches.push(model.downgrade());
-        // Asked now: the task holds the answer, never the engine (a restart waits for no read).
+        // Asked now: the task holds the answer, never the engine.
         let read = self.engine.round(RoundQuery {
             searches: vec![query],
             ..RoundQuery::default()
@@ -392,18 +398,16 @@ impl Bridge {
         .detach();
         self.items.insert(key.clone(), model.downgrade());
 
-        // Both asked now: the task holds their answers, never the engine, so a restart waits for
-        // no source read (#847). The round reads what is stored; the details read from the source
-        // come back as a change, applied in their own round.
+        // The round reads what is stored; the details read from the source come back as a change,
+        // applied in their own round.
         let read = self.engine.round(RoundQuery {
-            items: vec![key.clone()],
+            items: vec![key],
             ..RoundQuery::default()
         });
-        let refreshed = self.engine.refresh_details(key);
         let weak = model.downgrade();
-        // One-shot: it ends with its answers, and does nothing once the model is gone.
+        // One-shot: it ends with its answer, and does nothing once the model is gone.
         #[allow(clippy::disallowed_methods, reason = "one-shot read; the model holds no task")]
-        cx.spawn(async move |bridge, cx| {
+        cx.spawn(async move |_, cx| {
             let read = read.await;
             let _ = weak.update(cx, |model, cx| match read {
                 Ok(round) => {
@@ -413,6 +417,19 @@ impl Bridge {
                 }
                 Err(error) => model.set_error(Some(error.to_string().into()), cx),
             });
+        })
+        .detach();
+        self.read_details(&model, cx);
+        model
+    }
+
+    /// Reads the details of `model`'s item from its source; it says so once they are applied, or
+    /// why they could not be read. The task holds the answer, never the engine.
+    fn read_details(&self, model: &Entity<ItemModel>, cx: &mut Context<Self>) {
+        let refreshed = self.engine.refresh_details(model.read(cx).key().clone());
+        let weak = model.downgrade();
+        #[allow(clippy::disallowed_methods, reason = "one-shot read; the model holds no task")]
+        cx.spawn(async move |bridge, cx| {
             // The fresh details arrive as a change, through the bridge: fresh once it is applied.
             let refreshed = refreshed.await;
             if let Ok(settled) = bridge.update(cx, |bridge, _| bridge.settled()) {
@@ -423,7 +440,6 @@ impl Bridge {
             });
         })
         .detach();
-        model
     }
 
     /// How many requests of the agents wait for the user.
