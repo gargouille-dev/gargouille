@@ -528,8 +528,6 @@ fn once_the_engine_stopped_its_providers_say_so() {
     let providers = engine.providers();
     assert_eq!(block_on(providers.list()).unwrap(), []);
 
-    let released = engine.released();
     drop(engine);
-    block_on(released);
     assert!(matches!(block_on(providers.list()), Err(Error::Stopped)));
 }

@@ -25,7 +25,7 @@
 //! read of the store. The [`revision`](ReferenceResolver::revision) changes when the context
 //! does, or when items are learned or forgotten (a reference's likeliest item may be another
 //! now), and every window is drawn again so texts are marked again. Revisions come from one
-//! counter for the process, so the resolver of an engine started again never repeats one.
+//! counter for the process, so two resolvers never have the same.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -235,6 +235,11 @@ impl LiveItems {
     /// `key` was asked for but is not read: it may be asked for again at once.
     pub(super) fn forget_asked(&self, key: &ItemKey) {
         self.asked.borrow_mut().remove(key);
+    }
+
+    /// Any item not held may be asked for again at once: who can read it changed.
+    pub(super) fn forget_all_asked(&self) {
+        self.asked.borrow_mut().clear();
     }
 
     /// The inbox group `key` is in, and whether it is marked done; `None` when the inbox does not

@@ -16,11 +16,11 @@ use gargouille_model::agent::SessionKey;
 use gpui_kit::{App, Context, SharedString, Task, WeakEntity};
 
 use super::super::LiveQuery;
-use super::Bridge;
 use super::changes::{
     OpenSession, SessionRead, fetched_reads, items_outside, open_item_reads, session_reads, stack_reads,
     subagent_reads, touches_inbox, touches_references, touches_views_any,
 };
+use super::{Bridge, ConnectionsChanged};
 
 /// Applies the engine's changes, a batch at a time; reads the window of a session opened
 /// (`woken`) in the same task, so that no change is applied before it, nor missed.
@@ -120,6 +120,9 @@ pub(super) fn follow_changes(
                 bridge.refresh_git(&touched, missed, cx);
                 bridge.refresh_reviews(&touched, missed, cx);
                 bridge.refresh_repository_choices(&touched, missed, cx);
+                if missed || touched.iter().any(|change| change.entity == Changed::Connections) {
+                    bridge.connections_changed(cx);
+                }
             });
             if applied.is_err() {
                 return;
@@ -478,10 +481,30 @@ impl Bridge {
         }
     }
 
-    /// The repositories a new session can work in, while shown, read again when the clones found
-    /// changed (whatever changed, when changes were `missed`).
+    /// The connections changed, or one was tried: what could not be had through them is asked for
+    /// again, the items named that nobody held, the open ones whose details could not be read and the
+    /// reviews whose changes could not.
+    fn connections_changed(&mut self, cx: &mut Context<Self>) {
+        self.connections += 1;
+        self.live.forget_all_asked();
+        // An item is asked for as it is drawn.
+        cx.refresh_windows();
+        for model in self.items.values().filter_map(WeakEntity::upgrade) {
+            if model.read(cx).error().is_some() {
+                self.read_details(&model, cx);
+            }
+        }
+        for model in self.reviews.values().filter_map(WeakEntity::upgrade) {
+            model.update(cx, |model, cx| model.connections_changed(cx));
+        }
+        cx.emit(ConnectionsChanged);
+    }
+
+    /// The repositories a new session can work in, while shown, read again when the clones found or
+    /// the connections changed (whatever changed, when changes were `missed`).
     fn refresh_repository_choices(&self, touched: &[Change], missed: bool, cx: &mut Context<Self>) {
-        if (missed || touched.iter().any(|change| change.entity == Changed::LocalClones))
+        let lists = |change: &Change| matches!(change.entity, Changed::LocalClones | Changed::Connections);
+        if (missed || touched.iter().any(lists))
             && let Some(choices) = self.repository_choices.upgrade()
         {
             choices.update(cx, |choices, cx| choices.refresh(cx));

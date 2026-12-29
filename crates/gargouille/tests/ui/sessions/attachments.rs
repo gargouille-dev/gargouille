@@ -12,9 +12,9 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, Window};
 
 use super::entry_seq;
 use crate::support::{
-    Fake, PICTURE, SOURCES, TempDir, child_of, click, draft_with_chosen, engine_of, entry, focused, key,
-    open_workspace, painted, preview_caption, prompts_received, row_id, send, send_draft, session_model, setup,
-    start_in_folder, wait_for_preview, wait_until, write_agents,
+    Fake, PICTURE, SOURCES, TempDir, child_of, click, draft_with_chosen, entry, focused, key, open_workspace, painted,
+    preview_caption, prompts_received, row_id, send, send_draft, session_model, setup, start_again, start_in_folder,
+    wait_for_preview, wait_until, write_agents,
 };
 
 /// A PNG the kit's stories show.
@@ -186,12 +186,7 @@ fn a_pasted_image_goes_as_an_image_block_and_shows_in_the_transcript_after_a_res
     });
 
     // Gargouille started again: the message still shows what it sent.
-    let before = engine_of(cx, &workspace);
-    cx.update(|cx| workspace.update(cx, |workspace, cx| workspace.restart(cx)));
-    wait_until(cx, window, |_, cx| {
-        workspace.read(cx).engine().map(|engine| Arc::as_ptr(engine) as usize) != before
-            && workspace.read(cx).shell().is_some()
-    });
+    let (window, workspace) = start_again(cx, window, workspace, setup(&dir, &Arc::new(Fake::default()), SOURCES));
     cx.update_window(window, |_, window, cx| {
         let shell = workspace.read(cx).shell().unwrap().clone();
         shell.update(cx, |shell, cx| shell.open_session(key, window, cx));

@@ -26,9 +26,10 @@ mod updates;
 mod views;
 
 pub(crate) use self::agents::{AgentCheck, AgentsStore, Unwritten};
+pub(crate) use self::bridge::ConnectionsChanged;
 pub use self::bridge::{Ask, Bridge, Interrupt, PER_ROUND, QUIET, SyncStatus};
 pub use self::clones::{ChoicesRead, RepositoryChoices};
-pub(crate) use self::connections::{AccountCheck, ConnectionsStore, EngineFilesChanged, TokenKept};
+pub(crate) use self::connections::{AccountCheck, ConnectionsStore, SourcesUntaken, TokenKept};
 pub use self::engine_runner::EngineRunner;
 pub use self::errors::{explain, explain_git};
 pub use self::git::{DiffPair, DiffRead, FileChange};

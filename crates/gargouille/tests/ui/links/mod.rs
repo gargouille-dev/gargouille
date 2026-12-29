@@ -12,9 +12,9 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, Window};
 
 use crate::support::{
-    Fake, SOURCES, TempDir, child_of, chip_in, chip_of, click, close_menu, comment_saying, engine, engine_of, entry,
-    group, key, margin, open_menu, open_workspace, press, row_id, send, setup, start_in_folder, tab_to, tabs,
-    wait_until, wait_with_clock, write_agents, write_in_composer,
+    Fake, SOURCES, TempDir, add_public_connection, child_of, chip_in, chip_of, click, close_menu, comment_saying,
+    engine, entry, group, key, margin, open_menu, open_workspace, press, row_id, send, setup, start_in_folder, tab_to,
+    tabs, wait_until, wait_with_clock, write_agents, write_in_composer,
 };
 
 /// Right-clicks the chip of `reference` and chooses `label` in its menu.
@@ -556,7 +556,6 @@ fn texts_are_marked_again_when_a_project_or_a_connection_is_added(cx: &mut TestA
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
     let setup = setup(&dir, &fake, SOURCES);
-    let sources = setup.sources.clone();
     let (window, workspace) = open_workspace(cx, setup);
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     let revision = |cx: &mut TestAppContext| cx.update(|cx| gargouille_ui::live::references_revision(cx));
@@ -584,15 +583,13 @@ fn texts_are_marked_again_when_a_project_or_a_connection_is_added(cx: &mut TestA
     });
     let second = revision(cx);
 
-    // A connection added: the engine starts again, on a resolver of its own.
-    std::fs::write(
-        &sources,
-        format!("{SOURCES}\n[[connection]]\nid = \"other\"\nkind = \"fake\"\nurl = \"https://example.org\"\nauth = \"none\"\n"),
-    )
-    .unwrap();
-    let before = engine_of(cx, &workspace);
-    workspace.update(cx, |workspace, cx| workspace.restart(cx));
-    assert_ne!(engine_of(cx, &workspace), before, "restarted");
+    // A connection added.
+    click(cx, window, "open-settings");
+    wait_until(cx, window, |window, _| window.try_find("connections-page").is_some());
+    add_public_connection(cx, window, "example");
+    wait_until(cx, window, |_, cx| {
+        gargouille_ui::live::references_revision(cx) != second
+    });
     let third = revision(cx);
     assert_ne!(third, second, "texts are marked again with the new connection");
     assert_ne!(third, first);

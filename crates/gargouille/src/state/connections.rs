@@ -1,13 +1,16 @@
 //! What Gargouille knows of the connections: `sources.toml` (them and their feeds), which of their
 //! tokens the keychain holds, who each token signs in as, and what the running engine says of
-//! them. A change is written to the file or the keychain, then the engine has to start again on it
-//! ([`EngineFilesChanged`]).
+//! them. A change is written to the file or the keychain, then the running engine takes it
+//! ([`Engine::set_sources`], [`Engine::token_changed`]); when none runs, one is to be tried on it
+//! ([`SourcesUntaken`]).
 //!
 //! It knows no window: what goes wrong is what a change returns, for its caller to say.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use futures::FutureExt as _;
+use futures::future::{LocalBoxFuture, Shared};
 use gargouille_engine::{
     ConnectionCheck, ConnectionStatus, Engine, Handle, NewConnection, SourcesConfig, SourcesFile, account,
 };
@@ -40,9 +43,13 @@ pub(crate) enum AccountCheck {
     Failed(SharedString),
 }
 
-/// What the engine starts on changed (`sources.toml`, a token): it has to start again to read it.
+/// The connections changed and no engine runs to take them: it could not start on what the files
+/// said, and may on what they say now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EngineFilesChanged;
+pub(crate) struct SourcesUntaken;
+
+/// Resolves once the engine took the changes given to it, for all who wait.
+type Taken = Shared<LocalBoxFuture<'static, ()>>;
 
 /// The connections and their feeds, shared by the settings' pages and the window's frame.
 pub struct ConnectionsStore {
@@ -57,6 +64,11 @@ pub struct ConnectionsStore {
     bridge: Option<Entity<Bridge>>,
     /// Who each connection's token belongs to, asked to the running engine.
     checks: HashMap<String, AccountCheck>,
+    /// The last changes, being taken by the engine: what is asked of it meanwhile waits for them, or
+    /// it would be answered by the connection as it was.
+    taken: Taken,
+    /// Waiting for them, to say so when the engine does not take one.
+    taking: Option<Task<()>>,
     /// The checks in flight, by connection; a new one replaces (cancels) the last.
     checking: HashMap<String, Task<()>>,
     /// Looking up which tokens are stored.
@@ -68,7 +80,7 @@ pub struct ConnectionsStore {
     status_changes: Option<Subscription>,
 }
 
-impl EventEmitter<EngineFilesChanged> for ConnectionsStore {}
+impl EventEmitter<SourcesUntaken> for ConnectionsStore {}
 
 impl std::fmt::Debug for ConnectionsStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -87,6 +99,8 @@ impl ConnectionsStore {
             tokens: HashMap::new(),
             write_tokens: HashSet::new(),
             bridge: None,
+            taken: nothing_taken(),
+            taking: None,
             checks: HashMap::new(),
             checking: HashMap::new(),
             lookup: None,
@@ -97,8 +111,8 @@ impl ConnectionsStore {
         store
     }
 
-    /// The engine started (`bridge` is on it), or stopped. It reads `sources.toml` as it starts: so
-    /// does the store. What was asked of the last one goes.
+    /// The engine started (`bridge` is on it), or was let go of. It reads `sources.toml` as it starts:
+    /// so does the store. What was asked of it goes with it.
     pub(crate) fn set_engine(&mut self, bridge: Option<Entity<Bridge>>, cx: &mut Context<Self>) {
         self.bridge = bridge;
         if self.bridge.is_some() {
@@ -114,6 +128,8 @@ impl ConnectionsStore {
             .status(cx)
             .cloned()
             .map(|status| cx.observe(&status, |_, _, cx| cx.notify()));
+        self.taken = nothing_taken();
+        self.taking = None;
         self.checks.clear();
         self.checking.clear();
         cx.notify();
@@ -261,10 +277,45 @@ impl ConnectionsStore {
         }));
     }
 
-    /// `sources.toml` or a token changed: read again, and the engine is to start again on them.
-    fn changed(&mut self, cx: &mut Context<Self>) {
+    /// `sources.toml` changed, or a token `of` a connection: read again, and taken by the engine. Who
+    /// a connection that changed signs in as is to be asked again.
+    fn changed(&mut self, of: Option<&str>, cx: &mut Context<Self>) {
+        let before = self.all().to_vec();
         self.reload(cx);
-        cx.emit(EngineFilesChanged);
+        let unchanged: HashSet<String> = before
+            .iter()
+            .filter(|was| of != Some(was.id.as_str()) && self.get(&was.id).is_some_and(|now| now.connects_as(was)))
+            .map(|was| was.id.clone())
+            .collect();
+        self.checks.retain(|id, _| unchanged.contains(id));
+        self.checking.retain(|id, _| unchanged.contains(id));
+        let Some(engine) = self.engine(cx) else {
+            cx.emit(SourcesUntaken);
+            return;
+        };
+        // Both given now, in the order of the changes. A file that cannot be read changes nothing:
+        // the engine goes on with what it said last.
+        let given = [
+            self.sources
+                .as_ref()
+                .ok()
+                .map(|sources| engine.set_sources(sources.clone())),
+            of.map(|id| engine.token_changed(id.to_owned())),
+        ];
+        let before = self.taken.clone();
+        self.taken = async move {
+            before.await;
+            for given in given.into_iter().flatten() {
+                if let Err(error) = given.await {
+                    tracing::warn!("the engine did not take the connections: {error}");
+                }
+            }
+        }
+        .boxed_local()
+        .shared();
+        // The one it replaces waited for those before, as it does.
+        let taken = self.taken.clone();
+        self.taking = Some(cx.spawn(async move |_, _| taken.await));
     }
 
     // Asking who the tokens belong to.
@@ -277,9 +328,12 @@ impl ConnectionsStore {
             cx.notify();
             return;
         };
-        let call = engine.account(id.to_owned());
-        let key = id.to_owned();
+        let (key, taken) = (id.to_owned(), self.taken.clone());
         let task = cx.spawn(async move |store, cx| {
+            taken.await;
+            let call = engine.account(key.clone());
+            // The answer only: nothing here keeps the engine.
+            drop(engine);
             let outcome = call.await;
             let _ = store.update(cx, |store, cx| {
                 let check = match outcome {
@@ -308,8 +362,8 @@ impl ConnectionsStore {
         cx.notify();
     }
 
-    /// Asks who each connection with a token (or `only` this one) signs in as, once per engine: what
-    /// shows the login and whether it can act asks for it.
+    /// Asks who each connection with a token (or `only` this one) signs in as, once, and again after it
+    /// changed: what shows the login and whether it can act asks for it.
     pub(crate) fn check_once(&mut self, only: Option<&str>, cx: &mut Context<Self>) {
         if self.bridge.is_none() {
             return;
@@ -349,7 +403,7 @@ impl ConnectionsStore {
 
     // Changing them.
 
-    /// Changes `sources.toml` with `change` and saves it; the engine is to start again on it.
+    /// Changes `sources.toml` with `change` and saves it; the engine takes it.
     ///
     /// # Errors
     ///
@@ -365,7 +419,7 @@ impl ConnectionsStore {
             Ok(changed)
         });
         let changed = changed.map_err(|error| SharedString::from(error.to_string()))?;
-        self.changed(cx);
+        self.changed(None, cx);
         Ok(changed)
     }
 
@@ -424,8 +478,7 @@ impl ConnectionsStore {
         )
     }
 
-    /// Keeps `token` as connection `id`'s, the one it reads with or acts with; the engine is to
-    /// start again on it.
+    /// Keeps `token` as connection `id`'s, the one it reads with or acts with; the engine takes it.
     pub(crate) fn keep_token(&mut self, id: &str, usage: TokenUse, token: String, cx: &mut Context<Self>) -> Changing {
         let vault = Arc::clone(&self.setup.vault);
         let of = id.to_owned();
@@ -440,7 +493,7 @@ impl ConnectionsStore {
                 off_the_ui(&vault, move |vault| vault.set(name, token))
                     .await
                     .map_err(|error| keychain("settings.error.keychain", &error))?;
-                store.update(cx, Self::changed);
+                store.update(cx, |store, cx| store.changed(Some(&of), cx));
                 Ok(())
             },
             cx,
@@ -479,19 +532,19 @@ impl ConnectionsStore {
     /// Removes connection `id`'s write token: it acts with its read token again.
     pub(crate) fn remove_write_token(&mut self, id: &str, cx: &mut Context<Self>) -> Changing {
         let vault = Arc::clone(&self.setup.vault);
-        let name = account(id, TokenUse::Write);
+        let (of, name) = (id.to_owned(), account(id, TokenUse::Write));
         self.in_turn(
             id,
             async move |store, cx| {
                 let asked = name.clone();
                 if off_the_ui(&vault, move |vault| vault.has(asked)).await == Ok(false) {
-                    // Gone already: nothing to start again for.
+                    // Gone already: nothing changes.
                     return Ok(());
                 }
                 off_the_ui(&vault, move |vault| vault.delete(name))
                     .await
                     .map_err(|error| keychain("settings.error.token_left", &error))?;
-                store.update(cx, Self::changed);
+                store.update(cx, |store, cx| store.changed(Some(&of), cx));
                 Ok(())
             },
             cx,
@@ -522,6 +575,11 @@ impl ConnectionsStore {
     pub(crate) fn remove_feed(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), SharedString> {
         self.change(|file| file.remove_feed(id), cx).map(drop)
     }
+}
+
+/// No change is being taken.
+fn nothing_taken() -> Taken {
+    std::future::ready(()).boxed_local().shared()
 }
 
 /// What `setup`'s `sources.toml` says, or why it cannot be read.
@@ -563,9 +621,9 @@ mod tests {
         folder: PathBuf,
         vault: Arc<Memory>,
         store: Entity<ConnectionsStore>,
-        /// How many times the engine was to start again.
-        restarts: Rc<Cell<usize>>,
-        _restarts: Subscription,
+        /// How many times no engine took a change.
+        untaken: Rc<Cell<usize>>,
+        _untaken: Subscription,
     }
 
     impl Drop for Fixture {
@@ -584,16 +642,16 @@ mod tests {
             let vault = Arc::new(Memory::default());
             let setup = Arc::new(setup(&folder, &vault));
             let store = cx.new(|cx| ConnectionsStore::new(setup, cx));
-            let restarts = Rc::new(Cell::new(0));
-            let counted = Rc::clone(&restarts);
+            let untaken = Rc::new(Cell::new(0));
+            let counted = Rc::clone(&untaken);
             let subscription =
-                cx.update(|cx| cx.subscribe(&store, move |_, EngineFilesChanged, _| counted.set(counted.get() + 1)));
+                cx.update(|cx| cx.subscribe(&store, move |_, SourcesUntaken, _| counted.set(counted.get() + 1)));
             Self {
                 folder,
                 vault,
                 store,
-                restarts,
-                _restarts: subscription,
+                untaken,
+                _untaken: subscription,
             }
         }
 
@@ -634,12 +692,12 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn a_connection_added_has_its_token_kept_and_the_engine_starts_again(cx: &mut TestAppContext) {
+    async fn a_connection_added_has_its_token_kept_and_an_engine_is_to_be_tried(cx: &mut TestAppContext) {
         let connections = Fixture::new("added", cx);
         assert_eq!(connections.add("s3cret", cx).await, Ok(()));
         cx.run_until_parked();
         assert_eq!(connections.kept(), [Some("s3cret".into()), None]);
-        assert_eq!(connections.restarts.get(), 1);
+        assert_eq!(connections.untaken.get(), 1);
         connections
             .store
             .read_with(cx, |store, _| assert!(store.get("forge").is_some()));
@@ -652,7 +710,7 @@ mod tests {
         assert!(connections.add("second", cx).await.is_err());
         cx.run_until_parked();
         assert_eq!(connections.kept(), [Some("first".into()), None]);
-        assert_eq!(connections.restarts.get(), 1, "nothing changed");
+        assert_eq!(connections.untaken.get(), 1, "nothing changed");
     }
 
     #[gpui_kit::test]
@@ -688,7 +746,7 @@ mod tests {
         connections.keep(TokenUse::Write, "write", cx).await.unwrap();
         cx.run_until_parked();
         assert_eq!(connections.kept(), [Some("second".into()), Some("write".into())]);
-        assert_eq!(connections.restarts.get(), 3, "the engine reads each");
+        assert_eq!(connections.untaken.get(), 3, "an engine is to be tried on each");
     }
 
     /// The keychain is slow to remove the first one's token: the second one's stays.
@@ -752,9 +810,66 @@ mod tests {
         });
     }
 
+    /// The running engine takes each change, and who a token signs in as is asked of the connection
+    /// as it is then: what was said of the last token goes.
     #[gpui_kit::test]
-    fn an_engine_started_again_has_the_connections_of_the_file(cx: &mut TestAppContext) {
-        let connections = Fixture::new("restarted", cx);
+    async fn the_engine_that_runs_takes_what_changes(cx: &mut TestAppContext) {
+        let connections = Fixture::new("taken", cx);
+        let engine = engine(&connections.folder, &connections.vault);
+        let bridge = cx.update(|cx| Bridge::new(Arc::clone(&engine), cx));
+        connections
+            .store
+            .update(cx, |store, cx| store.set_engine(Some(bridge), cx));
+        let taken = async |cx: &mut TestAppContext| {
+            let taken = connections.store.read_with(cx, |store, _| store.taken.clone());
+            taken.await;
+            engine.connections().into_iter().map(|it| it.id).collect::<Vec<_>>()
+        };
+
+        connections.add("read", cx).await.unwrap();
+        assert_eq!(taken(cx).await, ["forge"]);
+        let checked = |cx: &TestAppContext| {
+            connections
+                .store
+                .read_with(cx, |store, _| store.check_of("forge").is_some())
+        };
+        connections
+            .store
+            .update(cx, |store, cx| store.check_once(Some("forge"), cx));
+        assert!(checked(cx));
+        connections.keep(TokenUse::Read, "other", cx).await.unwrap();
+        assert!(!checked(cx), "to be asked again");
+        connections.remove(cx).await.unwrap();
+        assert_eq!(taken(cx).await, Vec::<String>::new());
+        assert_eq!(connections.untaken.get(), 0);
+    }
+
+    /// A default view hidden connects nothing again: who the token signs in as stays known. And each
+    /// change is followed to its end, whoever asks.
+    #[gpui_kit::test]
+    async fn a_view_hidden_asks_nobody_again(cx: &mut TestAppContext) {
+        let connections = Fixture::new("hidden", cx);
+        connections.add("read", cx).await.unwrap();
+        let bridge = cx.update(|cx| Bridge::new(engine(&connections.folder, &connections.vault), cx));
+        connections.store.update(cx, |store, cx| {
+            store.set_engine(Some(bridge), cx);
+            store.check_once(Some("forge"), cx);
+            store.set_view_hidden("forge", "mine", true, cx).unwrap();
+            assert!(store.check_of("forge").is_some());
+        });
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if connections.store.read_with(cx, |store, _| store.taken.peek().is_some()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("nobody waited for the engine to take it");
+    }
+
+    #[gpui_kit::test]
+    fn an_engine_started_has_the_connections_of_the_file(cx: &mut TestAppContext) {
+        let connections = Fixture::new("started", cx);
         std::fs::write(
             connections.folder.join("sources.toml"),
             "version = 1\n\n[[connection]]\nid = \"by-hand\"\nkind = \"github\"\nurl = \"https://github.example.com\"\nauth = \"none\"\n",
@@ -779,7 +894,7 @@ mod tests {
             .update(cx, |store, cx| store.remove_write_token("forge", cx));
         assert!(removed.await.is_err_and(|why| why.contains("locked")));
         cx.run_until_parked();
-        assert_eq!(connections.restarts.get(), 2, "only as they were kept");
+        assert_eq!(connections.untaken.get(), 2, "only as they were kept");
     }
 
     #[gpui_kit::test]
@@ -792,7 +907,7 @@ mod tests {
             .store
             .read_with(cx, |store, _| assert!(store.get("forge").is_some(), "as last read"));
         cx.run_until_parked();
-        assert_eq!(connections.restarts.get(), 1);
+        assert_eq!(connections.untaken.get(), 1);
         assert!(connections.kept()[0].is_some());
     }
 }

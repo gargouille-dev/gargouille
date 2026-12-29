@@ -184,7 +184,7 @@ fn previewed(shown: Shown) -> PreviewImage {
             // The button under these words is what loads it.
             Some(ImageLoad::Waiting(_)) => ImageLoad::Waiting(text("image.preview.elsewhere")),
             Some(load) => load,
-            // The engine starts again: its images come back with it.
+            // No engine runs any more: Gargouille quits.
             None => loading(),
         },
         move |size, window, cx| images(cx)?.pixels(&pixels, size, window, cx),

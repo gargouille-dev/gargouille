@@ -11,8 +11,8 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Pixels, Role, TestAppContext};
 use crate::support::{
     FIRST_COMMIT, Fake, HEAD_COMMIT, SOURCES, TempDir, actionable_details, click, comment_written, dialog_action,
     engine, entry, forge_actions, header_in_view, key, long_file, open, open_review_with, open_workspace, painted,
-    performed, prompts_received, review_changes, review_part, review_states, row_id, said, setup, tab_to, tabs,
-    view_entry, view_row, wait_until, write_agents,
+    performed, prompts_received, review_changes, review_part, review_states, row_id, said, settle, setup, tab_to, tabs,
+    view_entry, view_row, wait_until, with_shell, write_agents,
 };
 
 /// Types `text` into the text area labelled `label`.
@@ -1050,4 +1050,41 @@ fn finish_review_offers_only_the_verdicts_its_source_does(cx: &mut TestAppContex
     });
     // The fake source offers an approval only.
     assert_eq!(verdicts, ["Approve"]);
+}
+
+/// Opens a review its source refuses, corrects its connection, and waits until it is read; `late`:
+/// the refusal comes after the correction, asked with the token of before.
+fn corrects_the_connection_of_a_review(cx: &mut TestAppContext, late: bool) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.changes.lock().unwrap() = Some(review_changes());
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    fake.refuse_changes.store(true, Ordering::SeqCst);
+    let (go_on, held) = futures::channel::oneshot::channel();
+    *fake.held_changes.lock().unwrap() = late.then_some(held);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    with_shell(cx, window, &workspace, |shell, window, cx| {
+        shell.open_review(key(1), window, cx);
+    });
+    if late {
+        wait_until(cx, window, |_, _| !fake.changes_read.lock().unwrap().is_empty());
+    } else {
+        wait_until(cx, window, |window, _| window.try_find("review-failed").is_some());
+    }
+
+    fake.refuse_changes.store(false, Ordering::SeqCst);
+    futures::executor::block_on(engine(cx, &workspace).token_changed("fake".into())).unwrap();
+    settle(cx);
+    drop(go_on);
+    wait_until(cx, window, |window, _| window.try_find("review-changes").is_some());
+}
+
+#[gpui_kit::test]
+fn a_review_that_could_not_be_read_is_once_its_connection_changes(cx: &mut TestAppContext) {
+    corrects_the_connection_of_a_review(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_review_refused_as_its_connection_changes_is_read_again(cx: &mut TestAppContext) {
+    corrects_the_connection_of_a_review(cx, true);
 }

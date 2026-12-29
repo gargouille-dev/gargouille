@@ -407,14 +407,15 @@ impl Connector for FakeConnector {
         range: &'a gargouille_model::ChangeRange,
     ) -> BoxFuture<'a, gargouille_source::Result<gargouille_model::Changes>> {
         self.0.changes_read.lock().unwrap().push(range.clone());
-        if self.0.refuse_changes.load(Ordering::SeqCst) {
-            return Box::pin(async { Err(gargouille_source::Error::Other("the forge is down".into())) });
-        }
+        let refused = self.0.refuse_changes.load(Ordering::SeqCst);
         let changes = self.0.changes.lock().unwrap().clone();
         let held = self.0.held_changes.lock().unwrap().take();
         Box::pin(async move {
             if let Some(held) = held {
                 let _ = held.await;
+            }
+            if refused {
+                return Err(gargouille_source::Error::Other("the forge is down".into()));
             }
             let changes = changes.ok_or(gargouille_source::Error::Unsupported)?;
             // A commit the change no longer has, as the forges answer.

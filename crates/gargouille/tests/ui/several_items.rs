@@ -12,11 +12,11 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext};
 
 use crate::support::{
     Fake, SECONDARY, SOURCES, TempDir, child_of, chip_of, chosen_in_inbox, click, click_labelled, click_with,
-    close_settings, draft_text, draft_with_chosen, engine, engine_of, entry, field_focused, in_margin, inbox_of_three,
-    key, link_id, link_row, linked_details, links_of, numbers, open_pull_request_tab, open_views, open_views_after,
+    close_settings, draft_text, draft_with_chosen, engine, entry, field_focused, in_margin, inbox_of_three, key,
+    link_id, link_row, linked_details, links_of, numbers, open_pull_request_tab, open_views, open_views_after,
     open_workspace, painted, palette_find, palette_rows, press, row_id, said_label, secondary_key, send, send_draft,
-    send_from_start, session_model, settings_row, setup, shown_menu, tab_to, tabs, user_messages, view_entry, view_row,
-    views_fake, wait_until, wait_with_clock, write_agents, write_first_message, write_in,
+    send_from_start, session_model, settings_row, setup, shown_menu, start_again, tab_to, tabs, user_messages,
+    view_entry, view_row, views_fake, wait_until, wait_with_clock, write_agents, write_first_message, write_in,
 };
 
 #[gpui_kit::test]
@@ -750,12 +750,7 @@ fn a_chip_removed_unlinks_its_item_and_stays_removed_after_a_restart(cx: &mut Te
     });
 
     // Gargouille started again: the session's start still leaves it out.
-    let before = engine_of(cx, &workspace);
-    cx.update(|cx| workspace.update(cx, |workspace, cx| workspace.restart(cx)));
-    wait_until(cx, window, |_, cx| {
-        workspace.read(cx).engine().map(|engine| Arc::as_ptr(engine) as usize) != before
-            && workspace.read(cx).shell().is_some()
-    });
+    let (window, workspace) = start_again(cx, window, workspace, setup(&dir, &Arc::new(Fake::default()), SOURCES));
     cx.update_window(window, |_, window, cx| {
         let shell = workspace.read(cx).shell().unwrap().clone();
         shell.update(cx, |shell, cx| shell.open_session(session, window, cx));

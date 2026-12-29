@@ -3,14 +3,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gargouille::Workspace;
 use gargouille_model::Reason;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, Window};
 
 use crate::support::{
-    Fake, SECONDARY, SOURCES, TempDir, background, child, click, entry, field_focused, key, open_with_palette,
-    open_workspace, palette_find, palette_keys, palette_open, palette_rows, place, row_id, setup, tabs, wait_until,
+    Fake, SECONDARY, SOURCES, TempDir, child, click, entry, field_focused, key, open_with_palette, open_workspace,
+    palette_find, palette_keys, palette_open, palette_rows, place, row_id, setup, start_again, tabs, wait_until,
     weak_engine,
 };
 
@@ -573,19 +572,13 @@ fn nothing_typed_the_palette_lists_the_items_opened_lately_first_and_keeps_them_
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
     cx.run_until_parked();
 
-    // A new engine reads them back; the palette let go of the old one.
+    // Gargouille started again reads them back; the palette let go of the old engine.
     let old = weak_engine(cx, &workspace);
-    cx.update(|cx| workspace.update(cx, Workspace::restart));
+    let (window, _workspace) = start_again(cx, window, workspace, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| {
         window.try_find(child("palette", "field")).is_some() && window.try_find(row_id(3)).is_some()
     });
     assert!(old.upgrade().is_none(), "the old engine is let go of");
-    let background = background(cx);
-    assert_eq!(
-        cx.update(|cx| background.read(cx).runner().read(cx).started_over_a_running_engine()),
-        0,
-        "let go of before the new one started, not given up on"
-    );
     palette_find(cx, window, "");
     wait_until(cx, window, |window, _| {
         palette_rows(window, "recent") == ["acme/widget#1, Change 1", "acme/widget#2, Change 2"]

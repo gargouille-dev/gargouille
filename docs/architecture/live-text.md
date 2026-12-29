@@ -18,8 +18,8 @@ Read this to work on live item chips and references in text, Markdown images, or
   suggestion put in the composer, a linked item, a session's title) is written by its source
   (`Engine::reference`), never in a notation of the app's own, so it reads back as the same
   item. The resolver's revision changes when the context or the items known change (every
-  window is drawn again, so texts are marked again), and comes from one counter, so an engine
-  started again (a connection added) never repeats one.
+  window is drawn again, so texts are marked again), and comes from one counter, so two resolvers
+  never have the same.
 
 - **A link in a text keeps what it points at** (#1085). The chip made from one asks
   `ReferenceResolver::link` while it draws, with the link as written: the `ItemLink` its source

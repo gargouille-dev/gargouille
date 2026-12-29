@@ -52,7 +52,15 @@ fn a_feed_added_in_the_settings_is_saved_with_its_settings(cx: &mut TestAppConte
     })
     .unwrap();
     cx.run_until_parked();
-    assert_ne!(engine_of(cx, &workspace), before, "the main window reads the new feed");
+    wait_until(cx, window, |_, cx| {
+        let status = workspace.read(cx).engine().unwrap().status();
+        status
+            .borrow()
+            .feeds
+            .get("team-inbox")
+            .is_some_and(|feed| feed.polls > 0)
+    });
+    assert_eq!(engine_of(cx, &workspace), before, "read by the engine that ran");
 }
 
 /// The fake source with GitHub's feeds and their options: the dialog offers what GitHub

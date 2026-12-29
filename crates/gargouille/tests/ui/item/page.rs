@@ -1,6 +1,7 @@
 //! An item's tab as a page: the conversation in the reading column, the item in the margin (#269).
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use gargouille::{Setup, Workspace};
@@ -12,8 +13,9 @@ use crate::support::{
     Fake, NO_PLACE, SECONDARY, SOURCES, TempDir, checked_items, child, child_of, choose_in_menu, click, close_menu,
     engine, entry, field_value, focused, groups, in_margin, key, labels, link_of, link_row, linked_details, links_of,
     margin, menu_items, open, open_from_its_row, open_items, open_items_with, open_workspace, painted, panel_shown,
-    rail_selected, row_id, send, session_model, session_starts, settings_row, settings_title, setup, shown_menu,
-    tab_to, tab_to_field, tabs, wait_until, wait_with_clock, write_agents, write_first_message, write_named_agents,
+    rail_selected, row_id, send, session_model, session_starts, settings_row, settings_title, settle, setup,
+    shown_menu, tab_to, tab_to_field, tabs, wait_until, wait_with_clock, write_agents, write_first_message,
+    write_named_agents,
 };
 #[cfg(unix)]
 use crate::support::{fake_agent, slow_agent};
@@ -1297,4 +1299,30 @@ fn a_deleted_sessions_item_starts_again_with_an_empty_composer(cx: &mut TestAppC
         );
     })
     .unwrap();
+}
+
+/// An item whose details fail after its connection changed, asked with the token of before, is read
+/// again.
+#[gpui_kit::test]
+fn details_that_fail_as_the_connection_changes_are_read_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let (go_on, held) = futures::channel::oneshot::channel::<()>();
+    *fake.held_details.lock().unwrap() = Some(held);
+    *fake.refuse_details.lock().unwrap() = Some("the token expired".to_owned());
+    let before = fake.details_read.load(Ordering::SeqCst);
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > before);
+
+    *fake.refuse_details.lock().unwrap() = None;
+    futures::executor::block_on(engine(cx, &workspace).token_changed("fake".into())).unwrap();
+    settle(cx);
+    drop(go_on);
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let item = shell.bridge().read(cx).item_model(&key(1)).unwrap();
+        item.read(cx).error().is_none() && item.read(cx).view().is_some_and(|view| view.sections.is_some())
+    });
 }

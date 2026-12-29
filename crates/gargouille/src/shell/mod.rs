@@ -9,7 +9,7 @@
 //!
 //! The list has one width for every place ([`SidePanelWidth`], stored in `ui.toml` by the
 //! workspace), and the tabs are the same whatever the place: anything opened is a tab.
-//! They come back when the engine starts again after a change, as when Gargouille starts: the
+//! They come back when Gargouille, or its window, opens again: the
 //! workspace keeps what is open ([`OpenTabs`], in `ui.toml`), and each
 //! tab waits until it is looked at (the `waiting` module).
 
@@ -593,8 +593,8 @@ impl Shell {
         self.follow_active(cx);
     }
 
-    /// The views listed changed: a view just stored opens; a view of the user's deleted takes
-    /// its tab with it.
+    /// The views listed changed: a view just stored opens; one no longer there (deleted, its feed
+    /// removed or hidden) takes its tab with it.
     fn follow_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let list = self.bridge.read(cx).views().clone();
         if !list.read(cx).loaded() {
@@ -612,7 +612,7 @@ impl Shell {
             .iter()
             .enumerate()
             .filter_map(|(index, tab)| match tab.view() {
-                Some(id @ ViewId::Saved(_)) if list.read(cx).get(id).is_none() => Some(index),
+                Some(id) if list.read(cx).get(id).is_none() => Some(index),
                 _ => None,
             })
             .collect();

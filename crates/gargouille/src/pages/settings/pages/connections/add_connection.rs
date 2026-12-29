@@ -420,7 +420,7 @@ fn test(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
 }
 
 /// Opens the "add a connection" dialog over the window; once added, the connection is in
-/// `sources.toml` and the engine starts again on it.
+/// `sources.toml` and the engine connects it.
 pub fn add_connection(connections: &Entity<ConnectionsStore>, window: &mut Window, cx: &mut App) {
     let setup = Arc::clone(connections.read(cx).setup());
     let kinds: Vec<(&'static str, SharedString)> = setup

@@ -123,6 +123,8 @@ pub struct ReviewModel {
     /// names; read again when the engine says the item's pictures changed.
     avatars: HashMap<String, Arc<Path>>,
     reading: Option<Task<()>>,
+    /// The connections changed since the changes began to be read: a failure is of those before.
+    outdated: bool,
     /// The pictures being read.
     reading_avatars: Option<Task<()>>,
     /// Drafts and viewed files being read; read again after when asked meanwhile.
@@ -152,6 +154,7 @@ impl ReviewModel {
             viewed: HashMap::new(),
             avatars: HashMap::new(),
             reading: None,
+            outdated: false,
             reading_avatars: None,
             reading_own: None,
             again: false,
@@ -222,6 +225,19 @@ impl ReviewModel {
         }
     }
 
+    /// The connections changed: what could not be read is, once it could not if it is being read.
+    pub(super) fn connections_changed(&mut self, cx: &mut Context<Self>) {
+        self.outdated = matches!(self.changes, ChangesRead::Reading);
+        self.read_if_failed(cx);
+    }
+
+    /// Reads the changes that could not be read, unless their source does not have them.
+    fn read_if_failed(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.changes, ChangesRead::Failed { gone: false, .. }) {
+            self.read_changes(cx);
+        }
+    }
+
     /// Reads the changes over all the commits again, or lets the read doing so end.
     pub fn read_all(&mut self, cx: &mut Context<Self>) {
         if self.range != ChangeRange::All {
@@ -234,6 +250,7 @@ impl ReviewModel {
     /// Reads the changes again, over the same range.
     pub fn read_changes(&mut self, cx: &mut Context<Self>) {
         self.changes = ChangesRead::Reading;
+        self.outdated = false;
         cx.notify();
         let (engine, key, range) = (Arc::clone(&self.engine), self.key.clone(), self.range.clone());
         // Replaced by a later read: the earlier one is dropped with its task.
@@ -254,6 +271,9 @@ impl ReviewModel {
                 }
                 model.changes = read;
                 model.reading = None;
+                if model.outdated {
+                    model.read_if_failed(cx);
+                }
                 model.refresh_avatars(cx);
                 cx.notify();
             });

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use gargouille::Vault;
+use gargouille::{Quit, Vault};
 use gargouille_model::Reason;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext, Window};
@@ -760,7 +760,7 @@ fn an_edit_after_a_test_that_could_not_reach_keeps_the_recorded_forms(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn a_removal_in_flight_when_the_engine_restarts_says_nothing(cx: &mut TestAppContext) {
+fn a_removal_in_flight_as_gargouille_quits_says_nothing(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
     let vault = Arc::new(FakeVault::default());
@@ -776,12 +776,9 @@ fn a_removal_in_flight_when_the_engine_restarts_says_nothing(cx: &mut TestAppCon
     click(cx, window, items[3].1.clone());
     wait_until(cx, window, |window, _| window.try_find("ok").is_some());
     click(cx, window, "ok");
-    // The key's removal waits; the engine starts again meanwhile.
-    let before = engine_of(cx, &workspace);
-    cx.update(|cx| workspace.update(cx, |workspace, cx| workspace.restart(cx)));
-    wait_until(cx, window, |_, cx| {
-        workspace.read(cx).engine().map(|engine| Arc::as_ptr(engine) as usize) != before
-    });
+    // The key's removal waits; Gargouille quits meanwhile.
+    cx.dispatch_action(window, Quit);
+    wait_until(cx, window, |_, cx| workspace.read(cx).engine().is_none());
     for _ in 0..20 {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
@@ -796,7 +793,7 @@ fn a_removal_in_flight_when_the_engine_restarts_says_nothing(cx: &mut TestAppCon
         });
         assert!(
             !stopped && window.try_find("notification").is_none(),
-            "no error for a removal the restart cut short"
+            "no error for a removal cut short"
         );
     })
     .unwrap();

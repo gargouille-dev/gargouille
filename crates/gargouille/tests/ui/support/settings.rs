@@ -3,7 +3,7 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 
-use super::{click, press, wait_until};
+use super::{click, dialog_action, press, type_in, wait_until};
 
 /// The row of `page` in the settings' tree: a section, "connection/<id>" or "agent/<id>".
 pub fn settings_row(page: &str) -> gpui_kit::ElementId {
@@ -57,4 +57,17 @@ pub fn open_appearance(cx: &mut TestAppContext, window: AnyWindowHandle) {
     });
     click(cx, window, settings_row("appearance"));
     wait_until(cx, window, |window, _| window.try_find("appearance-page").is_some());
+}
+
+/// Adds a connection to `https://<name>.org` without an account, `<name>` its id, from the
+/// Connections page; returns once it is listed.
+pub fn add_public_connection(cx: &mut TestAppContext, window: AnyWindowHandle, name: &str) {
+    click(cx, window, "add-connection");
+    wait_until(cx, window, |window, _| window.try_find("add-url-input").is_some());
+    type_in(cx, window, "add-url-input", &format!("{name}.org"));
+    click(cx, window, "add-auth-choice-1");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find(connection_row(name)).is_some() && window.try_find("add-url-input").is_none()
+    });
 }
