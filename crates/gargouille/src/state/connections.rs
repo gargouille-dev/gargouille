@@ -67,6 +67,8 @@ pub struct ConnectionsStore {
     /// The last changes, being taken by the engine: what is asked of it meanwhile waits for them, or
     /// it would be answered by the connection as it was.
     taken: Taken,
+    /// Waiting for them, to say so when the engine does not take one.
+    taking: Option<Task<()>>,
     /// The checks in flight, by connection; a new one replaces (cancels) the last.
     checking: HashMap<String, Task<()>>,
     /// Looking up which tokens are stored.
@@ -98,6 +100,7 @@ impl ConnectionsStore {
             write_tokens: HashSet::new(),
             bridge: None,
             taken: nothing_taken(),
+            taking: None,
             checks: HashMap::new(),
             checking: HashMap::new(),
             lookup: None,
@@ -126,6 +129,7 @@ impl ConnectionsStore {
             .cloned()
             .map(|status| cx.observe(&status, |_, _, cx| cx.notify()));
         self.taken = nothing_taken();
+        self.taking = None;
         self.checks.clear();
         self.checking.clear();
         cx.notify();
@@ -280,7 +284,7 @@ impl ConnectionsStore {
         self.reload(cx);
         let unchanged: HashSet<String> = before
             .iter()
-            .filter(|was| of != Some(was.id.as_str()) && self.get(&was.id) == Some(was))
+            .filter(|was| of != Some(was.id.as_str()) && self.get(&was.id).is_some_and(|now| now.connects_as(was)))
             .map(|was| was.id.clone())
             .collect();
         self.checks.retain(|id, _| unchanged.contains(id));
@@ -298,7 +302,9 @@ impl ConnectionsStore {
                 .map(|sources| engine.set_sources(sources.clone())),
             of.map(|id| engine.token_changed(id.to_owned())),
         ];
+        let before = self.taken.clone();
         self.taken = async move {
+            before.await;
             for given in given.into_iter().flatten() {
                 if let Err(error) = given.await {
                     tracing::warn!("the engine did not take the connections: {error}");
@@ -307,6 +313,9 @@ impl ConnectionsStore {
         }
         .boxed_local()
         .shared();
+        // The one it replaces waited for those before, as it does.
+        let taken = self.taken.clone();
+        self.taking = Some(cx.spawn(async move |_, _| taken.await));
     }
 
     // Asking who the tokens belong to.
@@ -833,6 +842,29 @@ mod tests {
         connections.remove(cx).await.unwrap();
         assert_eq!(taken(cx).await, Vec::<String>::new());
         assert_eq!(connections.untaken.get(), 0);
+    }
+
+    /// A default view hidden connects nothing again: who the token signs in as stays known. And each
+    /// change is followed to its end, whoever asks.
+    #[gpui_kit::test]
+    async fn a_view_hidden_asks_nobody_again(cx: &mut TestAppContext) {
+        let connections = Fixture::new("hidden", cx);
+        connections.add("read", cx).await.unwrap();
+        let bridge = cx.update(|cx| Bridge::new(engine(&connections.folder, &connections.vault), cx));
+        connections.store.update(cx, |store, cx| {
+            store.set_engine(Some(bridge), cx);
+            store.check_once(Some("forge"), cx);
+            store.set_view_hidden("forge", "mine", true, cx).unwrap();
+            assert!(store.check_of("forge").is_some());
+        });
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if connections.store.read_with(cx, |store, _| store.taken.peek().is_some()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("nobody waited for the engine to take it");
     }
 
     #[gpui_kit::test]
