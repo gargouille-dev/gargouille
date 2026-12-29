@@ -12,7 +12,7 @@ use gargouille_model::agent::{Entry, SessionAbout, SessionKey, ToolContent, Wind
 use gargouille_model::{Container, ItemKey, ItemRef};
 use gargouille_source::ReferenceContext;
 
-use crate::agents::{home, said};
+use crate::session::{home, said};
 use crate::{Result, Shared, fetch, stacks};
 
 /// How many items one turn's tool calls offer, at most: a short list to choose from.

@@ -53,6 +53,7 @@ mod providers;
 mod review;
 mod round;
 mod search;
+mod session;
 mod sources_file;
 mod stacks;
 mod sync;
@@ -375,7 +376,7 @@ impl Claim {
         };
         let Some(shared) = shared.upgrade() else { return };
         runtime.spawn(async move {
-            if let Err(error) = agents::written(&shared, move |w| w.kept(key)).await {
+            if let Err(error) = shared.write(move |w| w.kept(key)).await {
                 tracing::warn!(%key, "cannot list a session kept: {error}");
             }
         });
@@ -649,6 +650,16 @@ impl Shared {
             .await
             .map_err(|_| Error::Stopped)?
             .map_err(Error::from)
+    }
+
+    /// Runs `write` in one transaction on the blocking pool, then publishes what it changed.
+    async fn write<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&mut gargouille_store::Writer<'_>) -> gargouille_store::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (value, commit) = self.store(move |store| store.write(write)).await?;
+        self.publish(commit);
+        Ok(value)
     }
 
     /// What kind of feed `feed` is, as its connection's kind declares it; `None` when its
@@ -955,8 +966,8 @@ impl Engine {
         repository: Option<(&str, &str)>,
     ) -> Option<Container> {
         let hosts = self.shared.connection_hosts().collect();
-        let works_in = repository.and_then(|(connection, path)| agents::home::repository(&hosts, connection, path));
-        agents::home::only(items, works_in)
+        let works_in = repository.and_then(|(connection, path)| session::home::repository(&hosts, connection, path));
+        session::home::only(items, works_in)
     }
 
     /// What texts are read against: the configured connections' hosts, the containers of the
@@ -1447,16 +1458,12 @@ impl Engine {
 
     /// Deletes draft `id`; false when it was gone.
     pub fn delete_review_draft(&self, id: i64) -> Handle<bool> {
-        self.spawn(move |shared| {
-            Box::pin(async move { review::write(&shared, move |w| w.delete_review_draft(id)).await })
-        })
+        self.spawn(move |shared| Box::pin(async move { shared.write(move |w| w.delete_review_draft(id)).await }))
     }
 
     /// Deletes every draft of `key`; how many there were.
     pub fn discard_review_drafts(&self, key: ItemKey) -> Handle<usize> {
-        self.spawn(move |shared| {
-            Box::pin(async move { review::write(&shared, move |w| w.discard_review_drafts(&key)).await })
-        })
+        self.spawn(move |shared| Box::pin(async move { shared.write(move |w| w.discard_review_drafts(&key)).await }))
     }
 
     /// The files of `key` the user marked viewed, by path, with the version they saw.
@@ -1471,10 +1478,9 @@ impl Engine {
     pub fn set_file_viewed(&self, key: ItemKey, path: String, version: Option<String>) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                review::write(&shared, move |w| {
-                    w.set_file_viewed(&key, &path, version.as_deref(), Timestamp::now())
-                })
-                .await
+                shared
+                    .write(move |w| w.set_file_viewed(&key, &path, version.as_deref(), Timestamp::now()))
+                    .await
             })
         })
     }

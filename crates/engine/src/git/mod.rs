@@ -512,7 +512,7 @@ async fn suggest(shared: &Shared, key: SessionKey, items: Vec<ItemKey>) {
     }
     let found: Vec<(ItemKey, LinkFound)> = items.into_iter().map(|item| (item, LinkFound::Named)).collect();
     let now = Timestamp::now();
-    if let Err(error) = crate::agents::written(shared, move |w| w.suggest_links(key, &found, now)).await {
+    if let Err(error) = shared.write(move |w| w.suggest_links(key, &found, now)).await {
         tracing::warn!(%key, "cannot offer what the agent worked on: {error}");
     }
 }
@@ -760,10 +760,9 @@ async fn push(shared: Arc<Shared>, key: SessionKey, options: PushOptions) -> Res
     let item = outcome?;
     // The user asked for it from this session: theirs, linked.
     let (linked, now) = (item.key.clone(), Timestamp::now());
-    crate::agents::written(&shared, move |w| {
-        w.set_link(key, &linked, LinkState::Linked, LinkFound::Opened, now)
-    })
-    .await?;
+    shared
+        .write(move |w| w.set_link(key, &linked, LinkState::Linked, LinkFound::Opened, now))
+        .await?;
     pushed.change = Some(item.key);
     pushed.url = Some(item.url);
     Ok(pushed)
@@ -784,23 +783,26 @@ async fn logged(
     } else {
         Origin::Click
     };
-    crate::agents::written(shared, move |w| {
-        w.start_write_about(
-            &about,
-            &connection,
-            action,
-            Some(&payload),
-            origin,
-            parent,
-            Timestamp::now(),
-        )
-    })
-    .await
+    shared
+        .write(move |w| {
+            w.start_write_about(
+                &about,
+                &connection,
+                action,
+                Some(&payload),
+                origin,
+                parent,
+                Timestamp::now(),
+            )
+        })
+        .await
 }
 
 /// Logs how write `id` ended.
 async fn finished(shared: &Shared, id: i64, error: Option<String>, link: Option<String>) -> Result<()> {
-    crate::agents::written(shared, move |w| w.finish_write(id, error.as_deref(), link.as_deref())).await
+    shared
+        .write(move |w| w.finish_write(id, error.as_deref(), link.as_deref()))
+        .await
 }
 
 /// Clones `repository` of `connection` under the root (`clones/<connection>/<repository>`) with
@@ -962,7 +964,9 @@ async fn repositories(shared: &Shared, connection: String, refresh: bool) -> Res
         })
         .collect();
     let stored = repositories.clone();
-    crate::agents::written(shared, move |w| w.set_repositories(&connection, &stored, now)).await?;
+    shared
+        .write(move |w| w.set_repositories(&connection, &stored, now))
+        .await?;
     Ok(RepositoryList {
         repositories,
         read_at: now,
@@ -1211,16 +1215,17 @@ impl Engine {
                 if items.is_empty() {
                     return Ok(());
                 }
-                let stored = crate::agents::written(&shared, move |w| {
-                    for item in &items {
-                        // No such session: none of them is.
-                        if !w.set_link(session, item, state, LinkFound::User, now)? {
-                            return Ok(false);
+                let stored = shared
+                    .write(move |w| {
+                        for item in &items {
+                            // No such session: none of them is.
+                            if !w.set_link(session, item, state, LinkFound::User, now)? {
+                                return Ok(false);
+                            }
                         }
-                    }
-                    Ok(true)
-                })
-                .await?;
+                        Ok(true)
+                    })
+                    .await?;
                 if stored {
                     Ok(())
                 } else {

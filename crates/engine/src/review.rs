@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gargouille_model::{Action, ChangeRange, Changes, ItemKey, NewReviewDraft, Timestamp, Verdict};
 use gargouille_source::Receipt;
-use gargouille_store::{Origin, Writer};
+use gargouille_store::Origin;
 
 use crate::{Error, Result, Shared};
 
@@ -52,13 +52,14 @@ pub(crate) async fn submit(
     let receipt = crate::writes::perform(Arc::clone(&shared), key, action, Origin::Click, None).await?;
     // Those changed while the review was sent stay: what the source took is not what they say.
     if !drafts.is_empty() {
-        write(&shared, move |w| {
-            for draft in &drafts {
-                w.delete_review_draft_as_read(draft)?;
-            }
-            Ok(())
-        })
-        .await?;
+        shared
+            .write(move |w| {
+                for draft in &drafts {
+                    w.delete_review_draft_as_read(draft)?;
+                }
+                Ok(())
+            })
+            .await?;
     }
     Ok(receipt)
 }
@@ -68,7 +69,9 @@ pub(crate) async fn add_draft(shared: &Arc<Shared>, draft: NewReviewDraft) -> Re
     if draft.body.trim().is_empty() {
         return Err(Error::EmptyDraft);
     }
-    write(shared, move |w| w.add_review_draft(&draft, Timestamp::now())).await
+    shared
+        .write(move |w| w.add_review_draft(&draft, Timestamp::now()))
+        .await
 }
 
 /// Changes draft `id`'s text; refused without text.
@@ -76,15 +79,7 @@ pub(crate) async fn edit_draft(shared: &Arc<Shared>, id: i64, body: String) -> R
     if body.trim().is_empty() {
         return Err(Error::EmptyDraft);
     }
-    write(shared, move |w| w.edit_review_draft(id, &body, Timestamp::now())).await
-}
-
-/// Runs `call` in a write transaction and publishes what it changed.
-pub(crate) async fn write<T: Send + 'static>(
-    shared: &Arc<Shared>,
-    call: impl FnOnce(&mut Writer<'_>) -> gargouille_store::Result<T> + Send + 'static,
-) -> Result<T> {
-    let (value, commit) = shared.store(move |store| store.write(call)).await?;
-    shared.publish(commit);
-    Ok(value)
+    shared
+        .write(move |w| w.edit_review_draft(id, &body, Timestamp::now()))
+        .await
 }

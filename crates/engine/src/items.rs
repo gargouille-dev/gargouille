@@ -22,7 +22,7 @@ use gargouille_model::agent::{LinkState, SessionAbout, SessionKey};
 use gargouille_model::{Container, Item, ItemKey, Timestamp};
 use gargouille_source::{Connector, Error as SourceError, Fetched, Validator};
 
-use crate::agents::{home, said};
+use crate::session::{home, said};
 use crate::{Error, Result, Shared, details, stacks};
 
 /// An item to read again, with the validator its previous read gave.

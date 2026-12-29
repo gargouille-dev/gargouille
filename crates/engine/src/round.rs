@@ -18,9 +18,9 @@ use gargouille_model::{Container, Item, ItemKey, Revision, Stack};
 use gargouille_source::ReferenceContext;
 use gargouille_store::EntryRow;
 
-use crate::agents::home;
 use crate::inbox::{self, InboxList, InboxQuery, InboxRow, ItemView, Known, StoredItem};
 use crate::palette::{self, PaletteResults};
+use crate::session::home;
 use crate::views::{self, ViewDefinition, ViewId, ViewInfo, ViewRow};
 use crate::{Error, Result, Shared, briefs, stacks};
 
