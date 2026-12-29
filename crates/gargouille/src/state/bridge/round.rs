@@ -482,8 +482,10 @@ impl Bridge {
     }
 
     /// The connections changed, or one was tried: what could not be had through them is asked for
-    /// again, the items named that nobody held and the open ones whose details could not be read.
-    fn connections_changed(&self, cx: &mut Context<Self>) {
+    /// again, the items named that nobody held, the open ones whose details could not be read and the
+    /// reviews whose changes could not.
+    fn connections_changed(&mut self, cx: &mut Context<Self>) {
+        self.connections += 1;
         self.live.forget_all_asked();
         // An item is asked for as it is drawn.
         cx.refresh_windows();
@@ -491,6 +493,9 @@ impl Bridge {
             if model.read(cx).error().is_some() {
                 self.read_details(&model, cx);
             }
+        }
+        for model in self.reviews.values().filter_map(WeakEntity::upgrade) {
+            model.update(cx, |model, cx| model.connections_changed(cx));
         }
         cx.emit(ConnectionsChanged);
     }

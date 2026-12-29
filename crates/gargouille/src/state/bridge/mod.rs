@@ -80,6 +80,8 @@ pub struct Bridge {
     asking: HashMap<RequestId, SessionKey>,
     /// The repositories a new session can work in, while a draft shows them.
     repository_choices: WeakEntity<RepositoryChoices>,
+    /// Bumped as the connections change: what a source refused before may be had now.
+    connections: u64,
     /// The items shown live, and the references found in text.
     live: Rc<LiveItems>,
     /// Wakes the task applying changes: a session was opened, or someone waits for it.
@@ -181,6 +183,7 @@ impl Bridge {
                 unread_windows: HashSet::new(),
                 reviews: HashMap::new(),
                 repository_choices: WeakEntity::new_invalid(),
+                connections: 0,
                 states: HashMap::new(),
                 asking: HashMap::new(),
                 live,
@@ -424,10 +427,11 @@ impl Bridge {
     }
 
     /// Reads the details of `model`'s item from its source; it says so once they are applied, or
-    /// why they could not be read. The task holds the answer, never the engine.
+    /// why they could not be read; read again when they could not and the connections changed
+    /// meanwhile. The task holds the answer, never the engine.
     fn read_details(&self, model: &Entity<ItemModel>, cx: &mut Context<Self>) {
         let refreshed = self.engine.refresh_details(model.read(cx).key().clone());
-        let weak = model.downgrade();
+        let (weak, connections) = (model.downgrade(), self.connections);
         #[allow(clippy::disallowed_methods, reason = "one-shot read; the model holds no task")]
         cx.spawn(async move |bridge, cx| {
             // The fresh details arrive as a change, through the bridge: fresh once it is applied.
@@ -435,8 +439,17 @@ impl Bridge {
             if let Ok(settled) = bridge.update(cx, |bridge, _| bridge.settled()) {
                 let _ = settled.await;
             }
+            let failed = refreshed.is_err();
             let _ = weak.update(cx, |model, cx| {
                 model.refreshed(refreshed.err().map(|error| error.to_string().into()), cx);
+            });
+            let _ = bridge.update(cx, |bridge, cx| {
+                if let Some(model) = weak.upgrade()
+                    && failed
+                    && bridge.connections != connections
+                {
+                    bridge.read_details(&model, cx);
+                }
             });
         })
         .detach();

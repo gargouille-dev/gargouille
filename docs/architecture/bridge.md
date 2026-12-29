@@ -44,9 +44,10 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   ([connections taken live](engine-sync.md#connections-taken-live)), so tabs and what they hold are
   never made anew. It comes back as `Changed::Connections`: the round reads again the lists, what
   texts are read against and every open item (what may be done on it), asks again for the items named
-  and the details that could not be read, then the bridge emits `ConnectionsChanged`, on which the
-  images that could not be had are asked for again. A model that keeps something of a connection
-  follows this; none waits for a new engine.
+  and the details and reviews that could not be read, then the bridge emits `ConnectionsChanged`, on
+  which the images that could not be had are asked for again. A model that keeps something of a
+  connection follows this; none waits for a new engine. What fails after a change, asked before it, is
+  asked again too: a refusal says something of the connections there were.
 
 - **An open item is one `Entity<ItemModel>`**, shared by every panel showing it; it is dropped
   with the last panel. Opening it reads it, then asks the source for its details, which come
