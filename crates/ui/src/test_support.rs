@@ -84,6 +84,9 @@ pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode)
             let delay = cx.update(|cx| gpui_kit::base::TooltipDefaults::global(cx).show_delay());
             cx.advance_clock(delay);
         }
+        if pointer.rest == crate::stories::Rest::Click {
+            click(cx, handle, pointer.element())?;
+        }
         cx.run_until_parked();
     }
     if moving {
@@ -95,6 +98,36 @@ pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode)
     let image = cx.capture_screenshot(handle);
     cx.update_window(handle, |_, window, _| window.remove_window())?;
     image
+}
+
+/// Clicks `element` in the window, then takes the pointer to its corner, so that nothing is hovered.
+fn click(
+    cx: &mut HeadlessAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    element: gpui_kit::ElementId,
+) -> anyhow::Result<()> {
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    let position = cx.update_window(handle, |_, window, _| window.find(element).bounds().center())?;
+    let events = [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }),
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        }),
+        PlatformInput::MouseMove(MouseMoveEvent::default()),
+    ];
+    for event in events {
+        cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx))?;
+        cx.run_until_parked();
+    }
+    Ok(())
 }
 
 struct StoryView {

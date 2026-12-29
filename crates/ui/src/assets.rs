@@ -80,6 +80,11 @@ icon_assets!(
         // What an agent did with an image.
         Image,
         Scan,
+        // Where a session runs: this computer, a sandbox; what it may do to its repository.
+        Monitor,
+        Box,
+        Lock,
+        LockOpen,
     ]
 );
 
