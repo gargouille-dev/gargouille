@@ -60,7 +60,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use gargouille_agent::{AgentCommand, Connection, SessionSetup};
+use gargouille_agent::{Connection, SessionSetup};
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
     AgentDeletion, AgentFailure, AgentSession, CheckedAgent, ConfigOption, ConfigValue, ConfiguredAgent, Event,
@@ -68,6 +68,7 @@ use gargouille_model::agent::{
     SessionDraft, SessionEvent, SessionId, SessionKey, SessionStatus, SessionSummary, StartOptions, StopReason,
     SystemPromptSent, Update, Workplace,
 };
+use gargouille_sandbox::{Command, SandboxSpec};
 use gargouille_store::NewSession;
 use tokio::sync::broadcast;
 
@@ -203,7 +204,7 @@ pub(crate) fn list(shared: &Shared) -> Vec<ConfiguredAgent> {
             id: agent.id.clone(),
             name: agent.name.clone(),
             command: agent.command.clone(),
-            installed: shared.programs.find(&agent.command).is_some(),
+            installed: shared.host.finds(&program(&agent.command)),
             is_default: config.default.as_ref() == Some(&agent.id),
             built_in: agent.built_in,
             provider: agent.provider.clone(),
@@ -219,22 +220,21 @@ pub(crate) fn list(shared: &Shared) -> Vec<ConfiguredAgent> {
         .collect()
 }
 
-/// How to start agent `id`, as `agents.toml` says now: its program found on the login shell's
-/// `PATH`, its arguments, its environment (its secrets read from the keychain; that `PATH`, unless
-/// it sets its own); and that configuration, which the session keeps.
-async fn command(shared: &Shared, id: &str) -> Result<(AgentCommand, Launch)> {
+/// How to start agent `id`, as `agents.toml` says now: its program, there where its sessions run,
+/// its arguments, its environment (its secrets read from the keychain); and that configuration,
+/// which the session keeps.
+async fn command(shared: &Shared, id: &str) -> Result<(Command, Launch)> {
     let secrets = shared.secret_revision(id);
     let agent = shared
         .agents()
         .agent(id)
         .cloned()
         .ok_or_else(|| Error::UnknownAgent(id.to_owned()))?;
-    let programs = shared.programs.current();
-    let program = programs.find(&agent.command).ok_or_else(|| {
-        Error::Agent(AgentFailure::NotInstalled {
-            command: agent.command.clone(),
-        })
-    })?;
+    // Told before anything is made for its session.
+    let program = program(&agent.command);
+    if !shared.host.finds(&program) {
+        return Err(gargouille_sandbox::Error::NoProgram(agent.command.clone()).into());
+    }
     let mut env = Vec::new();
     for (name, value) in &agent.env {
         let value = match value {
@@ -248,15 +248,11 @@ async fn command(shared: &Shared, id: &str) -> Result<(AgentCommand, Launch)> {
         };
         env.push((name.clone(), value));
     }
-    // Found on the login shell's `PATH`, started with it: an adapter's `#!/usr/bin/env node`
-    // finds its interpreter as in a terminal. The agent's own `PATH` wins.
-    if !agent.env.contains_key("PATH") && !programs.path().is_empty() {
-        env.push(("PATH".to_owned(), programs.path().to_string_lossy().into_owned()));
-    }
-    let command = AgentCommand {
+    let command = Command {
         program,
         args: agent.args.clone(),
         env,
+        dir: None,
     };
     Ok((
         command,
@@ -265,6 +261,15 @@ async fn command(shared: &Shared, id: &str) -> Result<(AgentCommand, Launch)> {
             secrets,
         },
     ))
+}
+
+/// `command` of `agents.toml`, as a sandbox is asked for it: a relative path is from the engine's
+/// working directory, not from the session's folder. A name stays one.
+fn program(command: &str) -> String {
+    if Path::new(command).components().count() < 2 {
+        return command.to_owned();
+    }
+    absolute(Path::new(command)).map_or_else(|_| command.to_owned(), |path| path.to_string_lossy().into_owned())
 }
 
 /// How many events about a session are held until the agent's session is known.
@@ -646,9 +651,12 @@ impl Publish {
 
 /// Starts `command` in `folder`, what it streams published ([`Publish`]): its session is told
 /// to the [`Publish`] once known.
-async fn spawn(shared: &Shared, command: &AgentCommand, folder: &Path) -> Result<(Arc<Connection>, Arc<Publish>)> {
+async fn spawn(shared: &Shared, command: Command, folder: &Path) -> Result<(Arc<Connection>, Arc<Publish>)> {
+    let sandbox = shared.host.create(&SandboxSpec::in_folder(folder.to_owned())).await?;
+    let program = command.program.clone();
+    let process = sandbox.exec(command).await?;
     let publish = Publish::new(shared);
-    let connection = Connection::spawn(command, folder, {
+    let connection = Connection::over(process, program, {
         let publish = Arc::clone(&publish);
         move |event: Event| publish.event(event)
     })
@@ -662,7 +670,7 @@ async fn spawn(shared: &Shared, command: &AgentCommand, folder: &Path) -> Result
 /// it asks meanwhile (signing in, say) is published.
 async fn started(shared: &Shared, id: &str) -> Result<Arc<Connection>> {
     let (command, _) = command(shared, id).await?;
-    let (connection, _) = spawn(shared, &command, &std::env::temp_dir()).await?;
+    let (connection, _) = spawn(shared, command, &std::env::temp_dir()).await?;
     Ok(connection)
 }
 
@@ -856,7 +864,7 @@ async fn first_turn(
 /// message starts it: not listed until its starter keeps it.
 async fn open(
     shared: Arc<Shared>,
-    (command, launch): (AgentCommand, Launch),
+    (command, launch): (Command, Launch),
     workspace: &Workspace,
     (options, context): (StartOptions, Option<String>),
     starting: bool,
@@ -872,7 +880,7 @@ async fn open(
         .filter(|prompt| !prompt.trim().is_empty())
         .or_else(|| launch.config.system_prompt.clone());
     let agent = launch.config.id.clone();
-    let (connection, publish) = spawn(&shared, &command, workspace.folder()).await?;
+    let (connection, publish) = spawn(&shared, command, workspace.folder()).await?;
     // Its provider, before any session: none set, no session.
     if let Err(error) = route::apply(&shared, &launch.config, &connection).await {
         end(connection).await;
@@ -1269,7 +1277,7 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     let system_prompt = shared.store(move |store| store.read(|r| r.system_prompt(key))).await?;
     let (command, launch) = command(&shared, &summary.agent).await?;
     let workspace = Workspace::stored(&shared, key, summary.folder.clone()).await;
-    let (connection, publish) = spawn(&shared, &command, workspace.folder()).await?;
+    let (connection, publish) = spawn(&shared, command, workspace.folder()).await?;
     let work = work::Work::new(&shared, key);
     publish.own(
         &summary.agent_session,
@@ -1558,6 +1566,17 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_relative_command_is_from_here_and_a_name_stays_one() {
+        assert_eq!(program("my-agent"), "my-agent");
+        let found = PathBuf::from(program("./tools/my-agent"));
+        assert!(
+            found.is_absolute() && found.ends_with("tools/my-agent"),
+            "{}",
+            found.display()
+        );
     }
 
     /// The system prompt goes before the first text, set apart; before a prompt not starting

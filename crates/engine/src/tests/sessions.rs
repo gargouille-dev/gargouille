@@ -518,6 +518,24 @@ fn a_session_is_deleted_here_whatever_its_agent_does() {
 }
 
 #[test]
+fn a_session_whose_folder_is_gone_says_so_and_not_that_its_agent_is_missing() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &["--resume"]);
+    let folder = dir.0.join("gone");
+    std::fs::create_dir(&folder).unwrap();
+    let key = block_on(engine.start_session("fake".into(), folder.clone(), StartOptions::default())).unwrap();
+    block_on(engine.close_session(key)).unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+
+    let refused = block_on(engine.resume_session(key));
+
+    assert!(
+        matches!(&refused, Err(Error::Agent(AgentFailure::Other { message, .. })) if message.contains("gone")),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn a_session_started_elsewhere_is_listed_imported_and_resumed() {
     let elsewhere = TempDir::new();
     let other = engine_in(&elsewhere, &["--list", "--resume"]);

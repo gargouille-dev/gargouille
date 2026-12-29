@@ -696,19 +696,29 @@ fn start_with_tokens(
     agents: AgentsConfig,
     tokens: FakeTokens,
 ) -> Engine {
-    let programs = gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::from_env());
-    start_with_programs(dir, script, sources, agents, tokens, programs)
+    start_on(dir, script, sources, agents, tokens, host())
 }
 
-/// An engine on `sources` with `agents` and `tokens`, agents found on `programs`, reading its
-/// feeds only when asked.
-fn start_with_programs(
+/// This machine, its programs found on the tests' own `PATH`.
+fn host() -> Arc<dyn gargouille_sandbox::SandboxProvider> {
+    host_finding(gargouille_platform::ProgramPath::from_env())
+}
+
+/// This machine, its programs found on `path`.
+fn host_finding(path: gargouille_platform::ProgramPath) -> Arc<dyn gargouille_sandbox::SandboxProvider> {
+    let programs = gargouille_platform::Programs::fixed(path);
+    Arc::new(gargouille_sandbox_host::HostProvider::new(programs))
+}
+
+/// An engine on `sources` with `agents` and `tokens`, its sessions on `host`, reading its feeds
+/// only when asked.
+fn start_on(
     dir: &TempDir,
     script: &Arc<Script>,
     sources: &str,
     agents: AgentsConfig,
     tokens: FakeTokens,
-    programs: gargouille_platform::Programs,
+    host: Arc<dyn gargouille_sandbox::SandboxProvider>,
 ) -> Engine {
     Engine::start(EngineOptions {
         database: dir.0.join("gargouille.db"),
@@ -723,7 +733,7 @@ fn start_with_programs(
         avatars: dir.0.join("avatars"),
         images: dir.0.join("images"),
         pictures: Arc::new(Pictures(Arc::clone(&script.pictures))),
-        programs,
+        host,
     })
     .unwrap()
 }
@@ -2364,14 +2374,13 @@ fn an_agent_starts_with_the_path_it_was_found_on_unless_it_sets_its_own() {
     file.set_variable("own", "PATH", &EnvValue::Plain("/its/own".into()))
         .unwrap();
     file.save().unwrap();
-    let programs = gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::new(resolved.clone(), None));
-    let engine = start_with_programs(
+    let engine = start_on(
         &dir,
         &Arc::new(Script::default()),
         SOURCES,
         AgentsConfig::load(&path).unwrap(),
         FakeTokens::default(),
-        programs,
+        host_finding(gargouille_platform::ProgramPath::new(resolved.clone(), None)),
     );
     let start = |agent: &str| {
         futures::executor::block_on(engine.start_session(

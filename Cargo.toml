@@ -41,6 +41,7 @@ gargouille-llm = { path = "crates/llm" }
 gargouille-model = { path = "crates/model" }
 gargouille-platform = { path = "crates/platform" }
 gargouille-sandbox = { path = "crates/sandbox" }
+gargouille-sandbox-host = { path = "crates/sandbox-host" }
 gargouille-source = { path = "crates/source" }
 gargouille-store = { path = "crates/store" }
 gargouille-ui = { path = "crates/ui" }

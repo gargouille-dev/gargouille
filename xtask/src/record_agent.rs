@@ -4,8 +4,10 @@
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
-use gargouille_agent::AgentCommand;
 use gargouille_agent::recorder::{self, Machine, Options};
+use gargouille_platform::{ProgramPath, Programs};
+use gargouille_sandbox::Command;
+use gargouille_sandbox_host::HostProvider;
 
 const USAGE: &str = "cargo xtask record-agent --out <file> --scenario <name> [--folder <dir>] [--resume <session id>] -- <agent command> [args]";
 
@@ -37,16 +39,13 @@ pub fn record_agent(args: &[&str]) -> Result<()> {
     }
     let out = out.with_context(|| format!("no --out: {USAGE}"))?;
     let options = Options {
-        agent: AgentCommand {
-            program: PathBuf::from(program),
-            args: agent_args.iter().map(|arg| (*arg).to_owned()).collect(),
-            env: Vec::new(),
-        },
+        agent: Command::new(*program, agent_args.iter().copied()),
         scenario: scenario.with_context(|| format!("no --scenario: {USAGE}"))?,
         folder,
         resume,
     };
-    recorder::run(&options, &out, &this_machine()).with_context(|| format!("recording {}", out.display()))
+    let host = HostProvider::new(Programs::fixed(ProgramPath::from_env()));
+    recorder::run(&options, &host, &out, &this_machine()).with_context(|| format!("recording {}", out.display()))
 }
 
 /// The home directory, the user name (the home directory's name) and the host name: scrubbed

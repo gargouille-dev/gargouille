@@ -25,6 +25,8 @@ gargouille-gitlab.workspace = true
 gargouille-jira.workspace = true
 gargouille-model.workspace = true
 gargouille-platform.workspace = true
+# Where the engine's sessions run: this machine.
+gargouille-sandbox-host.workspace = true
 gargouille-source.workspace = true
 gargouille-ui.workspace = true
 gargouille-update.workspace = true

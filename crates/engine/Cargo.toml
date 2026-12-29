@@ -19,6 +19,8 @@ gargouille-brief.workspace = true
 gargouille-llm.workspace = true
 gargouille-model.workspace = true
 gargouille-platform.workspace = true
+# Where sessions run: the abstraction only, the binary chooses the providers.
+gargouille-sandbox.workspace = true
 gargouille-source.workspace = true
 gargouille-store.workspace = true
 # Its `Url`: the page a sign-in opens, and what the browser comes back with (already in the graph).
@@ -40,6 +42,8 @@ tracing.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+# Sessions of the tests run on this machine.
+gargouille-sandbox-host.workspace = true
 # Recorded answers of LLM providers.
 gargouille-source = { workspace = true, features = ["test-support"] }
 # Storing what the store would refuse (a transcript entry that does not read), to test a read of it.

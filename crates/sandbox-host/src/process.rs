@@ -1,8 +1,8 @@
-//! An agent's process and every process it starts (claude-agent-acp runs Node, which runs
-//! shells): stopping the agent ends them all.
+//! A process of this machine and every process it starts (claude-agent-acp runs Node, which runs
+//! shells): stopping it ends them all.
 //!
-//! Unix: the agent leads a process group of its own, which is signalled whole. Windows: the agent
-//! is in a job object that kills its processes when it is closed.
+//! Unix: it leads a process group of its own, which is signalled whole. Windows: it is
+//! in a job object that kills its processes when it is closed.
 
 use std::io;
 use std::process::Stdio;
@@ -25,8 +25,8 @@ pub(crate) fn spawn(mut command: Command) -> io::Result<Process> {
     #[cfg(unix)]
     command.process_group(0);
     // The app has no console in a release build: without this, Windows opens a console window
-    // for the agent, and closing it ends the agent. The agent's own processes share its
-    // (windowless) console.
+    // for the program, and closing it ends the program. Its own processes share its (windowless)
+    // console.
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
     let mut child = command.spawn()?;
@@ -43,7 +43,7 @@ pub(crate) fn spawn(mut command: Command) -> io::Result<Process> {
     })
 }
 
-/// A running agent and its process tree.
+/// A running program and its process tree.
 struct Started {
     child: Child,
     tree: Tree,
@@ -70,7 +70,7 @@ impl Running for Started {
 }
 
 impl Started {
-    /// Its input closed: lets the agent exit for [`GRACE`], then ends the whole tree.
+    /// Its input closed: lets it exit for [`GRACE`], then ends the whole tree.
     async fn end(&mut self) -> io::Result<()> {
         let exited = tokio::time::timeout(GRACE, self.child.wait()).await.is_ok();
         #[cfg(unix)]
@@ -96,7 +96,7 @@ impl Drop for Started {
 #[cfg(unix)]
 #[derive(Debug)]
 struct Tree {
-    /// The agent's process group; `None` once it was ended.
+    /// Its process group; `None` once it was ended.
     group: Option<rustix::process::Pid>,
 }
 
@@ -147,13 +147,13 @@ fn signal(result: rustix::io::Result<()>) -> io::Result<bool> {
 #[cfg(windows)]
 #[derive(Debug)]
 struct Tree {
-    /// The agent's job: closing it kills every process in it. `None` once closed.
+    /// Its job: closing it kills every process in it. `None` once closed.
     job: Option<win32job::Job>,
 }
 
 #[cfg(windows)]
 impl Tree {
-    /// The processes the agent starts join its job. One it starts before it joins escapes it.
+    /// The processes it starts join its job. One it starts before it joins escapes it.
     fn new(child: &Child) -> Self {
         let job = || -> Result<win32job::Job, win32job::JobError> {
             let mut limits = win32job::ExtendedLimitInfo::new();
@@ -165,7 +165,7 @@ impl Tree {
             Ok(job)
         };
         let job = job()
-            .inspect_err(|error| tracing::warn!("the agent's processes will outlive it: {error}"))
+            .inspect_err(|error| tracing::warn!("a program's processes will outlive it: {error}"))
             .ok();
         Self { job }
     }

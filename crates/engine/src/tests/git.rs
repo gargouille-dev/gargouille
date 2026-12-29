@@ -278,7 +278,7 @@ impl Setup {
             avatars: self.dir.0.join("avatars"),
             images: self.dir.0.join("images"),
             pictures: Arc::new(super::Offline),
-            programs: gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::from_env()),
+            host: super::host(),
         })
         .unwrap();
         block_on(engine.ready()).unwrap();

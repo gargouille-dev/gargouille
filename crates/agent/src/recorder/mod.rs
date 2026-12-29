@@ -60,9 +60,8 @@ use tokio::sync::mpsc;
 pub use scrub::{ACCOUNT, HOME, HOST, Machine, SECRET, Scrubber, Summary, USER};
 
 use gargouille_model::agent::{PromptContent, PromptSupport};
+use gargouille_sandbox::{Command, SandboxProvider, SandboxSpec};
 
-use crate::AgentCommand;
-use crate::process;
 use crate::recording::{self, AgentInfo, Header, Kind, ROOT, Recording, VERSION};
 use show::Show;
 
@@ -70,7 +69,7 @@ use show::Show;
 #[derive(Debug, Clone)]
 pub struct Options {
     /// The agent.
-    pub agent: AgentCommand,
+    pub agent: Command,
     /// What the recording covers, for its header.
     pub scenario: String,
     /// Where the session runs; a throwaway folder when `None`.
@@ -143,20 +142,25 @@ pub struct Recorded {
     pub skipped: Vec<String>,
 }
 
-/// Records a session with `options.agent`, driven by `input`; what happens is printed to `out`.
+/// Records a session with `options.agent`, run in a folder of `host`'s and driven by `input`; what happens is printed to `out`.
 /// The recording is returned as is: [`Scrubber`] it before writing it.
 ///
 /// # Errors
 ///
 /// When the agent does not start, initialise or open a session, or stops.
-pub async fn record(options: &Options, input: Input, out: &mut (dyn Write + Send)) -> io::Result<Recorded> {
+pub async fn record(
+    options: &Options,
+    host: &dyn SandboxProvider,
+    input: Input,
+    out: &mut (dyn Write + Send),
+) -> io::Result<Recorded> {
     let (folder, throwaway) = match &options.folder {
         Some(folder) => (std::path::absolute(folder)?, false),
         None => (throwaway_folder()?, true),
     };
     let mut show = Show::new(out);
     show.line(&format!("[folder] {}", folder.display()))?;
-    let result = run_agent(options, &folder, input, show).await;
+    let result = run_agent(options, host, &folder, input, show).await;
     if throwaway {
         let _ = std::fs::remove_dir_all(&folder);
     }
@@ -182,10 +186,10 @@ pub async fn record(options: &Options, input: Input, out: &mut (dyn Write + Send
 /// # Errors
 ///
 /// As [`record`], and when the recording cannot be written.
-pub fn run(options: &Options, path: &Path, machine: &Machine) -> io::Result<()> {
+pub fn run(options: &Options, host: &dyn SandboxProvider, path: &Path, machine: &Machine) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let mut stdout = io::stdout();
-    let recorded = runtime.block_on(record(options, Input::stdin(), &mut stdout))?;
+    let recorded = runtime.block_on(record(options, host, Input::stdin(), &mut stdout))?;
     let mut recording = recorded.recording;
     let summary = Scrubber::new(&recorded.root, machine).scrub(&mut recording);
     std::fs::write(path, recording.to_jsonl())?;
@@ -203,25 +207,22 @@ pub fn run(options: &Options, path: &Path, machine: &Machine) -> io::Result<()> 
 
 type Tape = (AgentInfo, Vec<recording::Line>, Vec<String>);
 
-async fn run_agent(options: &Options, folder: &Path, input: Input, show: Show<'_>) -> io::Result<Tape> {
+async fn run_agent(
+    options: &Options,
+    host: &dyn SandboxProvider,
+    folder: &Path,
+    input: Input,
+    show: Show<'_>,
+) -> io::Result<Tape> {
     let agent = &options.agent;
+    let sandbox = host.create(&SandboxSpec::in_folder(folder.to_owned())).await;
+    let mut command = agent.clone();
     // A relative path is the developer's, not the session folder's.
-    let program = if agent.program.components().count() > 1 {
-        std::path::absolute(&agent.program)?
-    } else {
-        agent.program.clone()
-    };
-    let mut command = tokio::process::Command::new(&program);
-    command
-        .args(&agent.args)
-        .envs(agent.env.iter().map(|(name, value)| (name, value)))
-        .current_dir(folder);
-    let process = process::spawn(command).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot start {}: {error}", agent.program.display()),
-        )
-    })?;
+    if Path::new(&agent.program).components().count() > 1 {
+        command.program = std::path::absolute(&agent.program)?.to_string_lossy().into_owned();
+    }
+    let process = sandbox.map_err(io::Error::other)?.exec(command).await;
+    let process = process.map_err(io::Error::other)?;
     tokio::spawn(async move {
         let mut lines = BufReader::new(process.stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -349,7 +350,7 @@ type Answer = Result<Value, Value>;
 
 impl Client<'_> {
     /// Initialises, opens a session in `folder` (or resumes `resume`), then follows the input until `:quit` or its end.
-    async fn converse(&mut self, agent: &AgentCommand, folder: &Path, resume: Option<&str>) -> io::Result<AgentInfo> {
+    async fn converse(&mut self, agent: &Command, folder: &Path, resume: Option<&str>) -> io::Result<AgentInfo> {
         let (info, can_close, can_resume) = self.initialize(agent).await?;
         match resume {
             Some(session) if can_resume => self.resume(session, folder).await?,
@@ -420,7 +421,7 @@ impl Client<'_> {
 
     /// `initialize` asking for v2, as Gargouille does; again in v1 when the agent answers 1: the
     /// agent, and whether it closes and resumes sessions.
-    async fn initialize(&mut self, agent: &AgentCommand) -> io::Result<(AgentInfo, bool, bool)> {
+    async fn initialize(&mut self, agent: &Command) -> io::Result<(AgentInfo, bool, bool)> {
         let initialized = self
             .call("initialize", to_value(&crate::v2::initialize()), false)
             .await?
@@ -461,7 +462,7 @@ impl Client<'_> {
         let field = |pointer: &str| initialized.pointer(pointer).and_then(Value::as_str).map(str::to_owned);
         let info = AgentInfo {
             name: field("/agentInfo/name").unwrap_or_else(|| {
-                let program = agent.program.file_stem().unwrap_or_default();
+                let program = Path::new(&agent.program).file_stem().unwrap_or_default();
                 program.to_string_lossy().into_owned()
             }),
             version: field("/agentInfo/version").unwrap_or_else(|| "unknown".to_owned()),
@@ -499,12 +500,12 @@ impl Client<'_> {
     }
 
     /// The agent answered v2: listing, resuming and closing come with `session`.
-    fn initialized_v2(&mut self, agent: &AgentCommand, initialized: &Value) -> io::Result<(AgentInfo, bool, bool)> {
+    fn initialized_v2(&mut self, agent: &Command, initialized: &Value) -> io::Result<(AgentInfo, bool, bool)> {
         self.v2 = true;
         let field = |pointer: &str| initialized.pointer(pointer).and_then(Value::as_str).map(str::to_owned);
         let info = AgentInfo {
             name: field("/info/name").unwrap_or_else(|| {
-                let program = agent.program.file_stem().unwrap_or_default();
+                let program = Path::new(&agent.program).file_stem().unwrap_or_default();
                 program.to_string_lossy().into_owned()
             }),
             version: field("/info/version").unwrap_or_else(|| "unknown".to_owned()),

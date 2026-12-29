@@ -126,7 +126,7 @@ fn start_with(dir: &TempDir, providers: &Path, provider: &Arc<Provider>, keys: &
         avatars: dir.0.join("avatars"),
         images: dir.0.join("images"),
         pictures: Arc::new(super::Offline),
-        programs: gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::from_env()),
+        host: super::host(),
     })
     .unwrap()
 }
@@ -364,7 +364,7 @@ fn a_providers_file_is_checked_at_start_and_its_unknown_keys_are_warnings() {
         avatars: dir.0.join("avatars"),
         images: dir.0.join("images"),
         pictures: Arc::new(super::Offline),
-        programs: gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::from_env()),
+        host: super::host(),
     };
     assert!(Engine::start(options).is_err(), "no version, no fallback");
 }
