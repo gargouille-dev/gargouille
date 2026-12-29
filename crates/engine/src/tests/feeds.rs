@@ -4,13 +4,12 @@
 //! its event.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::executor::block_on;
 use gargouille_model::{FeedEntry, ItemKey, Reason, Timestamp};
 
-use super::{FakeKind, FakeTokens, Script, TempDir, entry, key, poll};
-use crate::{AgentsConfig, Engine, EngineOptions, InboxQuery, SourcesConfig, ViewId};
+use super::{Script, TempDir, entry, key, poll, start_with_sources};
+use crate::{Engine, InboxQuery, ViewId};
 
 /// The notifications (an event feed), a search and a board (list feeds), through one connection.
 const SOURCES: &str = r#"
@@ -39,25 +38,6 @@ kind = "board"
 name = "Roadmap"
 "#;
 
-fn start(dir: &TempDir, script: &Arc<Script>, sources: &str) -> Engine {
-    Engine::start(EngineOptions {
-        database: dir.0.join("gargouille.db"),
-        sources: SourcesConfig::parse(sources).unwrap(),
-        agents: AgentsConfig::default(),
-        providers: dir.0.join("providers.toml"),
-        llm: Arc::new(gargouille_llm::HttpConnect),
-        kinds: vec![Arc::new(FakeKind(Arc::clone(script)))],
-        tokens: Arc::new(FakeTokens::default()),
-        poll_interval: Duration::from_secs(3600),
-        git: crate::GitOptions::new(dir.0.join("data")),
-        avatars: dir.0.join("avatars"),
-        images: dir.0.join("images"),
-        pictures: Arc::new(super::Offline),
-        host: super::host(),
-    })
-    .unwrap()
-}
-
 fn put(engine: &Engine, feed: &str, entries: &[FeedEntry]) {
     engine
         .shared
@@ -73,7 +53,7 @@ fn keys(rows: impl IntoIterator<Item = ItemKey>) -> Vec<ItemKey> {
 #[test]
 fn a_list_feeds_items_are_in_views_and_never_in_the_inbox() {
     let dir = TempDir::new();
-    let engine = start(&dir, &Arc::new(Script::default()), SOURCES);
+    let engine = start_with_sources(&dir, &Arc::new(Script::default()), SOURCES);
     put(
         &engine,
         "mine",
@@ -127,7 +107,7 @@ fn a_list_feeds_items_are_neither_notified_briefed_nor_read_in_the_background() 
         "inbox".into(),
         [Ok(poll(vec![entry(2, Reason::ReviewRequested, fresh)], "e1"))].into(),
     );
-    let engine = start(&dir, &script, SOURCES);
+    let engine = start_with_sources(&dir, &script, SOURCES);
     let mut notifications = engine.notifications();
 
     block_on(engine.sync_once()).unwrap();
@@ -158,7 +138,7 @@ fn a_list_feeds_items_are_neither_notified_briefed_nor_read_in_the_background() 
 #[test]
 fn each_list_feed_is_a_view_of_its_own() {
     let dir = TempDir::new();
-    let engine = start(&dir, &Arc::new(Script::default()), SOURCES);
+    let engine = start_with_sources(&dir, &Arc::new(Script::default()), SOURCES);
     // Watching: no built-in view keeps them, the list's own view does.
     put(
         &engine,

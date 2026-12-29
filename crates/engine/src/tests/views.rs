@@ -1,15 +1,12 @@
 //! Views: the built-in ones over why the feeds bring items, a board feed's cards in columns.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::executor::block_on;
 use gargouille_model::{Care, FeedEntry, ItemState, ItemType, Reason, Timestamp};
 
-use super::{FakeKind, FakeTokens, Script, TempDir, entry, key};
-use crate::{
-    AgentsConfig, Display, Engine, EngineOptions, GroupBy, Origin, SourcesConfig, ViewDefinition, ViewId, ViewQuery,
-};
+use super::{Script, TempDir, entry, key, start_with_sources};
+use crate::{Display, Engine, GroupBy, Origin, ViewDefinition, ViewId, ViewQuery};
 
 /// A notifications feed and a board, read through one connection.
 const SOURCES: &str = r#"
@@ -34,22 +31,7 @@ name = "Roadmap"
 
 /// An engine on [`SOURCES`] that reads no feed: the tests store what the feeds said.
 pub(super) fn start(dir: &TempDir) -> Engine {
-    Engine::start(EngineOptions {
-        database: dir.0.join("gargouille.db"),
-        sources: SourcesConfig::parse(SOURCES).unwrap(),
-        agents: AgentsConfig::default(),
-        providers: dir.0.join("providers.toml"),
-        llm: Arc::new(gargouille_llm::HttpConnect),
-        kinds: vec![Arc::new(FakeKind(Arc::new(Script::default())))],
-        tokens: Arc::new(FakeTokens::default()),
-        poll_interval: Duration::from_secs(3600),
-        git: crate::GitOptions::new(dir.0.join("data")),
-        avatars: dir.0.join("avatars"),
-        images: dir.0.join("images"),
-        pictures: Arc::new(super::Offline),
-        host: super::host(),
-    })
-    .unwrap()
+    start_with_sources(dir, &Arc::new(Script::default()), SOURCES)
 }
 
 /// Stores `entries` as what feed `feed` holds now.

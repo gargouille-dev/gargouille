@@ -10,8 +10,8 @@ use gargouille_model::{ItemKey, Reason, Timestamp};
 
 use gargouille_source::{ConnectionConfig, Connector, DefaultView, FeedKind, Secrets, SourceKind};
 
-use super::{FakeKind, FakeTokens, Script, TempDir, entry, key, poll};
-use crate::{AgentsConfig, Engine, EngineOptions, InboxQuery, SourcesConfig, ViewId};
+use super::{FakeKind, Script, TempDir, entry, key, options, poll};
+use crate::{Engine, EngineOptions, InboxQuery, SourcesConfig, ViewId};
 
 /// The fake kind, with two default views read through its `search` feed.
 struct WithDefaults(FakeKind);
@@ -66,19 +66,10 @@ url = "https://example.com"
 
 fn start(dir: &TempDir, script: &Arc<Script>, sources: &str, poll_interval: Duration) -> Engine {
     Engine::start(EngineOptions {
-        database: dir.0.join("gargouille.db"),
         sources: SourcesConfig::parse(sources).unwrap(),
-        agents: AgentsConfig::default(),
-        providers: dir.0.join("providers.toml"),
-        llm: Arc::new(gargouille_llm::HttpConnect),
         kinds: vec![Arc::new(WithDefaults(FakeKind(Arc::clone(script))))],
-        tokens: Arc::new(FakeTokens::default()),
         poll_interval,
-        git: crate::GitOptions::new(dir.0.join("data")),
-        avatars: dir.0.join("avatars"),
-        images: dir.0.join("images"),
-        pictures: Arc::new(super::Offline),
-        host: super::host(),
+        ..options(dir)
     })
     .unwrap()
 }
