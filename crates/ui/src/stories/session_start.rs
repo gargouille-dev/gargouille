@@ -1,16 +1,11 @@
 //! Mockups: how a session starts, now that it can run on this computer or in a sandbox (#1185).
 //!
-//! Three approaches, each with nothing touched, a sandbox chosen with its repository access, and
-//! what can't start:
+//! The setting saying how the session works in the repository ("New worktree") offers the
+//! sandboxes too. With nothing touched, the row under the composer is what it was; a sandbox adds
+//! one setting, its access to the repository. What can't start is said under the row, with what
+//! fixes it. Chosen over a step of its own (cards always in view) and one line opening a form.
 //!
-//! - **A, the same row.** The setting saying how the session works in the repository ("New
-//!   worktree") offers the sandboxes too. With nothing touched, the row is today's; a sandbox adds
-//!   one setting, its access.
-//! - **B, a step of its own.** Where it runs is a row of cards under the settings, always in view.
-//! - **C, one line that opens.** Every setting is said in one line, which opens a form.
-//!
-//! A also has its menus, its first time (no template yet), the gateway that doesn't answer, and
-//! the session once started. Nothing here is wired; what the catalogue lacks is composed here.
+//! Nothing here is wired; what the catalogue lacks is composed here.
 
 #![expect(
     clippy::disallowed_methods,
@@ -19,18 +14,17 @@
 
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, FontWeight, SharedString, Window, div, rems, size};
+use gpui_kit::{AnyElement, App, Div, Window, div, rems, size};
 
 use super::Story;
 use super::fake::{self, column, tool};
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{ControlSize, Radius, Space, Tone, Typography, TypographyExt as _, Width};
+use crate::tokens::{ControlSize, Radius, Space, Tone, Width};
 use crate::{
     AgentState, AgentStatus, AppFrame, Author, Button, ButtonVariant, Composer, ComposerState, ConversationStart,
-    DescriptionList, Document, DocumentHead, DropdownMenu, FormSection, GroupedList, Hint, IconName, Item, ItemGroup,
-    ItemSize, Kbd, Label, LineStatus, LinkedItems, ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Popover,
-    RadioCard, RadioCards, RadioGroup, Rail, RailItem, SessionRow, SessionSetting, SidePanel, StatusBar, Tab, TabBar,
-    TabVariant, TitleBar, TitleBarMode, Trace, TraceLine,
+    DescriptionList, Document, DocumentHead, DropdownMenu, GroupedList, Hint, IconName, Kbd, Label, LineStatus,
+    LinkedItems, ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Rail, RailItem, SessionRow, SessionSetting,
+    SidePanel, StatusBar, Tab, TabBar, TabVariant, TitleBar, TitleBarMode, Trace, TraceLine,
 };
 
 /// The words the access levels are said in, decided in #1185.
@@ -42,6 +36,9 @@ const READ_WRITE: (&str, &str) = (
 
 const REPOSITORY: &str = "tokio-rs/tokio";
 const SANDBOX: &str = "Rust, 8 GB";
+/// The sandbox outside its menu, where no heading says what it is.
+const SANDBOX_SAID: &str = "Sandbox: Rust, 8 GB";
+const LONG_SANDBOX_SAID: &str = "Sandbox: Rust with the integration tests' services and caches, 16 GB";
 const PROMPT: &str =
     "LocalSet aborts the process when a waker panics in wake_by_val. Find out why, and fix it with a test.";
 
@@ -54,26 +51,29 @@ pub(super) fn stories() -> Vec<Story> {
         render,
     };
     vec![
-        story("session-start-a-default", |w, cx| row(Row::Default, w, cx)),
-        story("session-start-a-first-time", |w, cx| row(Row::FirstTime, w, cx)),
-        story("session-start-a-where", |w, cx| row(Row::Where, w, cx)),
-        story("session-start-a-sandbox", |w, cx| row(Row::Sandbox, w, cx)),
-        story("session-start-a-access", |w, cx| row(Row::Access, w, cx)),
-        story("session-start-a-problem", |w, cx| row(Row::SignIn, w, cx)),
-        story("session-start-a-agents", |w, cx| row(Row::Agents, w, cx)),
-        story("session-start-a-gateway", |w, cx| row(Row::Gateway, w, cx)),
-        story("session-start-a-gateway-menu", |w, cx| row(Row::GatewayMenu, w, cx)),
-        story("session-start-a-started", started),
-        story("session-start-b-default", |w, cx| step(Step::Default, w, cx)),
-        story("session-start-b-sandbox", |w, cx| step(Step::Sandbox, w, cx)),
-        story("session-start-b-problem", |w, cx| step(Step::SignIn, w, cx)),
-        story("session-start-c-default", |w, cx| line(Line::Default, w, cx)),
-        story("session-start-c-sandbox", |w, cx| line(Line::Sandbox, w, cx)),
-        story("session-start-c-problem", |w, cx| line(Line::SignIn, w, cx)),
+        story("session-start-default", |w, cx| row(Row::Default, w, cx)),
+        story("session-start-first-time", |w, cx| row(Row::FirstTime, w, cx)),
+        story("session-start-where", |w, cx| row(Row::Where, w, cx)),
+        story("session-start-sandbox", |w, cx| row(Row::Sandbox, w, cx)),
+        story("session-start-access", |w, cx| row(Row::Access, w, cx)),
+        story("session-start-problem", |w, cx| row(Row::SignIn, w, cx)),
+        story("session-start-agents", |w, cx| row(Row::Agents, w, cx)),
+        story("session-start-gateway", |w, cx| row(Row::Gateway, w, cx)),
+        story("session-start-gateway-menu", |w, cx| row(Row::GatewayMenu, w, cx)),
+        story("session-start-started", started),
+        story("session-start-long-name", |w, cx| row(Row::LongName, w, cx)),
+        Story {
+            // The smallest window the app has: a long value pushes its caret out of the column
+            // ([#725](https://github.com/gargouille-dev/gargouille/issues/725)).
+            size: size(rems(848. / 14.), rems(480. / 14.)),
+            ..story("session-start-long-name-small-window", |w, cx| {
+                row(Row::LongName, w, cx)
+            })
+        },
     ]
 }
 
-// What every variant shares: the window as the app has it, the composer.
+// The window as the app has it, the composer.
 
 /// The window as the app draws it today: the palette's field and the settings in the title bar,
 /// three places, the sessions, `center`, the status bar.
@@ -356,7 +356,7 @@ fn repository_setting() -> SessionSetting {
     SessionSetting::new("start-repository", "Repository", IconName::FolderGit2, REPOSITORY)
 }
 
-// A: the same row.
+// The start.
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Row {
@@ -378,6 +378,8 @@ enum Row {
     Gateway,
     /// The gateway not answering, the menu open.
     GatewayMenu,
+    /// A sandbox of a long name chosen.
+    LongName,
 }
 
 const ON_THIS_COMPUTER: [(IconName, &str); 3] = [
@@ -385,17 +387,21 @@ const ON_THIS_COMPUTER: [(IconName, &str); 3] = [
     (IconName::FolderGit2, REPOSITORY),
     (IconName::GitBranchPlus, "New worktree"),
 ];
-const IN_SANDBOX: [(IconName, &str); 4] = [
-    (IconName::Bot, "Claude"),
-    (IconName::FolderGit2, REPOSITORY),
-    (IconName::Box, SANDBOX),
-    (IconName::Lock, READ_ONLY.0),
-];
+
+/// What the head says of a session in the sandbox `said`.
+fn in_sandbox(said: &'static str) -> [(IconName, &'static str); 4] {
+    [
+        (IconName::Bot, "Claude"),
+        (IconName::FolderGit2, REPOSITORY),
+        (IconName::Box, said),
+        (IconName::Lock, READ_ONLY.0),
+    ]
+}
 
 fn row(state: Row, window: &mut Window, cx: &mut App) -> AnyElement {
     let sandbox = matches!(
         state,
-        Row::Sandbox | Row::Access | Row::SignIn | Row::Agents | Row::Gateway
+        Row::Sandbox | Row::Access | Row::SignIn | Row::Agents | Row::Gateway | Row::LongName
     );
     let sandboxes = match state {
         Row::FirstTime => Sandboxes::None,
@@ -409,8 +415,13 @@ fn row(state: Row, window: &mut Window, cx: &mut App) -> AnyElement {
     };
     let blocked = problem_said.map(|(why, _)| why);
     let written = (sandbox || state == Row::GatewayMenu).then_some(PROMPT);
+    let said = if state == Row::LongName {
+        LONG_SANDBOX_SAID
+    } else {
+        SANDBOX_SAID
+    };
     let (icon, value) = if sandbox {
-        (IconName::Box, SANDBOX)
+        (IconName::Box, said)
     } else {
         (IconName::GitBranchPlus, "New worktree")
     };
@@ -433,7 +444,7 @@ fn row(state: Row, window: &mut Window, cx: &mut App) -> AnyElement {
         Some((why, fix)) => start.suggestion(problem(why, fix)),
         None => start,
     };
-    let parts: &[_] = if sandbox { &IN_SANDBOX } else { &ON_THIS_COMPUTER };
+    let parts: &[_] = if sandbox { &in_sandbox(said) } else { &ON_THIS_COMPUTER };
     draft(parts, start, cx)
 }
 
@@ -471,7 +482,7 @@ fn started(window: &mut Window, cx: &mut App) -> AnyElement {
             (IconName::Bot, "Claude"),
             (IconName::FolderGit2, REPOSITORY),
             (IconName::GitBranch, "gargouille/localset-abort"),
-            (IconName::Box, SANDBOX),
+            (IconName::Box, SANDBOX_SAID),
             (IconName::Lock, READ_ONLY.0),
         ],
     )
@@ -507,7 +518,7 @@ fn started(window: &mut Window, cx: &mut App) -> AnyElement {
         );
     let details = DescriptionList::new("session-details", "Session")
         .vertical(true)
-        .item("Runs in", "Rust, 8 GB, a sandbox")
+        .item("Runs in", SANDBOX_SAID)
         .item("Repository access", "Read-only: you push from Gargouille")
         .item("Repository", "tokio-rs/tokio · github.com")
         .item("Branch", "gargouille/localset-abort")
@@ -536,167 +547,4 @@ fn started(window: &mut Window, cx: &mut App) -> AnyElement {
             ),
         );
     window_of(page, true, cx)
-}
-
-// B: a step of its own.
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
-    Default,
-    Sandbox,
-    SignIn,
-}
-
-/// A card's name, its icon before it: the picture a choice card has room for.
-fn card(icon: IconName, name: &'static str, about: &'static str) -> RadioCard {
-    RadioCard::new(name)
-        .preview(Icon::new(icon).size(Space::Lg))
-        .description(about)
-}
-
-/// The access levels, both in sight with what they mean.
-fn access_group() -> RadioGroup {
-    RadioGroup::new("access", "Repository access")
-        .size(ControlSize::Sm)
-        .option_with_description(READ_ONLY.0, READ_ONLY.1)
-        .option_with_description(READ_WRITE.0, READ_WRITE.1)
-        .selected(Some(0))
-        .on_change(|_, _, _| {})
-}
-
-fn step(state: Step, window: &mut Window, cx: &mut App) -> AnyElement {
-    let sandbox = state != Step::Default;
-    let blocked = (state == Step::SignIn).then_some(SIGN_IN);
-    let start = start(composer("Claude", sandbox.then_some(PROMPT), blocked, window, cx))
-        .setting(agent_setting(sandbox))
-        .setting(repository_setting());
-    let start = if sandbox {
-        start
-    } else {
-        start.setting(
-            SessionSetting::new("start-worktree", "Worktree", IconName::GitBranchPlus, "New worktree")
-                .menu(|_, _| Menu::new()),
-        )
-    };
-    let places = RadioCards::new("places", "Where it runs")
-        .card(card(
-            IconName::Monitor,
-            "This computer",
-            "With your tools and your access",
-        ))
-        .card(card(IconName::Box, SANDBOX, "Sandbox with 3 agents"))
-        .card(card(IconName::Box, "Web", "Sandbox with 2 agents"))
-        .selected(Some(usize::from(sandbox)))
-        .on_change(|_, _, _| {});
-    let panel = column()
-        .w_full()
-        .pt(Space::Md)
-        .gap(Space::Lg)
-        .child(
-            FormSection::new("where", "Where it runs").child(
-                column()
-                    .gap(Space::Sm)
-                    .child(places)
-                    .children((state == Step::SignIn).then(|| problem(SIGN_IN, SIGN_IN_FIX))),
-            ),
-        )
-        .children(sandbox.then(|| FormSection::new("access-section", "Repository access").child(access_group())));
-    let parts: &[_] = if sandbox { &IN_SANDBOX } else { &ON_THIS_COMPUTER };
-    draft(parts, start.suggestion(panel), cx)
-}
-
-// C: one line that opens.
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Line {
-    Default,
-    Sandbox,
-    SignIn,
-}
-
-/// A row of the form: what it sets, its value at the end, a menu of the others.
-fn form_row(
-    id: &'static str,
-    name: &'static str,
-    value: &'static str,
-    menu: impl Fn(&mut Window, &mut App) -> Menu + 'static,
-) -> Item {
-    Item::new(id).size(ItemSize::Xs).title(name).action(DropdownMenu::new(
-        Button::new(SharedString::from(format!("{id}-value")), value)
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .accessible_name(format!("{name}: {value}")),
-        menu,
-    ))
-}
-
-/// The form the line opens: every setting on a row, what needs words in full.
-fn form(state: Line) -> AnyElement {
-    let agent = form_row("form-agent", "Agent", "Claude", |_, _| agent_menu(true));
-    let agent = if state == Line::SignIn {
-        agent.description_element(
-            Hint::new("form-problem", SIGN_IN)
-                .icon(IconName::TriangleAlert)
-                .tone(Tone::Warning)
-                .on_action(SIGN_IN_FIX, |_, _, _| {}),
-        )
-    } else {
-        agent
-    };
-    column()
-        .w(Width::Dialog)
-        .gap(Space::Sm)
-        .child(
-            ItemGroup::new("form", "Session settings")
-                .item(agent)
-                .item(form_row("form-repository", "Repository", REPOSITORY, |_, _| {
-                    Menu::new()
-                }))
-                .item(form_row("form-where", "Where it runs", SANDBOX, |_, _| {
-                    where_menu(Sandboxes::Ready, true)
-                })),
-        )
-        .child(
-            column()
-                .pl(Space::Xs)
-                // The radio group lets its descriptions run past its end by a radio's width.
-                .pr(Space::Xl)
-                .gap(Space::Sm)
-                .child(
-                    Label::new("Repository access")
-                        .typography(Typography::Sm)
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(access_group()),
-        )
-        .into_any_element()
-}
-
-fn line(state: Line, window: &mut Window, cx: &mut App) -> AnyElement {
-    let sandbox = state != Line::Default;
-    let blocked = (state == Line::SignIn).then_some(SIGN_IN);
-    let (icon, said, parts): (_, _, &[_]) = if sandbox {
-        (
-            IconName::Box,
-            "Claude on tokio-rs/tokio, in Rust, 8 GB, read-only",
-            &IN_SANDBOX,
-        )
-    } else {
-        (
-            IconName::Monitor,
-            "Claude on tokio-rs/tokio, in a new worktree on this computer",
-            &ON_THIS_COMPUTER,
-        )
-    };
-    let summary = Button::new("summary", said)
-        .leading_icon(icon)
-        .variant(ButtonVariant::Ghost)
-        .size(ControlSize::Sm)
-        .accessible_name(format!("Session settings: {said}"));
-    let summary = Popover::new("summary-form", summary, move |_, _| form(state))
-        .caret()
-        .label("Session settings")
-        .default_open(sandbox);
-    let start = start(composer("Claude", sandbox.then_some(PROMPT), blocked, window, cx)).suggestion(summary);
-    draft(parts, start, cx)
 }

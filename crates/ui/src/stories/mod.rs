@@ -100,7 +100,7 @@ pub enum Rest {
 /// the tooltip delay, or after a click. Every other story has the pointer outside.
 const POINTERS: &[(&str, Pointer)] = &[
     (
-        "session-start-a-first-time",
+        "session-start-first-time",
         Pointer {
             id: "start-where",
             parts: &[],
@@ -108,7 +108,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         },
     ),
     (
-        "session-start-a-where",
+        "session-start-where",
         Pointer {
             id: "start-where",
             parts: &[],
@@ -116,7 +116,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         },
     ),
     (
-        "session-start-a-access",
+        "session-start-access",
         Pointer {
             id: "start-access",
             parts: &[],
@@ -124,7 +124,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         },
     ),
     (
-        "session-start-a-agents",
+        "session-start-agents",
         Pointer {
             id: "start-agent",
             parts: &[],
@@ -132,7 +132,7 @@ const POINTERS: &[(&str, Pointer)] = &[
         },
     ),
     (
-        "session-start-a-gateway-menu",
+        "session-start-gateway-menu",
         Pointer {
             id: "start-where",
             parts: &[],
