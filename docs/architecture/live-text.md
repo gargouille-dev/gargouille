@@ -93,7 +93,7 @@ Read this to work on live item chips and references in text, Markdown images, or
 
 - **A bare reference (`#12`, `!45`) is never guessed** (#1012). It is read in the text's home, a
   repository (`Container`): the item's for an item's texts; for a session, the only repository it
-  was started with (`agents::home`: its item's, those of the items linked from the start, the one
+  was started with (`session::home`: its item's, those of the items linked from the start, the one
   it works in; a ticket is in none; a sub-agent's is its parent session's), read with its
   transcript (`SessionWindow::home`). With none or several there is no home: bare references stay
   text, and the agent's instructions ask for the full form (`owner/repo#12`). Items linked later

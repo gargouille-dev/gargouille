@@ -49,11 +49,9 @@ mod config;
 pub(crate) mod context;
 pub(crate) mod events;
 mod file;
-pub(crate) mod home;
 pub(crate) mod instructions;
 pub(crate) mod review;
 mod route;
-pub(crate) mod said;
 mod transcript;
 mod work;
 
@@ -190,16 +188,6 @@ async fn summary(shared: &Shared, key: SessionKey) -> Result<SessionSummary> {
         .store(move |store| store.read(|r| r.session(key)))
         .await?
         .ok_or(Error::UnknownSession(key))
-}
-
-/// Writes with `write` and publishes what changed.
-pub(crate) async fn written<T: Send + 'static>(
-    shared: &Shared,
-    write: impl FnOnce(&mut gargouille_store::Writer<'_>) -> gargouille_store::Result<T> + Send + 'static,
-) -> Result<T> {
-    let (value, commit) = shared.store(move |store| store.write(write)).await?;
-    shared.publish(commit);
-    Ok(value)
 }
 
 /// Every configured agent, whether its program is found, and how many of its sessions run with
@@ -782,7 +770,7 @@ async fn start_about(
 /// Deletes the sessions left starting, never kept by their starter (the app quit while they
 /// started): each with its folder or worktree, as a start that failed.
 pub(crate) async fn delete_left_starting(shared: Arc<Shared>) {
-    let left = match written(&shared, |w| w.left_starting()).await {
+    let left = match shared.write(|w| w.left_starting()).await {
         Ok(left) => left,
         Err(error) => {
             tracing::warn!("cannot read the sessions left starting: {error}");
@@ -971,31 +959,32 @@ async fn open(
     let (stored_agent, stored_session) = (agent.clone(), session.clone());
     let in_worktree = worktree.is_some();
     let now = Timestamp::now();
-    let key = written(&shared, move |w| {
-        let key = w.create_session(&NewSession {
-            agent: &stored_agent,
-            agent_session: &stored_session,
-            folder: &folder,
-            additional_directories: &directories,
-            about: options.about.as_ref(),
-            agent_title: None,
-            system_prompt: system_prompt.as_deref(),
-            system_prompt_sent: sent,
-            status: SessionStatus::Open,
-            created_at: now,
-            updated_at: now,
-            starting,
-        })?;
-        if let Some(worktree) = &worktree {
-            w.set_session_worktree(key, worktree)?;
-        }
-        w.link_from_start(key, &options.links, now)?;
-        if own_folder {
-            w.set_session_owns_folder(key)?;
-        }
-        Ok(key)
-    })
-    .await;
+    let key = shared
+        .write(move |w| {
+            let key = w.create_session(&NewSession {
+                agent: &stored_agent,
+                agent_session: &stored_session,
+                folder: &folder,
+                additional_directories: &directories,
+                about: options.about.as_ref(),
+                agent_title: None,
+                system_prompt: system_prompt.as_deref(),
+                system_prompt_sent: sent,
+                status: SessionStatus::Open,
+                created_at: now,
+                updated_at: now,
+                starting,
+            })?;
+            if let Some(worktree) = &worktree {
+                w.set_session_worktree(key, worktree)?;
+            }
+            w.link_from_start(key, &options.links, now)?;
+            if own_folder {
+                w.set_session_owns_folder(key)?;
+            }
+            Ok(key)
+        })
+        .await;
     let key = match key {
         Ok(key) => key,
         Err(error) => {
@@ -1062,11 +1051,12 @@ fn register(
             shared.agents_changed().await;
             shared.transcripts.flush().await;
             let now = Timestamp::now();
-            if let Err(error) = written(&shared, move |w| {
-                w.set_session_status(key, SessionStatus::Detached, now)?;
-                w.forget_subagent_activity(key)
-            })
-            .await
+            if let Err(error) = shared
+                .write(move |w| {
+                    w.set_session_status(key, SessionStatus::Detached, now)?;
+                    w.forget_subagent_activity(key)
+                })
+                .await
             {
                 tracing::warn!(%key, "cannot detach the session: {error}");
             }
@@ -1237,16 +1227,17 @@ async fn delivered(shared: &Shared, key: SessionKey, stop: StopReason, instructe
     if stop == StopReason::Refusal || (!instructed && through.is_none()) {
         return;
     }
-    let marked = written(shared, move |w| {
-        if instructed {
-            w.mark_system_prompt_sent(key)?;
-        }
-        match through {
-            Some(through) => w.mark_item_events_told(key, through),
-            None => Ok(()),
-        }
-    })
-    .await;
+    let marked = shared
+        .write(move |w| {
+            if instructed {
+                w.mark_system_prompt_sent(key)?;
+            }
+            match through {
+                Some(through) => w.mark_item_events_told(key, through),
+                None => Ok(()),
+            }
+        })
+        .await;
     if let Err(error) = marked {
         tracing::warn!(session = %key, "what the prompt told the agent is not marked delivered: {error}");
     }
@@ -1372,7 +1363,7 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     }
     // What its sub-agents were doing and allowed is not current: what the agent tells from now on
     // is (`session/resume` replays nothing).
-    written(&shared, move |w| w.forget_subagent_activity(key)).await?;
+    shared.write(move |w| w.forget_subagent_activity(key)).await?;
     let setup = SessionSetup {
         additional_directories: if supports.additional_directories {
             summary.additional_directories.clone()
@@ -1402,7 +1393,9 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     // resolves, as after a prompt.
     shared.transcripts.flush().await;
     let now = Timestamp::now();
-    let status = written(&shared, move |w| w.set_session_status(key, SessionStatus::Open, now)).await;
+    let status = shared
+        .write(move |w| w.set_session_status(key, SessionStatus::Open, now))
+        .await;
     if let Err(error) = status {
         end(connection).await;
         return Err(error);
@@ -1423,11 +1416,12 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
 async fn not_resumable(shared: &Shared, key: SessionKey, why: AgentFailure) -> Result<()> {
     shared.transcripts.flush().await;
     let now = Timestamp::now();
-    written(shared, move |w| {
-        w.set_session_status(key, SessionStatus::Detached, now)?;
-        w.forget_subagent_activity(key)
-    })
-    .await?;
+    shared
+        .write(move |w| {
+            w.set_session_status(key, SessionStatus::Detached, now)?;
+            w.forget_subagent_activity(key)
+        })
+        .await?;
     Err(Error::NotResumable { session: key, why })
 }
 
@@ -1435,7 +1429,7 @@ async fn not_resumable(shared: &Shared, key: SessionKey, why: AgentFailure) -> R
 /// written.
 async fn forget_told(shared: &Shared, key: SessionKey) {
     shared.transcripts.flush().await;
-    if let Err(error) = written(shared, move |w| w.forget_subagent_activity(key)).await {
+    if let Err(error) = shared.write(move |w| w.forget_subagent_activity(key)).await {
         tracing::warn!(%key, "cannot forget what its sub-agents were doing: {error}");
     }
 }
@@ -1460,12 +1454,13 @@ pub(crate) async fn close(shared: &Shared, key: SessionKey) -> Result<()> {
     shared.transcripts.flush().await;
     let now = Timestamp::now();
     // Its sub-agents with it: their work no longer known (the agent cancels it).
-    let closed = written(shared, move |w| {
-        let closed = w.set_session_status(key, SessionStatus::Closed, now)?;
-        w.forget_subagent_activity(key)?;
-        Ok(closed)
-    })
-    .await?;
+    let closed = shared
+        .write(move |w| {
+            let closed = w.set_session_status(key, SessionStatus::Closed, now)?;
+            w.forget_subagent_activity(key)?;
+            Ok(closed)
+        })
+        .await?;
     if !closed {
         return Err(Error::UnknownSession(key));
     }
@@ -1510,7 +1505,7 @@ pub(crate) async fn delete(shared: Arc<Shared>, key: SessionKey) -> Result<Agent
     // Its worktree with it, when Gargouille created it (never the clone): removed before the
     // session is, so that once it is gone, so is its worktree.
     crate::git::session_deleted(&shared, key, worktree).await;
-    written(&shared, move |w| w.delete_session(key)).await?;
+    shared.write(move |w| w.delete_session(key)).await?;
     // The folder made for it goes with it while empty: what the agent wrote there stays.
     if own_folder && let Err(error) = tokio::fs::remove_dir(&summary.folder).await {
         tracing::debug!(%key, "the session's folder stays: {error}");
@@ -1576,26 +1571,27 @@ pub(crate) async fn import(shared: &Shared, agent: String, session: AgentSession
         .ok_or_else(|| Error::UnknownAgent(agent.clone()))?;
     let folder = absolute(&session.folder)?;
     let now = Timestamp::now();
-    written(shared, move |w| {
-        if let Some(key) = w.session_by_agent(&agent, &session.id)? {
-            return Ok(key);
-        }
-        w.create_session(&NewSession {
-            agent: &agent,
-            agent_session: &session.id,
-            folder: &folder,
-            additional_directories: &session.additional_directories,
-            about: None,
-            agent_title: session.title.as_deref(),
-            system_prompt: None,
-            system_prompt_sent: None,
-            status: SessionStatus::Detached,
-            created_at: now,
-            updated_at: session.updated_at.unwrap_or(now),
-            starting: false,
+    shared
+        .write(move |w| {
+            if let Some(key) = w.session_by_agent(&agent, &session.id)? {
+                return Ok(key);
+            }
+            w.create_session(&NewSession {
+                agent: &agent,
+                agent_session: &session.id,
+                folder: &folder,
+                additional_directories: &session.additional_directories,
+                about: None,
+                agent_title: session.title.as_deref(),
+                system_prompt: None,
+                system_prompt_sent: None,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: session.updated_at.unwrap_or(now),
+                starting: false,
+            })
         })
-    })
-    .await
+        .await
 }
 
 /// Answers permission request `id`: its connection tells the answer as an event, written to the

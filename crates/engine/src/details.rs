@@ -560,17 +560,14 @@ async fn read_in(shared: &Shared, connector: &dyn Connector, item: &Item) -> Res
         item.updated_at
     };
     let (key, now) = (item.key.clone(), Timestamp::now());
-    let ((), commit) = shared
-        .store(move |store| {
-            store.write(|w| match fetched {
-                Fetched::Fresh { value, validator } => {
-                    w.put_details(&key, &value, validator.as_ref().map(|v| v.0.as_str()), version, now)
-                }
-                Fetched::Unchanged => w.details_confirmed(&key, version, now),
-            })
+    shared
+        .write(move |w| match fetched {
+            Fetched::Fresh { value, validator } => {
+                w.put_details(&key, &value, validator.as_ref().map(|v| v.0.as_str()), version, now)
+            }
+            Fetched::Unchanged => w.details_confirmed(&key, version, now),
         })
         .await?;
-    shared.publish(commit);
     Ok(running)
 }
 

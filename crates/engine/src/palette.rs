@@ -249,9 +249,8 @@ pub(crate) async fn forge_search(shared: &Shared, connection: String, text: Stri
         }
     };
     let stored = items.clone();
-    let ((), commit) = shared
-        .store(move |store| store.write(|w| stored.iter().try_for_each(|item| w.put_item(item))))
+    shared
+        .write(move |w| stored.iter().try_for_each(|item| w.put_item(item)))
         .await?;
-    shared.publish(commit);
     Ok(items)
 }

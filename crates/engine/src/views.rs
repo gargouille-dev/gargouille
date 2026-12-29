@@ -692,27 +692,17 @@ pub(crate) async fn choices(shared: &Shared) -> Result<ViewChoices> {
 /// Adds `definition`; its id.
 pub(crate) async fn add(shared: &Arc<Shared>, definition: &ViewDefinition) -> Result<ViewId> {
     let view = definition.to_new()?;
-    let id = write(shared, move |w| w.add_view(&view, Timestamp::now())).await?;
+    let id = shared.write(move |w| w.add_view(&view, Timestamp::now())).await?;
     Ok(ViewId::Saved(id))
 }
 
 /// Makes view `id` `definition`; false when it is gone.
 pub(crate) async fn edit(shared: &Arc<Shared>, id: i64, definition: &ViewDefinition) -> Result<bool> {
     let view = definition.to_new()?;
-    write(shared, move |w| w.edit_view(id, &view, Timestamp::now())).await
+    shared.write(move |w| w.edit_view(id, &view, Timestamp::now())).await
 }
 
 /// Deletes view `id`; false when it was gone.
 pub(crate) async fn delete(shared: &Arc<Shared>, id: i64) -> Result<bool> {
-    write(shared, move |w| w.delete_view(id)).await
-}
-
-/// Writes, then publishes what changed.
-async fn write<T: Send + 'static>(
-    shared: &Arc<Shared>,
-    call: impl FnOnce(&mut gargouille_store::Writer<'_>) -> gargouille_store::Result<T> + Send + 'static,
-) -> Result<T> {
-    let (value, commit) = shared.store(move |store| store.write(call)).await?;
-    shared.publish(commit);
-    Ok(value)
+    shared.write(move |w| w.delete_view(id)).await
 }

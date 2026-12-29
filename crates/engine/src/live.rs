@@ -331,19 +331,11 @@ async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> 
     // The checks alone: the other sections stay those of the item's version they were read at
     // (stale ones stay stale until read whole).
     let stored_key = key.clone();
-    let written = shared
-        .store(move |store| store.write(|w| w.put_details_sections(&stored_key, &sections)))
-        .await;
-    let stored = match written {
-        Ok(((), commit)) => {
-            shared.publish(commit);
-            true
-        }
-        Err(error) => {
-            tracing::warn!("cannot store the checks read: {error}");
-            false
-        }
-    };
+    let stored = shared
+        .write(move |w| w.put_details_sections(&stored_key, &sections))
+        .await
+        .inspect_err(|error| tracing::warn!("cannot store the checks read: {error}"))
+        .is_ok();
     // Conditional on what was read only once it is stored.
     shared
         .live
