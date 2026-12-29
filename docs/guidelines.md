@@ -28,3 +28,12 @@ From the [gpui-kit Coding Guides](https://gpui-kit.com/docs/coding-guides).
 | Every component renders with an element id and an accessibility role; a label when it has a name | review |
 | One version of each gpui crate: gpui-kit pins them | `cargo xtask check-deps` |
 
+
+## Pull requests
+
+| Rule | Enforced by |
+|---|---|
+| Every pull request gets an adversarial review before it merges: a reviewer who assumes the change is wrong, reads and runs the code rather than the description, and reports each finding with its location, a failure scenario and how it was confirmed | review, linked from the pull request |
+| A finding is fixed in the pull request that introduced it, not in a follow-up; a stacked pull request is then restacked and reviewed again | review |
+| Green CI is necessary, not sufficient: a pull request merges when the checks pass **and** the review has no open blocker or major | review |
+| A description claims only what was checked: the tests that exist, the commands that were run | review |
