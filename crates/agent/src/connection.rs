@@ -745,14 +745,20 @@ async fn crashed(running: &mut Running, error: Error) -> Error {
     if !matches!(error, Error::Stopped) {
         return error;
     }
-    match tokio::time::timeout(GRACE, running.process.ended()).await {
-        Ok(Ok(exit)) => AgentFailure::Crashed {
-            status: exit.to_string(),
-            stderr: running.stderr.last_lines(GRACE).await,
+    let exit = match tokio::time::timeout(GRACE, running.process.ended()).await {
+        Ok(Ok(exit)) => exit,
+        Ok(Err(unknown)) => {
+            tracing::warn!("how the agent ended is not known: {unknown}");
+            return error;
         }
-        .into(),
-        _ => error,
+        // It runs on: its connection ended, not itself.
+        Err(_) => return error,
+    };
+    AgentFailure::Crashed {
+        status: exit.to_string(),
+        stderr: running.stderr.last_lines(GRACE).await,
     }
+    .into()
 }
 
 fn unsupported(what: impl Into<String>) -> Error {
