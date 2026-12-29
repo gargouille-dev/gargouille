@@ -40,6 +40,7 @@ mod overlays;
 mod panel;
 mod review;
 mod review_diff;
+mod sandbox_settings;
 mod search_list;
 mod session_setting;
 mod settings;
@@ -361,6 +362,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(search_list::stories());
     stories.extend(command_palette::stories());
     stories.extend(session_setting::stories());
+    stories.extend(sandbox_settings::stories());
     stories.extend(commit_picker::stories());
     stories.extend(finish_review::stories());
     stories.extend(review_diff::stories());
