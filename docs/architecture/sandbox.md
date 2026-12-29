@@ -1,0 +1,36 @@
+# Sandboxes (`gargouille-sandbox`)
+
+Read this to work on where a session runs, or to write a provider. The engine's side is [workspaces and git](engine-git.md) and [agent sessions](engine-agents.md); why it is so: [decision 0010](../decisions/0010-sandbox-providers.md).
+
+`gargouille-sandbox` holds the abstraction alone. The engine depends on it and never on a provider; each provider is a crate of its own (`gargouille-sandbox-<name>`) that never depends on the engine; the binary chooses them (`cargo xtask check-deps`).
+
+## What a provider answers for
+
+| | What it is |
+|---|---|
+| `SandboxProvider` | A sandbox's life: `create`, `attach` (again, by its id), `list` (by its labels), `stop` and `start`, `destroy` |
+| `Sandbox` | What is done inside one: `exec`, `read`, `write`, and where its workspace is (`workdir`) |
+| `Process` | A command running there: its three streams, and its end (`Running`). An agent speaking ACP needs nothing more |
+| `Capabilities` | What it can do |
+
+- **Life and inside are apart.** A sandbox left by another run is destroyed by its id, without starting it to get at it.
+- **It knows neither git nor a token.** The engine puts a repository in the workspace and takes commits out with git, run there as any command.
+- **What it can't do is said, never pretended**: `Error::Unsupported`, and the capability is off. The engine reads capabilities, never a provider's name.
+- **An id is the provider's**: the engine keeps it and never reads it.
+- **A process ends with every process it started**, when it is stopped (two seconds to end by itself once its input is closed, then asked, then killed) and when it is dropped (killed at once).
+- **A `Command` is no shell's**: arguments go as they are. Its variables may be secrets: `Debug` never prints their values.
+- Errors say what failed in no provider's terms (`NoProgram`, `Gone`, `TooLarge`…); `Failed` is what the provider said, for the user.
+
+## A new provider
+
+1. A crate `gargouille-sandbox-<name>` implementing `SandboxProvider`.
+2. The conformance suite in its tests, against the real thing:
+
+   ```rust
+   gargouille_sandbox::conformance!(Here);
+   ```
+
+   `Here` is a `Fixture`: how to connect to the provider again, as another run would, and a spec for a new sandbox. The suite needs `sh`, `cat` and `sleep` in it. A capability that is off is checked to be refused.
+3. Only what the provider alone does is tested beside.
+
+`FakeProvider` (feature `test-support`) keeps its sandboxes in memory and runs programs written in Rust, for the tests of what uses a provider. It passes the suite too.

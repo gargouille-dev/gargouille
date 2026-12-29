@@ -2511,6 +2511,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gargouille-sandbox"
+version = "0.2.0"
+dependencies = [
+ "futures",
+ "gargouille-sandbox",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "gargouille-source"
 version = "0.2.0"
 dependencies = [
