@@ -39,6 +39,7 @@ mod briefs;
 mod config;
 mod connections;
 mod details;
+mod failures;
 mod fetch;
 mod git;
 mod handle;
@@ -639,16 +640,21 @@ impl Shared {
         self.connections.now().connector(connection)
     }
 
-    /// Runs a database call on the blocking pool.
+    /// Runs a database call on the blocking pool. The connection or the feed it is made for, if any,
+    /// ends once it is done, even if who made it is cut ([`connections::held`]).
     async fn store<T: Send + 'static>(
         &self,
         call: impl FnOnce(&Store) -> gargouille_store::Result<T> + Send + 'static,
     ) -> Result<T> {
-        let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || call(&store))
-            .await
-            .map_err(|_| Error::Stopped)?
-            .map_err(Error::from)
+        let (store, held) = (Arc::clone(&self.store), connections::held());
+        tokio::task::spawn_blocking(move || {
+            // Until the call ends, whatever ends it.
+            let _held = held;
+            call(&store)
+        })
+        .await
+        .map_err(|_| Error::Stopped)?
+        .map_err(Error::from)
     }
 
     /// Runs `write` in one transaction on the blocking pool, then publishes what it changed.
@@ -656,33 +662,35 @@ impl Shared {
         &self,
         write: impl FnOnce(&mut gargouille_store::Writer<'_>) -> gargouille_store::Result<T> + Send + 'static,
     ) -> Result<T> {
-        Ok(self.commit((), write).await?.0)
+        Ok(self.commit(write).await?.0)
     }
 
-    /// The same, with what it changed; `held` is let go of once it is published. Both are done where
-    /// it writes: a caller dropped meanwhile leaves nothing stored that nobody was told of.
+    /// The same, with what it changed. It is published where it is written: a caller dropped
+    /// meanwhile leaves nothing stored that nobody was told of.
     async fn commit<T: Send + 'static>(
         &self,
-        held: impl Send + 'static,
         write: impl FnOnce(&mut gargouille_store::Writer<'_>) -> gargouille_store::Result<T> + Send + 'static,
     ) -> Result<(T, Commit)> {
         let changes = self.changes.clone();
         self.store(move |store| {
             let (value, commit) = store.write(write)?;
             publish(&changes, commit.clone());
-            drop(held);
             Ok((value, commit))
         })
         .await
     }
 
     /// `connection`'s read token belongs to `login`: the user's own items are known by it. A new
-    /// one is told as a change of the connection, so that lists apply the rules again.
+    /// one is told as a change of the connection, so that lists apply the rules again; nothing once
+    /// it ended.
     async fn learned_login(&self, connection: &Connection, login: &str) {
-        if connection.learn(login) {
-            self.publish_unrecorded(Changed::Connection, connection.id().to_owned())
-                .await;
-        }
+        let learned = async {
+            if connection.learn(login) {
+                self.publish_unrecorded(Changed::Connection, connection.id().to_owned())
+                    .await;
+            }
+        };
+        connection.run(learned).await;
     }
 
     /// Tells the frontends `entity` `key` changed with nothing written to the store (a file, a
@@ -750,13 +758,20 @@ fn connection_hooks(shared: &Weak<Shared>) -> connections::Hooks {
             let shared = tried.upgrade();
             Box::pin(async move {
                 if let Some(shared) = shared {
-                    // What its items offer is known now, and those shown can be read.
-                    shared.publish_unrecorded(Changed::Connections, String::new()).await;
-                    live::watch_again(&shared);
+                    connection_tried(&shared).await;
                 }
             })
         }),
     }
+}
+
+/// A connection was tried: what its items offer is known now, those shown can be read, and it may have
+/// the images none had.
+async fn connection_tried(shared: &Arc<Shared>) {
+    shared.images.forget_failures();
+    shared.avatars.forget_failures();
+    shared.publish_unrecorded(Changed::Connections, String::new()).await;
+    live::watch_again(shared);
 }
 
 /// The configuration changed, the connections `ended` having ended: what failed or was refused
@@ -931,8 +946,8 @@ impl Engine {
 
     /// `sources.toml` changed: the connections and feeds of `sources` from now on, without stopping
     /// anything else. Those added start, those removed stop, those that changed connect again; the
-    /// others go on, a read of theirs in flight too. Resolves once what stopped stores and tells
-    /// nothing more, the frontends were told ([`Changed::Connections`]), and each connection started
+    /// others go on, a read of theirs in flight too. Resolves once what was read in the background
+    /// through what stopped stores and tells nothing more, the frontends were told ([`Changed::Connections`]), and each connection started
     /// was tried: one that could not connect says so in [`Engine::status`], and stops no other.
     ///
     /// [`Error::Config`] when an id is there twice, or a feed's connection is not: nothing changes.
@@ -1461,10 +1476,12 @@ impl Engine {
     pub fn image(&self, url: String, home: Option<ItemKey>, asked: bool) -> Handle<ImageOutcome> {
         self.spawn(move |shared| {
             Box::pin(async move {
+                // Before the connections are looked at: one tried meanwhile is to be asked.
+                let asking = shared.images.asking();
                 let connectors = shared.connections.now().attachment_connectors(home.as_ref());
                 shared
                     .images
-                    .get(&url, &connectors, asked, Timestamp::now())
+                    .get(&url, &connectors, asking, asked, Timestamp::now())
                     .await
                     .map_err(|refused| Error::Image {
                         problem: refused.problem,

@@ -103,7 +103,7 @@ impl Fixture {
     }
 
     fn get_asked(&self, images: &Images, url: &str, asked: bool, now: i64) -> Result<ImageFormat, String> {
-        match runtime().block_on(images.get(url, &self.connectors(), asked, Timestamp(now))) {
+        match runtime().block_on(images.get(url, &self.connectors(), images.asking(), asked, Timestamp(now))) {
             Ok(ImageOutcome::Image(image)) => Ok(image.format),
             Ok(ImageOutcome::AskFirst) => Err("ask first".to_owned()),
             Err(refused) => Err(format!("{:?}: {}", refused.problem, refused.why)),
@@ -348,8 +348,20 @@ fn many_asking_together_read_it_once() {
     let connectors = fixture.connectors();
     let (first, second) = runtime().block_on(async {
         futures::join!(
-            images.get("https://cdn.example/a.png", &connectors, true, Timestamp(0)),
-            images.get("https://cdn.example/a.png", &connectors, true, Timestamp(0)),
+            images.get(
+                "https://cdn.example/a.png",
+                &connectors,
+                images.asking(),
+                true,
+                Timestamp(0)
+            ),
+            images.get(
+                "https://cdn.example/a.png",
+                &connectors,
+                images.asking(),
+                true,
+                Timestamp(0)
+            ),
         )
     });
     assert!(first.is_ok() && second.is_ok());

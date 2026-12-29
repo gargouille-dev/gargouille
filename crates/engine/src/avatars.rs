@@ -27,6 +27,8 @@ use gargouille_source::http::{Fetch, MAX_PICTURE, Request, Response};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::failures::{Asking, Failures};
+
 /// What the pictures kept may weigh together, at most.
 pub(crate) const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -96,12 +98,13 @@ impl std::fmt::Debug for Avatars {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Reads {
-    /// Each picture being read, with the items waiting for it (who asked first, and who asked
-    /// while it was read).
-    reading: HashMap<String, Vec<ItemKey>>,
-    failed: HashMap<String, Timestamp>,
+    /// Each picture being read, by its URL and what it is asked of, with the items waiting for it
+    /// (who asked first, and who asked while it was read): once the connections changed, a read from
+    /// before is not waited for.
+    reading: HashMap<(String, Asking), Vec<ItemKey>>,
+    failed: Failures<()>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -146,7 +149,10 @@ impl Avatars {
             fetch,
             max_bytes: MAX_BYTES,
             index: Arc::new(tokio::sync::Mutex::new(None)),
-            reads: Mutex::default(),
+            reads: Mutex::new(Reads {
+                reading: HashMap::new(),
+                failed: Failures::new(RETRY_AFTER),
+            }),
             saving: Arc::new(AtomicBool::new(false)),
             permits: tokio::sync::Semaphore::new(AT_ONCE),
             lists: Mutex::default(),
@@ -242,7 +248,7 @@ impl Avatars {
     ) -> Vec<ItemKey> {
         let wanted = urls.into_iter().map(|url| (key.clone(), url)).collect();
         let mut told: Vec<ItemKey> = Vec::new();
-        self.fetch_each(connector, wanted, now, now, &mut |keys| {
+        self.fetch_each(connector, self.asking(), wanted, now, now, &mut |keys| {
             for key in keys {
                 if !told.contains(&key) {
                     told.push(key);
@@ -266,6 +272,7 @@ impl Avatars {
     pub(crate) async fn fetch_each(
         &self,
         connector: &dyn Connector,
+        asking: Asking,
         wanted: Vec<(ItemKey, String)>,
         now: Timestamp,
         shown_since: Timestamp,
@@ -275,11 +282,6 @@ impl Avatars {
         if wanted.is_empty() {
             return;
         }
-        self.reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .failed
-            .retain(|_, at| now.0.saturating_sub(at.0) < RETRY_AFTER);
         // Each URL is claimed once its read may start: an item opened meanwhile reads (or waits
         // for) its own pictures without waiting for the ones queued before them here. Everything
         // that takes the index happens in these futures, all polled together: none waits for
@@ -289,10 +291,10 @@ impl Avatars {
             .map(|(url, keys)| {
                 async move {
                     let permit = self.permits.acquire().await.ok()?;
-                    let etag = self.claim(&url, keys, now, shown_since).await?;
+                    let etag = self.claim(&url, asking, keys, now, shown_since).await?;
                     let read = self.read(connector, &url, etag.as_deref()).await;
                     drop(permit);
-                    Some(self.settle(&url, read, now, shown_since).await)
+                    Some(self.settle(&url, asking, read, now, shown_since).await)
                 }
                 .boxed()
             })
@@ -335,6 +337,7 @@ impl Avatars {
     async fn claim(
         &self,
         url: &str,
+        asking: Asking,
         keys: Vec<ItemKey>,
         now: Timestamp,
         shown_since: Timestamp,
@@ -342,7 +345,7 @@ impl Avatars {
         let mut index = self.index.lock().await;
         let index = self.loaded(&mut index).await;
         let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(waiting) = reads.reading.get_mut(url) {
+        if let Some(waiting) = reads.reading.get_mut(&(url.to_owned(), asking)) {
             for key in keys {
                 if !waiting.contains(&key) {
                     waiting.push(key);
@@ -352,14 +355,14 @@ impl Avatars {
         }
         let kept = index.pictures.get(url);
         if !is_https(url)
-            || reads.failed.contains_key(url)
+            || reads.failed.of(url, now).is_some()
             || kept.is_some_and(|kept| now.0.saturating_sub(kept.read_at.0) < FRESH_FOR)
             || shown_weight(index, shown_since, url) >= self.max_bytes
         {
             return None;
         }
         let etag = kept.and_then(|kept| kept.etag.clone());
-        reads.reading.insert(url.to_owned(), keys);
+        reads.reading.insert((url.to_owned(), asking), keys);
         Some(etag)
     }
 
@@ -368,6 +371,7 @@ impl Avatars {
     async fn settle(
         &self,
         url: &str,
+        asking: Asking,
         read: gargouille_source::Result<Response>,
         now: Timestamp,
         shown_since: Timestamp,
@@ -379,7 +383,7 @@ impl Avatars {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .reading
-            .remove(url)
+            .remove(&(url.to_owned(), asking))
             .unwrap_or_default();
         match read {
             Ok(response) if response.not_modified() => {
@@ -392,7 +396,7 @@ impl Avatars {
                 let size = u64::try_from(response.body.len()).unwrap_or(u64::MAX);
                 // It would push out a picture shown: left to the initials for a while.
                 if shown_weight(index, shown_since, url).saturating_add(size) > self.max_bytes {
-                    self.failed(url, now, "no room beside the pictures shown");
+                    self.failed(url, asking, now, "no room beside the pictures shown");
                     return (Vec::new(), None);
                 }
                 match self.keep(index, url, &response, now).await {
@@ -404,11 +408,11 @@ impl Avatars {
                 }
             }
             Ok(_) => {
-                self.failed(url, now, "not a picture");
+                self.failed(url, asking, now, "not a picture");
                 (Vec::new(), None)
             }
             Err(error) => {
-                self.failed(url, now, &error.to_string());
+                self.failed(url, asking, now, &error.to_string());
                 (Vec::new(), None)
             }
         }
@@ -438,17 +442,31 @@ impl Avatars {
 
     /// The pictures that could not be read may be asked again: the connections changed.
     pub(crate) fn forget_failures(&self) {
-        self.reads.lock().unwrap_or_else(PoisonError::into_inner).failed.clear();
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .failed
+            .forget();
     }
 
-    fn failed(&self, url: &str, now: Timestamp, why: &str) {
+    /// What the pictures asked for from now on are asked of: taken before looking at the connection
+    /// that reads them.
+    pub(crate) fn asking(&self) -> Asking {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .failed
+            .asking()
+    }
+
+    fn failed(&self, url: &str, asking: Asking, now: Timestamp, why: &str) {
         // The URL may name its owner: it is left out.
         tracing::debug!("a picture could not be read: {why}");
         self.reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .failed
-            .insert(url.to_owned(), now);
+            .add(asking, url, now, ());
     }
 
     /// Writes `response`'s picture of `url` to the file named after its content; the file it
@@ -687,6 +705,7 @@ async fn fetch_and_tell(
     if wanted.is_empty() {
         return;
     }
+    let asking = shared.avatars.asking();
     let Ok(connector) = shared.connector(connection) else {
         return;
     };
@@ -694,9 +713,16 @@ async fn fetch_and_tell(
     let fetching = async move {
         shared
             .avatars
-            .fetch_each(connector.as_ref(), wanted, Timestamp::now(), shown_since, &mut |keys| {
-                let _ = sender.unbounded_send(keys);
-            })
+            .fetch_each(
+                connector.as_ref(),
+                asking,
+                wanted,
+                Timestamp::now(),
+                shown_since,
+                &mut |keys| {
+                    let _ = sender.unbounded_send(keys);
+                },
+            )
             .await;
         // The sender goes: the telling below ends.
     };

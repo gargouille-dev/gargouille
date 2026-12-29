@@ -20,13 +20,27 @@ pub(super) struct Life {
     work: TaskTracker,
 }
 
-/// Held by a write to the store, which goes on when who asked for it is cut: the end waits for it.
-pub(crate) type Held = TaskTrackerToken;
+tokio::task_local! {
+    /// The work of the lives what runs now is done in.
+    static LIVES: Vec<TaskTracker>;
+}
+
+/// The hold of the call to the store being made on the lives it is made in: such a call goes on when
+/// who made it is cut, and an end waits until this is dropped. Nothing outside of any. Taken by
+/// [`Shared::store`](crate::Shared::store), the one way to the store, so that no read has to think of
+/// it; what a life's work spawns is out of it.
+pub(crate) fn held() -> Vec<TaskTrackerToken> {
+    LIVES
+        .try_with(|lives| lives.iter().map(TaskTracker::token).collect())
+        .unwrap_or_default()
+}
 
 impl Life {
     /// Does `work`, unless it ends first: `None`, `work` dropped where it was.
     pub(super) async fn run<T>(&self, work: impl Future<Output = T>) -> Option<T> {
-        self.work.track_future(self.until_ended(work)).await
+        let mut lives = LIVES.try_with(Clone::clone).unwrap_or_default();
+        lives.push(self.work.clone());
+        self.work.track_future(self.until_ended(LIVES.scope(lives, work))).await
     }
 
     /// Waits for `work` until it ends, then not a step further
@@ -39,7 +53,7 @@ impl Life {
         }
     }
 
-    /// Ends it: once this resolves, all that ran in it was dropped, its writes under way done.
+    /// Ends it: once this resolves, all that ran in it was dropped, its calls to the store done.
     pub(super) async fn end(&self) {
         self.ended.cancel();
         self.work.close();
@@ -150,6 +164,12 @@ impl Connection {
         self.life.run(work).await
     }
 
+    /// How many works and calls to the store run in it.
+    #[cfg(test)]
+    pub(crate) fn under_way(&self) -> usize {
+        self.life.work.len()
+    }
+
     /// Remembers that the user is `login` on it; whether it is new.
     pub(crate) fn learn(&self, login: &str) -> bool {
         let mut known = self.login.lock().unwrap_or_else(PoisonError::into_inner);
@@ -205,10 +225,5 @@ impl Feed {
     /// Reads it with `read`, unless it ends first.
     pub(crate) async fn run<T>(&self, read: impl Future<Output = T>) -> Option<T> {
         self.life.run(read).await
-    }
-
-    /// Held by each write its read makes, to be over when the feed's end is.
-    pub(crate) fn held(&self) -> Held {
-        self.life.work.token()
     }
 }

@@ -5,8 +5,9 @@
 //! - **One moment at a time:** [`Connections::now`] is a [`Snapshot`], never changed: a change puts
 //!   another in its place.
 //! - **An end is an end:** what is read through a connection, or for a feed, runs in its life
-//!   ([`connection`]). A change takes the old one's place first, then waits for what it was doing to be
-//!   dropped and its writes under way to be done, then begins the new one.
+//!   ([`connection`]). A change takes the old one's place first, waits for what it was doing to be
+//!   dropped and its calls to the store to be done, has what was learned through it forgotten, then
+//!   begins the new one.
 //! - **Each on its own:** connections are tried at the same time, a feed read once its own is
 //!   connected: one that does not answer holds no other, nor the next change.
 //!
@@ -29,18 +30,19 @@ use gargouille_source::{FeedConfig, SourceKind};
 use tokio::sync::{SetOnce, watch};
 use tokio::task::JoinHandle;
 
-pub(crate) use self::connection::{Connection, Feed};
+pub(crate) use self::connection::{Connection, Feed, held};
 use self::difference::Difference;
 pub(crate) use self::snapshot::Snapshot;
 use crate::{Result, SourcesConfig, Status, TokenStore};
 
-/// What the connections ask of the engine. Each is called with nothing of theirs held, so it may
-/// ask them anything but to wait for a change.
+/// What the connections ask of the engine. None may wait for a change to be made or told
+/// ([`Connections::settle`]): a change waits for them.
 pub(crate) struct Hooks {
     /// Reads a feed, again and again: dropped when the feed ends.
     pub(crate) read_feed: Box<dyn Fn(Arc<Feed>) -> BoxFuture<'static, ()> + Send + Sync>,
     /// The configuration changed, the connections of these ids having ended: what was learned
-    /// through them is to be forgotten.
+    /// through them is to be forgotten, before what takes their place begins. Called while the
+    /// change is being made.
     pub(crate) changed: Box<dyn Fn(Vec<String>) -> BoxFuture<'static, ()> + Send + Sync>,
     /// The connection of this id was tried: connected, or not.
     pub(crate) tried: Box<dyn Fn(String) -> BoxFuture<'static, ()> + Send + Sync>,
@@ -56,8 +58,8 @@ pub(crate) struct Connections {
     now: RwLock<Arc<Snapshot>>,
     /// What was asked and is not begun yet.
     wanted: Mutex<Option<Wanted>>,
-    /// Held from the end of what a change ends to the beginning of what it begins: one change at a
-    /// time. Not while connecting.
+    /// Held from the end of what a change ends to the beginning of what it begins, what was learned
+    /// being forgotten in between: one change at a time. Not while connecting.
     changing: tokio::sync::Mutex<()>,
     /// Whether the feeds are read.
     reading: watch::Sender<bool>,
@@ -76,10 +78,8 @@ struct Wanted {
 /// Set once a change is made and told, and what it begins was tried.
 type Settled = Arc<SetOnce<()>>;
 
-/// A change made, not told yet.
+/// A change made, what it begins not tried yet.
 struct Begun {
-    /// The connections that ended.
-    ended: Vec<String>,
     /// Each connection begun being tried.
     connecting: Vec<JoinHandle<()>>,
     settled: Settled,
@@ -183,7 +183,6 @@ impl Connections {
     /// made here, or by another's call.
     pub(crate) async fn settle(self: &Arc<Self>, settled: Settled) {
         if let Some(begun) = self.change().await {
-            (self.hooks.changed)(begun.ended).await;
             join_all(begun.connecting).await;
             // Its only setter: it was taken with the change.
             let _ = begun.settled.set(());
@@ -191,7 +190,7 @@ impl Connections {
         settled.wait().await;
     }
 
-    /// Ends what the changes asked end, and begins what they begin.
+    /// Ends what the changes asked end, has it forgotten, and begins what they begin.
     async fn change(self: &Arc<Self>) -> Option<Begun> {
         let _changing = self.changing.lock().await;
         let Wanted {
@@ -207,9 +206,9 @@ impl Connections {
         end(&before, &difference).await;
         self.status
             .send_modify(|status| forget(status, &before, &next, &difference));
+        (self.hooks.changed)(difference.connections.ended().cloned().collect()).await;
         Some(Begun {
             connecting: self.begin(&next, difference.connections.begun(), difference.feeds.begun()),
-            ended: difference.connections.ended().cloned().collect(),
             settled,
         })
     }

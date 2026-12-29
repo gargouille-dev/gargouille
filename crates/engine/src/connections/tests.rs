@@ -67,8 +67,14 @@ impl Fixture {
                 })
             }),
             changed: Box::new(move |ended| {
-                let _ = changed.send(Told::Changed(ended));
-                Box::pin(async {})
+                let changed = changed.clone();
+                Box::pin(async move {
+                    // Not at once: what begins before it would be told first.
+                    for _ in 0..20 {
+                        tokio::task::yield_now().await;
+                    }
+                    let _ = changed.send(Told::Changed(ended));
+                })
             }),
             tried: Box::new(move |id| {
                 let _ = tried.send(Told::Tried(id));
@@ -157,14 +163,16 @@ async fn what_does_not_change_goes_on_undisturbed() {
     fixture.give(&sources(&["b", "c"])).await;
 
     let told = soon(fixture.next(4)).await;
-    assert_eq!(told[0], Told::Dropped("a-feed".into()), "ended before anything else");
-    for expected in [
-        Told::Changed(ids(&["a"])),
-        Told::Tried("c".into()),
-        Told::Reads("c-feed".into()),
-    ] {
-        assert!(told.contains(&expected), "{expected:?} in {told:?}");
-    }
+    assert_eq!(
+        told,
+        [
+            Told::Dropped("a-feed".into()),
+            Told::Changed(ids(&["a"])),
+            Told::Tried("c".into()),
+            Told::Reads("c-feed".into()),
+        ],
+        "ended, forgotten, then begun"
+    );
     assert!(fixture.told.is_empty(), "nothing of b");
     let now = fixture.connections.now();
     assert!(Arc::ptr_eq(
@@ -184,8 +192,9 @@ async fn a_change_ends_once_the_writes_under_way_are_done() {
     let written = Arc::new(AtomicBool::new(false));
     let (go_on, wait) = std::sync::mpsc::channel::<()>();
     // A write goes on when who asked for it is dropped.
+    let held = feed.run(async { held() }).await.unwrap();
     std::thread::spawn({
-        let (held, written) = (feed.held(), Arc::clone(&written));
+        let written = Arc::clone(&written);
         move || {
             wait.recv().unwrap();
             written.store(true, Ordering::SeqCst);

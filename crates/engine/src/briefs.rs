@@ -517,7 +517,7 @@ async fn scan(
     // it), places it as it is now: told now. Without a model, the rules placed every item when
     // its feed stored it: told then.
     if asking.choice.is_some() {
-        sync::notify_new(shared, ()).await;
+        sync::notify_new(shared).await;
     }
     Ok((due, wrote))
 }
@@ -629,7 +629,7 @@ async fn write_due(shared: &Shared) -> Result<(bool, Option<usize>)> {
                 written += 1;
                 put(shared, vec![brief]).await?;
                 // Placed by the agent: told when in Needs you.
-                sync::notify_new(shared, ()).await;
+                sync::notify_new(shared).await;
                 wrote = true;
             }
             // An item opened, or new ones due: looked at above.
@@ -639,7 +639,7 @@ async fn write_due(shared: &Shared) -> Result<(bool, Option<usize>)> {
     wrote |= wait_for_tomorrow(shared, queue, &asking).await?;
     // What the round placed and was not told yet (written as waiting, a brief held for a newer
     // version): told once.
-    sync::notify_new(shared, ()).await;
+    sync::notify_new(shared).await;
     Ok((wrote, Some(day_left)))
 }
 

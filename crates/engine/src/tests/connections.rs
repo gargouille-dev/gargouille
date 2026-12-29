@@ -425,17 +425,7 @@ fn an_item_shown_is_watched_again_once_its_connection_is() {
     let dir = TempDir::new();
     let script = Arc::new(Script::default());
     *script.live_every.lock().unwrap() = Some(Duration::from_millis(10));
-    *script.details_always.lock().unwrap() = Some(vec![Section::Checks(vec![Check {
-        name: "test".into(),
-        status: CheckStatus::InProgress,
-        conclusion: None,
-        url: None,
-        run_id: None,
-        job_id: Some("job".into()),
-        started_at: None,
-        completed_at: None,
-        steps: Vec::new(),
-    }])]);
+    *script.details_always.lock().unwrap() = Some(vec![Section::Checks(vec![running("test")])]);
     answer(&script, "inbox", Ok(poll(vec![item_of("fake", 1)], "e1")));
     let engine = start(&dir, &script, &[FAKE]);
     eventually(|| stored(&engine, 1));
@@ -463,4 +453,172 @@ fn the_warnings_are_those_of_the_sources_given_last() {
     assert_eq!(engine.config_warnings().len(), 1);
     give(&engine, &[FAKE]);
     assert_eq!(engine.config_warnings(), Vec::<String>::new());
+}
+
+/// Holds the store's writes from now on, until what is given back is dropped.
+fn hold_writes(engine: &Engine) -> std::sync::mpsc::Sender<()> {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (there, held) = std::sync::mpsc::channel();
+    let store = Arc::clone(&engine.shared.store);
+    std::thread::spawn(move || {
+        store.write(|_| {
+            there.send(()).unwrap();
+            // Until the sender is dropped.
+            let _ = released.recv();
+            Ok(())
+        })
+    });
+    held.recv().unwrap();
+    release
+}
+
+/// What a connection reads in the background and is storing as it ends: the change waits for it, and
+/// it is told.
+#[test]
+fn a_change_waits_for_what_the_connection_is_storing() {
+    type Reads = fn(&Engine) -> Option<crate::DetailsWatch>;
+    let details: Reads = |engine| {
+        drop(engine.spawn(|shared| {
+            Box::pin(async move {
+                crate::details::round(&shared, std::time::Instant::now()).await;
+                Ok(())
+            })
+        }));
+        None
+    };
+    let item: Reads = |engine| {
+        drop(engine.refresh_items(vec![key(1)]));
+        None
+    };
+    let live: Reads = |engine| Some(engine.watch_details(key(1)));
+    for (what, reads) in [("details", details), ("an item", item), ("its checks", live)] {
+        let dir = TempDir::new();
+        let script = Arc::new(Script::default());
+        answer(&script, "inbox", Ok(poll(vec![item_of("fake", 1)], "e1")));
+        let engine = start(&dir, &script, &[FAKE]);
+        eventually(|| stored(&engine, 1));
+        *script.details_always.lock().unwrap() = Some(vec![Section::Checks(vec![running("before")])]);
+        if what == "its checks" {
+            block_on(engine.refresh_details(key(1))).unwrap();
+        }
+        polled_after(&engine, 0);
+        *script.in_background.lock().unwrap() = what == "details";
+        *script.live_every.lock().unwrap() = (what == "its checks").then_some(Duration::from_secs(60));
+        script
+            .live_checks
+            .lock()
+            .unwrap()
+            .push_back(Ok(gargouille_source::Fetched::Fresh {
+                value: vec![running("after")],
+                validator: None,
+            }));
+        let mut renamed = item_of("fake", 1).item;
+        renamed.title = "Renamed".into();
+        script
+            .items
+            .lock()
+            .unwrap()
+            .push_back(Ok(gargouille_source::Fetched::Fresh {
+                value: renamed,
+                validator: None,
+            }));
+        let connection = Arc::clone(engine.shared.connections.now().connection("fake").unwrap());
+        let release = hold_writes(&engine);
+        let _shown = reads(&engine);
+        // The source answered: it is being stored.
+        eventually(|| connection.under_way() > 1 && asked(&script, what));
+
+        let mut answer = std::pin::pin!(engine.token_changed("fake".into()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            futures::FutureExt::now_or_never(answer.as_mut()).is_none(),
+            "{what}: answered before it was stored"
+        );
+        let mut changes = engine.changes();
+        drop(release);
+        block_on(answer).unwrap();
+        let told = std::iter::from_fn(|| changes.try_recv().ok())
+            .flat_map(|commit| commit.changes)
+            .any(|change| change.key == key(1).to_string());
+        assert!(told, "{what}: stored, and told by then");
+    }
+}
+
+/// Whether the source was asked for `what`.
+fn asked(script: &Script, what: &str) -> bool {
+    match what {
+        "details" => !script.details_read.lock().unwrap().is_empty(),
+        "an item" => !script.items_read.lock().unwrap().is_empty(),
+        _ => !script.live_read.lock().unwrap().is_empty(),
+    }
+}
+
+fn running(name: &str) -> Check {
+    Check {
+        name: name.into(),
+        status: CheckStatus::InProgress,
+        conclusion: None,
+        url: None,
+        run_id: None,
+        job_id: Some("job".into()),
+        started_at: None,
+        completed_at: None,
+        steps: Vec::new(),
+    }
+}
+
+/// Who the user is, answered late through a connection that ended: nothing is told of it.
+#[test]
+fn a_login_learned_of_a_connection_that_ended_is_not_told() {
+    let dir = TempDir::new();
+    let engine = start(&dir, &Arc::new(Script::default()), &[FAKE]);
+    let before = Arc::clone(engine.shared.connections.now().connection("fake").unwrap());
+    block_on(engine.token_changed("fake".into())).unwrap();
+    let mut changes = engine.changes();
+    block_on(engine.spawn(move |shared| {
+        Box::pin(async move {
+            shared.learned_login(&before, "someone-else").await;
+            Ok(())
+        })
+    }))
+    .unwrap();
+    let told = std::iter::from_fn(|| changes.try_recv().ok())
+        .flat_map(|commit| commit.changes)
+        .any(|change| change.entity == Changed::Connection);
+    assert!(!told);
+}
+
+/// An image none could give may be a connection's just tried.
+#[test]
+fn an_image_that_failed_is_asked_again_once_a_connection_is_tried() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start(&dir, &script, &[FAKE]);
+    let url = "https://cdn.example/a.png";
+    for _ in 0..2 {
+        script.pictures.on(
+            gargouille_source::http::Method::Get,
+            "/a.png",
+            gargouille_source::replay::status(404),
+        );
+    }
+    let image = || block_on(engine.image(url.into(), None, true)).map(drop);
+    assert!(image().is_err());
+    let asked = script.pictures.sent().len();
+    assert!(image().is_err());
+    assert_eq!(
+        script.pictures.sent().len(),
+        asked,
+        "failed a moment ago: not asked again"
+    );
+    // The hook alone: what a connection tried does.
+    block_on(engine.spawn(|shared| {
+        Box::pin(async move {
+            crate::connection_tried(&shared).await;
+            Ok(())
+        })
+    }))
+    .unwrap();
+    assert!(image().is_err());
+    assert!(script.pictures.sent().len() > asked, "asked again");
 }

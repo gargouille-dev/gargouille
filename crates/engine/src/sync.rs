@@ -241,7 +241,7 @@ async fn poll_once_in(
         entry.next_poll_at = Some(later(now, wait));
     });
     if stored {
-        notify_new(shared, feed.held()).await;
+        notify_new(shared).await;
         shared.details_wake.notify_one();
     }
     wait
@@ -270,9 +270,7 @@ impl PollReport for Report<'_> {
             let (feed_id, connection) = (self.feed.config.id.clone(), self.feed.config.connection.clone());
             let stored = self
                 .shared
-                .commit(self.feed.held(), move |w| {
-                    w.put_feed(&feed_id, &connection, &entries, complete)
-                })
+                .commit(move |w| w.put_feed(&feed_id, &connection, &entries, complete))
                 .await;
             match stored {
                 Ok(((), commit)) => {
@@ -321,7 +319,7 @@ async fn store_poll(
     #[cfg(test)]
     hold(shared).await;
     let ((), commit) = shared
-        .commit(feed.held(), move |w| {
+        .commit(move |w| {
             if !poll.unchanged {
                 w.put_feed(&feed_id, &connection, &poll.entries, poll.complete)?;
             }
@@ -423,7 +421,7 @@ async fn record_failure(
     };
     let (feed_id, connection, stored_error) = (feed.config.id.clone(), feed.config.connection.clone(), message.clone());
     let stored = shared
-        .commit(feed.held(), move |w| {
+        .commit(move |w| {
             w.put_feed_cursor(&feed_id, &connection, &cursor)?;
             w.connection_failed(&connection, &stored_error, offline_since)
         })
@@ -447,10 +445,9 @@ pub(crate) const DEFAULT_VIEWS_EVERY: Duration = Duration::from_mins(10);
 
 /// Tells the user once about each new item of the inbox's Needs you (an event feed's, updated
 /// after the engine started), once it is placed there as it is now: by its brief when briefs are
-/// on (#583), by the rules otherwise. `held` is let go of once they are told, or nothing is to be:
-/// both are done where it is recorded, so that a caller dropped meanwhile leaves none recorded and
-/// not told.
-pub(crate) async fn notify_new(shared: &Shared, held: impl Send + 'static) {
+/// on (#583), by the rules otherwise. Told where it is recorded: a caller dropped meanwhile leaves
+/// none recorded and not told.
+pub(crate) async fn notify_new(shared: &Shared) {
     let started_at = shared.started_at;
     let now = shared.connections.now();
     let logins = now.logins();
@@ -459,8 +456,6 @@ pub(crate) async fn notify_new(shared: &Shared, held: impl Send + 'static) {
     let notifications = shared.notifications.clone();
     let told = shared
         .store(move |store| {
-            // Until this ends, whatever ends it.
-            let _held = held;
             let (entries, known) = inbox::Known::read(store, logins)?;
             let placed: Vec<gargouille_model::Item> = inbox::merge(inbox::events_only(entries, &events), &known)
                 .into_iter()
