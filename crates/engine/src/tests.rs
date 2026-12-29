@@ -762,10 +762,14 @@ fn read_feed(engine: &Engine, id: &str) {
     .unwrap();
 }
 
-/// What `engine` tells from now on, its connections tried and that told: the first change is what the
-/// test does.
-fn changes_from_now(engine: &Engine) -> tokio::sync::broadcast::Receiver<crate::Commit> {
+/// Waits until `engine`'s connections were tried, and that told: what comes next is the test's doing.
+fn launched(engine: &Engine) {
     eventually(|| engine.status().borrow().ready);
+}
+
+/// What `engine` tells once [`launched`]: the first change is what the test does.
+fn changes_from_now(engine: &Engine) -> tokio::sync::broadcast::Receiver<crate::Commit> {
+    launched(engine);
     engine.changes()
 }
 
