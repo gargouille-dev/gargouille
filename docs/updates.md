@@ -65,8 +65,8 @@ ask for an administrator's password.
 | End-to-end test (feature `e2e-key`) | `http://127.0.0.1:38917/latest.json` | `crates/update/keys/e2e-test.pub` | `12719E2CC679EAA0` |
 
 - The endpoint and the key are in the source, never read from the environment.
-- `gargouille update --info` prints the key id, the endpoint, the detected installation and
-  whether the updater is compiled in.
+- `gargouille update --info` prints the key id, the endpoint, the detected installation,
+  whether the updater is compiled in, and why the app can't replace itself, when it can't.
 - **The test key cannot reach a release build:** `e2e-key` refuses to compile without debug
   assertions. Its private half (`keys/e2e-test.key`, no password) is committed on purpose.
 - The release endpoint answers only once the repository is public.
@@ -96,7 +96,7 @@ Copies older than N must update through N; skipping it fails the signature check
 ## From the command line
 
 ```sh
-gargouille update --info   # key id, endpoint, installation, updater on/off
+gargouille update --info   # key id, endpoint, installation, updater on/off, blocked
 gargouille update          # checks for a newer version
 gargouille update --yes    # checks and installs it
 ```

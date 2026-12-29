@@ -222,24 +222,39 @@ mod tests {
         }
     }
 
-    /// On every Unix: only a read-only file system cannot be made here.
+    /// On every Unix: only a read-only file system cannot be made here. Not as root, whom
+    /// permissions don't stop.
     #[cfg(unix)]
     #[test]
     fn a_bundle_is_replaceable_when_it_and_its_folder_can_be_written() {
         use std::fs::{self, Permissions};
         use std::os::unix::fs::PermissionsExt as _;
+        use std::path::PathBuf;
 
-        let folder = std::env::temp_dir().join(format!("gargouille-bundle-{}", std::process::id()));
-        let bundle = folder.join("Gargouille.app");
+        /// Writable again and removed, whatever the test asserted.
+        struct Folder(PathBuf);
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                for path in [self.0.join("Gargouille.app"), self.0.clone()] {
+                    let _ = fs::set_permissions(path, Permissions::from_mode(0o755));
+                }
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let folder = Folder(std::env::temp_dir().join(format!("gargouille-bundle-{}", std::process::id())));
+        let bundle = folder.0.join("Gargouille.app");
         fs::create_dir_all(&bundle).unwrap();
         replaceable(&bundle).unwrap();
-        for locked in [&bundle, &folder] {
+        for locked in [&bundle, &folder.0] {
             fs::set_permissions(locked, Permissions::from_mode(0o555)).unwrap();
             let refused = replaceable(&bundle).map_err(|error| error.kind());
             fs::set_permissions(locked, Permissions::from_mode(0o755)).unwrap();
             assert_eq!(refused, Err(io::ErrorKind::PermissionDenied), "{}", locked.display());
         }
-        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
