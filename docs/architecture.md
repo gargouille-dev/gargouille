@@ -44,7 +44,7 @@ Read this index, then only the topic file your task touches (each is a few KB).
 - [Engine: feeds and details](architecture/engine-sync.md): sync, background and live details, attention, fetching items
 - [Engine: briefs and model calls](architecture/engine-briefs.md): providers, `complete`, briefs and their outcomes
 - [Engine: agent sessions](architecture/engine-agents.md): agent config, sessions, prompts, attachments, sub-agents, the transcript writer
-- [Engine: git](architecture/engine-git.md): worktrees, clones, snapshots, links, push
+- [Engine: workspaces and git](architecture/engine-git.md): where a session works, worktrees, clones, snapshots, links, push
 - [Store](architecture/store.md): tables, migrations, transcripts, the full-text index
 - [Model and source traits](architecture/model-and-source.md): plain types, `SourceKind`, `Connector`, the HTTP client
 - [GitHub, GitLab, Jira](architecture/connectors.md): what each source kind reads and writes

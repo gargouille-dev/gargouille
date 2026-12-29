@@ -83,6 +83,7 @@ pub use route::agent_route;
 pub(crate) use route::through_provider;
 pub(crate) use transcript::Queue;
 
+use crate::workspace::{self, Workspace, absolute};
 use crate::{Error, Result, Shared};
 
 /// The running sessions, and the agent each request waiting for the user came from.
@@ -320,7 +321,7 @@ struct Own {
     held_children: usize,
     /// What it tells of its session followed for background snapshots, when the session works in
     /// a worktree.
-    watcher: Option<crate::git::Watcher>,
+    watcher: Option<workspace::Watcher>,
     /// What it tells of its session followed for its follow-ups.
     follower: Option<work::Follower>,
 }
@@ -577,7 +578,7 @@ impl Publish {
         &self,
         session: &SessionId,
         key: SessionKey,
-        watcher: Option<crate::git::Watcher>,
+        watcher: Option<workspace::Watcher>,
         follower: Option<work::Follower>,
     ) {
         let mut own = self.lock();
@@ -703,11 +704,6 @@ pub(crate) async fn sign_out(shared: &Shared, id: &str) -> Result<()> {
     stopped(connection, signed_out).await
 }
 
-/// `path`, absolute (from the engine's working directory).
-fn absolute(path: &Path) -> Result<PathBuf> {
-    std::path::absolute(path).map_err(|error| Error::Config(format!("{}: {error}", path.display())))
-}
-
 pub(crate) async fn start(
     shared: Arc<Shared>,
     agent: String,
@@ -729,42 +725,13 @@ async fn start_about(
     starting: bool,
 ) -> Result<SessionKey> {
     let launch = command(&shared, &agent).await?;
-    let options = (options, context);
-    match workplace {
-        Workplace::Folder(folder) => open(shared, launch, absolute(&folder)?, options, None, (false, starting)).await,
-        Workplace::NewFolderIn(root) => {
-            // A folder of its own, made for it: removed when it does not start.
-            let own = new_folder(&absolute(&root)?).await?;
-            let started = open(shared, launch, own.clone(), options, None, (true, starting)).await;
-            if started.is_err()
-                && let Err(error) = tokio::fs::remove_dir(&own).await
-            {
-                tracing::warn!(
-                    "cannot remove {}, made for a session that did not start: {error}",
-                    own.display()
-                );
-            }
-            started
-        }
-        Workplace::Worktree { clone, request } => {
-            // The session runs in a worktree of the clone, removed if it does not start.
-            let worktree = crate::git::prepare(&shared, &absolute(&clone)?, &request).await?;
-            let started = open(
-                Arc::clone(&shared),
-                launch,
-                worktree.path.clone(),
-                options,
-                Some(worktree.clone()),
-                (false, starting),
-            )
-            .await;
-            match started {
-                Ok(key) => crate::git::session_started(&shared, key, &worktree).await,
-                Err(_) => crate::git::discard(&shared, &worktree).await,
-            }
-            started
-        }
+    let workspace = Workspace::prepare(&shared, &workplace).await?;
+    let opened = open(Arc::clone(&shared), launch, &workspace, (options, context), starting).await;
+    match opened {
+        Ok(key) => workspace.started(&shared, key).await,
+        Err(_) => workspace.discard(&shared).await,
     }
+    opened
 }
 
 /// Deletes the sessions left starting, never kept by their starter (the app quit while they
@@ -884,41 +851,15 @@ async fn first_turn(
     accepted(shared, key, prompt).await
 }
 
-/// A new empty folder under `root` (made too when missing), named for now
-/// (`2026-12-12T10-31-04Z`; `-2`, `-3`… after it when that one exists): never one already there.
-async fn new_folder(root: &Path) -> Result<PathBuf> {
-    let cannot = |path: &Path, error: std::io::Error| Error::Config(format!("{}: {error}", path.display()));
-    tokio::fs::create_dir_all(root)
-        .await
-        .map_err(|error| cannot(root, error))?;
-    // `:` is no file name's on Windows.
-    let name = Timestamp::now().to_rfc3339().replace(':', "-");
-    for n in 1_u32.. {
-        let folder = if n == 1 {
-            root.join(&name)
-        } else {
-            root.join(format!("{name}-{n}"))
-        };
-        match tokio::fs::create_dir(&folder).await {
-            Ok(()) => return Ok(folder),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(cannot(&folder, error)),
-        }
-    }
-    unreachable!("a free name comes before u32::MAX")
-}
-
-/// Starts `command` in `folder` and opens a session with it there, stored with `options` and
-/// `worktree`, where it works in git, about `context` (its items, in its system prompt);
-/// `own_folder` when Gargouille made `folder` for it; `starting` when its first message starts
-/// it: not listed until its starter keeps it.
+/// Starts `command` in `workspace` and opens a session with it there, stored with `options` and
+/// where it works, about `context` (its items, in its system prompt); `starting` when its first
+/// message starts it: not listed until its starter keeps it.
 async fn open(
     shared: Arc<Shared>,
     (command, launch): (AgentCommand, Launch),
-    folder: PathBuf,
+    workspace: &Workspace,
     (options, context): (StartOptions, Option<String>),
-    worktree: Option<gargouille_model::agent::Worktree>,
-    (own_folder, starting): (bool, bool),
+    starting: bool,
 ) -> Result<SessionKey> {
     let directories = options
         .additional_directories
@@ -931,7 +872,7 @@ async fn open(
         .filter(|prompt| !prompt.trim().is_empty())
         .or_else(|| launch.config.system_prompt.clone());
     let agent = launch.config.id.clone();
-    let (connection, publish) = spawn(&shared, &command, &folder).await?;
+    let (connection, publish) = spawn(&shared, &command, workspace.folder()).await?;
     // Its provider, before any session: none set, no session.
     if let Err(error) = route::apply(&shared, &launch.config, &connection).await {
         end(connection).await;
@@ -948,7 +889,7 @@ async fn open(
         system_prompt: sent.and(system_prompt.clone()),
     };
     // Signed out, say: the agent is ended, the failure told.
-    let session = match connection.open_session(&folder, &setup).await {
+    let session = match connection.open_session(workspace.folder(), &setup).await {
         Ok(session) => session,
         Err(error) => return stopped(connection, Err(error)).await,
     };
@@ -957,14 +898,14 @@ async fn open(
         return stopped(connection, Err(error)).await;
     }
     let (stored_agent, stored_session) = (agent.clone(), session.clone());
-    let in_worktree = worktree.is_some();
+    let stored_workspace = workspace.clone();
     let now = Timestamp::now();
     let key = shared
         .write(move |w| {
             let key = w.create_session(&NewSession {
                 agent: &stored_agent,
                 agent_session: &stored_session,
-                folder: &folder,
+                folder: stored_workspace.folder(),
                 additional_directories: &directories,
                 about: options.about.as_ref(),
                 agent_title: None,
@@ -975,13 +916,8 @@ async fn open(
                 updated_at: now,
                 starting,
             })?;
-            if let Some(worktree) = &worktree {
-                w.set_session_worktree(key, worktree)?;
-            }
             w.link_from_start(key, &options.links, now)?;
-            if own_folder {
-                w.set_session_owns_folder(key)?;
-            }
+            stored_workspace.store(w, key)?;
             Ok(key)
         })
         .await;
@@ -996,7 +932,7 @@ async fn open(
     publish.own(
         &session,
         key,
-        in_worktree.then(|| crate::git::Watcher::new(&shared, key)),
+        workspace.watcher(&shared, key),
         Some(work::Follower::new(Arc::clone(&work))),
     );
     register(&shared, key, connection, (agent, session), launch, work);
@@ -1171,7 +1107,7 @@ pub(crate) async fn accepted(
     let prompted = running.work.prompted().await;
     // Once the previous turn's end is done in git (its snapshot, its links, which read the
     // user's last message: this one is queued after), or the follow-up's.
-    let turn = crate::git::turn_starts(shared, key).await;
+    let turn = workspace::turn_starts(shared, key).await;
     let telling = shared.telling.hold().await;
     // The events queued so far, written: read with what goes before the prompt.
     shared.transcripts.flush().await;
@@ -1200,13 +1136,13 @@ pub(crate) async fn accepted(
         drop(prompted);
         // First, before the agent goes on by itself: what it told of this turn, written, and read.
         shared.transcripts.flush().await;
-        let worked = crate::git::worked(&shared, key).await;
+        let worked = workspace::worked(&shared, key).await;
         if let Ok(stop) = &stop {
             delivered(&shared, key, *stop, instructed, events.last().map(|event| event.seq)).await;
         }
         // The turn ended (the agent idle, or gone): what it worked on offered for
         // linking, its worktree snapshotted, in the background.
-        crate::git::turn_ended(&shared, key, turn, worked).await;
+        workspace::turn_ended(&shared, key, turn, worked).await;
         // Whatever it ended with, the session's own item, the items linked to it and those its
         // agent named read again, in the background: what its agent did to them shows.
         crate::items::work_ended(&shared, key).await;
@@ -1332,13 +1268,13 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     // re-read on resume).
     let system_prompt = shared.store(move |store| store.read(|r| r.system_prompt(key))).await?;
     let (command, launch) = command(&shared, &summary.agent).await?;
-    let in_worktree = crate::git::worktree_of(&shared, key).await.is_some();
-    let (connection, publish) = spawn(&shared, &command, &summary.folder).await?;
+    let workspace = Workspace::stored(&shared, key, summary.folder.clone()).await;
+    let (connection, publish) = spawn(&shared, &command, workspace.folder()).await?;
     let work = work::Work::new(&shared, key);
     publish.own(
         &summary.agent_session,
         key,
-        in_worktree.then(|| crate::git::Watcher::new(&shared, key)),
+        workspace.watcher(&shared, key),
         Some(work::Follower::new(Arc::clone(&work))),
     );
     let supports = connection.report().sessions;
@@ -1494,22 +1430,10 @@ pub(crate) async fn delete(shared: Arc<Shared>, key: SessionKey) -> Result<Agent
         },
     };
     shared.transcripts.flush().await;
-    let own_folder = shared
-        .store(move |store| store.read(|r| r.session_owns_folder(key)))
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%key, "cannot tell whether the session's folder is its own, it stays: {error}");
-            false
-        });
-    let worktree = crate::git::worktree_of(&shared, key).await;
-    // Its worktree with it, when Gargouille created it (never the clone): removed before the
-    // session is, so that once it is gone, so is its worktree.
-    crate::git::session_deleted(&shared, key, worktree).await;
+    // What was made for it with it, removed before the session is: once it is gone, so are they.
+    let workspace = Workspace::stored(&shared, key, summary.folder).await;
+    workspace.remove(&shared, key).await;
     shared.write(move |w| w.delete_session(key)).await?;
-    // The folder made for it goes with it while empty: what the agent wrote there stays.
-    if own_folder && let Err(error) = tokio::fs::remove_dir(&summary.folder).await {
-        tracing::debug!(%key, "the session's folder stays: {error}");
-    }
     Ok(at_agent)
 }
 

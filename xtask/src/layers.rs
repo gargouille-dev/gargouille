@@ -4,6 +4,9 @@
 //! Each folder of `crates/gargouille/src` is a layer of [`LAYERS`], and each file or folder in it a
 //! module of that layer: where a file is says what it may import. The compiler accepts cycles
 //! inside a crate; they keep a module from being understood, tested or moved alone.
+//!
+//! The engine's modules are not layers all told; those of [`SESSIONS`] are, a session's from its
+//! agent down to what is read of it (docs/architecture/engine-git.md).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -46,6 +49,13 @@ const LAYERS: &[(&str, Within)] = &[
     // What knows none of the above.
     ("common", Within::Whole),
 ];
+
+/// The engine's sources.
+const ENGINE: &str = "crates/engine/src";
+
+/// The engine's modules a session goes through, top to bottom: one imports only from those after
+/// it. The others may import any of them, and are imported by them.
+const SESSIONS: &[&str] = &["agents", "workspace", "git", "session"];
 
 /// A path from the crate's root: `crate::a::b…`, each of `crate::a::{b, c}`, or either through
 /// as many `super` as it takes to climb there.
@@ -217,10 +227,7 @@ impl Module {
 
 /// What breaks the order: `sources` is each source's path in the crate's sources, and its text.
 fn problems(sources: &[(String, String)]) -> Vec<String> {
-    let re_exported = sources
-        .iter()
-        .find(|(path, _)| path == "lib.rs")
-        .map_or_else(BTreeMap::new, |(_, text)| re_exports(text));
+    let re_exported = re_exports_of(sources);
     // What a layer is imported by. The layer itself is none of them, unless it is one module: its
     // `mod.rs` only names the others, and all of them at once would hide which.
     let modules: BTreeSet<Module> = sources
@@ -307,22 +314,70 @@ fn reaches(from: &Module, to: &Module, imports: &BTreeMap<(Module, Module), Stri
     false
 }
 
-/// Fails on every import that goes up, on two modules that import each other, on a page that
-/// imports another, and on a file in no layer.
-pub fn check_layers(root: &Path) -> Result<()> {
-    let app = root.join(APP);
+/// The imports of `sources` that go up `order`, a module importing one before it: named from its
+/// own module, or re-exported from the root.
+fn climbing(sources: &[(String, String)], order: &[&str]) -> Vec<String> {
+    let re_exported = re_exports_of(sources);
+    let place = |path: &[String]| {
+        let module = path.first()?;
+        order.iter().position(|name| name == module)
+    };
+    let mut problems = Vec::new();
+    for (path, text) in sources {
+        let module = module_of(path);
+        let Some(from) = place(&module) else { continue };
+        for Import { line, path: names } in imports(text, &module) {
+            let to = place(&names).or_else(|| place(re_exported.get(names.first()?)?));
+            if let Some(to) = to.filter(|to| *to < from) {
+                problems.push(format!(
+                    "{path}:{line}: `{}` imports `{}` from `{}`, which is above it",
+                    order[from],
+                    names.join("::"),
+                    order[to]
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// What the crate of `sources` re-exports from its root ([`re_exports`]).
+fn re_exports_of(sources: &[(String, String)]) -> BTreeMap<String, Vec<String>> {
+    sources
+        .iter()
+        .find(|(path, _)| path == "lib.rs")
+        .map_or_else(BTreeMap::new, |(_, text)| re_exports(text))
+}
+
+/// The sources under `folder`, each with its path in it. Not the binary (`main.rs`): another
+/// crate, which only uses the library.
+fn sources(folder: &Path) -> Result<Vec<(String, String)>> {
     let mut sources = Vec::new();
-    for path in rust_files(&app)? {
-        let inside = path.strip_prefix(&app).expect("under the app's sources");
+    for path in rust_files(folder)? {
+        let inside = path.strip_prefix(folder).expect("under the folder");
         let inside = inside.to_string_lossy().replace('\\', "/");
-        // The binary: another crate, which only uses the app's.
         if inside == "main.rs" {
             continue;
         }
         let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         sources.push((inside, text));
     }
-    let problems = problems(&sources);
+    Ok(sources)
+}
+
+/// Fails on every import that goes up, on two modules that import each other, on a page that
+/// imports another, and on a file in no layer.
+pub fn check_layers(root: &Path) -> Result<()> {
+    let climbing = climbing(&sources(&root.join(ENGINE))?, SESSIONS);
+    if !climbing.is_empty() {
+        bail!(
+            "in {ENGINE}, a session's modules import only from those after them ({}) \
+             (docs/architecture/engine-git.md):\n{}",
+            SESSIONS.join(", "),
+            climbing.join("\n")
+        );
+    }
+    let problems = problems(&sources(&root.join(APP))?);
     if problems.is_empty() {
         return Ok(());
     }
@@ -353,6 +408,33 @@ mod tests {
             .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
             .collect();
         problems(&sources)
+    }
+
+    #[test]
+    fn a_session_s_modules_go_one_way() {
+        let climbs = |path: &str, code: &str| {
+            let lib = "pub use agents::{AgentsConfig, look_at_file};\n".to_owned();
+            let sources = [("lib.rs".to_owned(), lib), (path.to_owned(), code.to_owned())];
+            climbing(&sources, SESSIONS)
+        };
+        for (path, code) in [
+            ("agents/mod.rs", "use crate::workspace::Workspace;"),
+            (
+                "workspace/links.rs",
+                "use super::turns;\nuse crate::{git, session::said};",
+            ),
+            ("git/repo.rs", "use super::process::Git;\nuse crate::Shared;"),
+            ("round.rs", "use crate::agents;"),
+            ("git/mod.rs", "use crate::items;"),
+        ] {
+            assert_eq!(climbs(path, code), Vec::<String>::new(), "{path}: {code}");
+        }
+        assert_eq!(
+            climbs("git/repo.rs", "\nuse crate::agents::written;"),
+            ["git/repo.rs:2: `git` imports `agents::written` from `agents`, which is above it"]
+        );
+        assert_eq!(climbs("session/home.rs", "use crate::git::repo;").len(), 1);
+        assert_eq!(climbs("git/mod.rs", "use crate::AgentsConfig;").len(), 1, "re-exported");
     }
 
     #[test]

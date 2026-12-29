@@ -59,6 +59,7 @@ mod stacks;
 mod sync;
 mod tokens;
 mod views;
+mod workspace;
 mod writes;
 
 use std::collections::{BTreeMap, HashMap};
@@ -528,8 +529,10 @@ pub(crate) struct Shared {
     transcripts: agents::Queue,
     /// What the user did on items, queued for their sessions apart from a prompt's start.
     telling: agents::Telling,
-    /// Sessions working in git: Gargouille's git, the tokens it uses, a lock per session.
+    /// Gargouille's git: how it runs, the tokens it uses, the clones.
     git: git::Worktrees,
+    /// The sessions' work where they work: a lock per session.
+    workspaces: workspace::Workspaces,
     status: watch::Sender<Status>,
     /// Bumped by `sync_now`; each feed loop watches it, so a request made while a feed is being
     /// read is not lost.
@@ -813,6 +816,7 @@ impl Engine {
             transcripts,
             telling: agents::Telling::default(),
             git: git::Worktrees::new(options.git),
+            workspaces: workspace::Workspaces::default(),
             status: watch::channel(Status::default()).0,
             wake: watch::channel(0).0,
             poll_interval: options.poll_interval,

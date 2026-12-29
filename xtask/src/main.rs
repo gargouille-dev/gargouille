@@ -6,7 +6,7 @@
 //!   the backend crates (they stay testable without a GPU).
 //! - `check-ui`: sizes come from the design tokens, and the app reaches gpui-kit's components
 //!   through `gargouille-ui` only (docs/design.md).
-//! - `check-layers`: the app's modules import only from those below them
+//! - `check-layers`: the app's modules, and a session's in the engine, import only from those below them
 //!   (docs/architecture/app-crate.md).
 //! - `visual [--container] [--shard k/n] [cargo test arguments]`: the golden-image test of the
 //!   component stories, with the pinned Mesa (Linux); `--container` runs it in

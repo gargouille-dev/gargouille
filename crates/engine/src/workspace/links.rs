@@ -5,15 +5,20 @@
 //!
 //! A stack of changes is one item however many it holds: named among many of them (what opening
 //! it prints), it is the work, and they are not a listing's.
+//!
+//! Offered in the background as the work ends ([`offer_stored`], [`offer_unread`]), whether the
+//! session works in git or not; the user links or dismisses them.
 
 use std::collections::HashSet;
 
-use gargouille_model::agent::{Entry, SessionAbout, SessionKey, ToolContent, Window};
-use gargouille_model::{Container, ItemKey, ItemRef};
+use gargouille_model::agent::{
+    Entry, LinkFound, LinkState, SessionAbout, SessionKey, SessionLink, ToolContent, Window,
+};
+use gargouille_model::{Container, ItemKey, ItemRef, Timestamp};
 use gargouille_source::ReferenceContext;
 
 use crate::session::{home, said};
-use crate::{Result, Shared, fetch, stacks};
+use crate::{Engine, Error, Handle, Result, Shared, fetch, stacks};
 
 /// How many items one turn's tool calls offer, at most: a short list to choose from.
 const OFFERED: usize = 10;
@@ -35,8 +40,8 @@ pub(crate) struct Worked {
     said: Option<String>,
 }
 
-/// What session `key`'s agent did since the user's last message.
-pub(crate) async fn worked(shared: &Shared, key: SessionKey) -> Result<Worked> {
+/// Reads what session `key`'s agent did since the user's last message.
+async fn read(shared: &Shared, key: SessionKey) -> Result<Worked> {
     let hosts = shared.connection_hosts().collect();
     shared
         .store(move |store| {
@@ -79,7 +84,7 @@ pub(crate) async fn worked(shared: &Shared, key: SessionKey) -> Result<Worked> {
 /// The pull and merge requests the tool calls of `worked` worked on, in order:
 /// what one call gives a tool or prints when it names a few (a listing of many, a text written,
 /// is not work on them, #884), none of those `known` already; [`OFFERED`] at most.
-pub(crate) fn in_tool_calls(shared: &Shared, worked: &Worked, known: &HashSet<ItemKey>) -> Vec<ItemKey> {
+fn in_tool_calls(shared: &Shared, worked: &Worked, known: &HashSet<ItemKey>) -> Vec<ItemKey> {
     let context = ReferenceContext {
         home: worked.home.clone(),
         hosts: shared.source_hosts(),
@@ -146,7 +151,7 @@ pub(crate) struct Named {
 
 /// What a message that names `items`, more than its work, is about: the stacks among them, unless
 /// they are a list too.
-pub(crate) fn work_of(mut items: Vec<ItemKey>) -> Vec<ItemKey> {
+fn work_of(mut items: Vec<ItemKey>) -> Vec<ItemKey> {
     items.retain(stacks::is_stack);
     if items.len() > NAMED_BY_WORK {
         items.clear();
@@ -157,7 +162,7 @@ pub(crate) fn work_of(mut items: Vec<ItemKey>) -> Vec<ItemKey> {
 /// The items, of any kind, the last message of `worked` names, none `known` already. Naming more
 /// than [`NAMED_BY_WORK`], it is a listing, whose stacks alone count; past [`READ_FOR_A_STACK`],
 /// those stored or linked to. Reads the store only.
-pub(crate) async fn in_last_message(shared: &Shared, worked: &Worked, known: &HashSet<ItemKey>) -> Result<Named> {
+async fn in_last_message(shared: &Shared, worked: &Worked, known: &HashSet<ItemKey>) -> Result<Named> {
     let Some(last) = &worked.said else {
         return Ok(Named::default());
     };
@@ -215,7 +220,7 @@ fn distinct(named: impl IntoIterator<Item = Vec<ItemKey>>) -> Vec<Vec<ItemKey>> 
 /// What session `key` knows already, never offered again nor counted in a turn's few: its links,
 /// whatever their state (offered, linked, dismissed), the item it is about, and the changes of
 /// the stacks among them.
-pub(crate) async fn known(shared: &Shared, key: SessionKey) -> Result<HashSet<ItemKey>> {
+async fn known(shared: &Shared, key: SessionKey) -> Result<HashSet<ItemKey>> {
     shared
         .store(move |store| {
             store.read(|r| {
@@ -228,6 +233,149 @@ pub(crate) async fn known(shared: &Shared, key: SessionKey) -> Result<HashSet<It
             })
         })
         .await
+}
+
+/// What session `key`'s agent did since the user's last message: read as its work
+/// ends, before anything that may take long: it may go on meanwhile, and what it does then is
+/// offered when that ends. Nothing when it cannot be read, logged.
+pub(crate) async fn worked(shared: &Shared, key: SessionKey) -> Worked {
+    read(shared, key).await.unwrap_or_else(|error| {
+        tracing::warn!(%key, "cannot read what the agent worked on: {error}");
+        Worked::default()
+    })
+}
+
+/// Offers for linking what session `key`'s agent `worked` on: the pull or merge requests in its tool
+/// calls, the items in its last message. What is left of that message is returned to
+/// [`offer_unread`]: the items not stored, and all of a listing, only what it is about being
+/// offered, told once the whole of it is read. The session's lock is held.
+pub(super) async fn offer_stored(shared: &Shared, key: SessionKey, worked: &Worked) -> Named {
+    // What the session knows already uses up none of these few.
+    let mut known = known_links(shared, key).await;
+    let mut found = in_tool_calls(shared, worked, &known);
+    // Offered already: not read from its source to tell what it is.
+    known.extend(found.iter().cloned());
+    let mut named = in_last_message(shared, worked, &known).await.unwrap_or_else(|error| {
+        tracing::warn!(%key, "cannot find the items the agent named: {error}");
+        Named::default()
+    });
+    if !named.listing {
+        found.append(&mut named.stored);
+    }
+    suggest(shared, key, found).await;
+    named
+}
+
+/// Offers what is left of `named` ([`offer_stored`]): those its source has, or the stacks among
+/// them when it is a listing. The session's lock is not held: the next prompt does not wait for a
+/// forge.
+pub(super) async fn offer_unread(shared: &Shared, key: SessionKey, named: Named) {
+    let mut read = named.stored;
+    for candidates in &named.unread {
+        match crate::fetch::named(shared, candidates).await {
+            Ok(item) => read.extend(item),
+            Err(error) => tracing::debug!(%key, "cannot read an item the agent named: {error}"),
+        }
+    }
+    if named.listing {
+        read = work_of(read);
+    }
+    if read.is_empty() {
+        return;
+    }
+    // Its source may name it otherwise (an issue moved to another repository).
+    let known = known_links(shared, key).await;
+    read.retain(|item| !known.contains(item));
+    suggest(shared, key, read).await;
+}
+
+/// What session `key` knows already ([`known`]); nothing when it cannot be read, logged.
+async fn known_links(shared: &Shared, key: SessionKey) -> HashSet<ItemKey> {
+    known(shared, key).await.unwrap_or_else(|error| {
+        tracing::warn!(%key, "cannot read the session's links: {error}");
+        HashSet::new()
+    })
+}
+
+/// Offers `items`, named by the agent, for linking to session `key`.
+async fn suggest(shared: &Shared, key: SessionKey, items: Vec<ItemKey>) {
+    if items.is_empty() {
+        return;
+    }
+    let found: Vec<(ItemKey, LinkFound)> = items.into_iter().map(|item| (item, LinkFound::Named)).collect();
+    let now = Timestamp::now();
+    if let Err(error) = shared.write(move |w| w.suggest_links(key, &found, now)).await {
+        tracing::warn!(%key, "cannot offer what the agent worked on: {error}");
+    }
+}
+
+impl Engine {
+    /// The pull and merge requests linked to `session`, offered for linking at the end of its
+    /// turns (named in its tool calls, or items of any kind in its agent's last message), or
+    /// dismissed; once the last turn's end is done, but for the items still being read from their
+    /// source. A new
+    /// offer is published as a [`Changed::Session`](crate::Changed::Session).
+    pub fn session_links(&self, session: SessionKey) -> Handle<Vec<SessionLink>> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let lock = shared.workspaces.lock(session);
+                let _held = lock.lock().await;
+                shared
+                    .store(move |store| store.read(|r| r.session_links(session)))
+                    .await
+            })
+        })
+    }
+
+    /// The user links `item` to `session` (one offered, or any).
+    pub fn link_item(&self, session: SessionKey, item: ItemKey) -> Handle<()> {
+        self.set_links(session, vec![item], LinkState::Linked)
+    }
+
+    /// The user dismisses `item` for `session`: it is not offered again.
+    pub fn dismiss_link(&self, session: SessionKey, item: ItemKey) -> Handle<()> {
+        self.set_links(session, vec![item], LinkState::Dismissed)
+    }
+
+    /// The user links `items` to `session` at once (what its turns offered: Link all), in one
+    /// write.
+    pub fn link_items(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<()> {
+        self.set_links(session, items, LinkState::Linked)
+    }
+
+    /// The user dismisses `items` for `session` at once (Dismiss all), in one write: none is
+    /// offered again.
+    pub fn dismiss_links(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<()> {
+        self.set_links(session, items, LinkState::Dismissed)
+    }
+
+    fn set_links(&self, session: SessionKey, items: Vec<ItemKey>, state: LinkState) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let now = Timestamp::now();
+                // Nothing to set: nothing written.
+                if items.is_empty() {
+                    return Ok(());
+                }
+                let stored = shared
+                    .write(move |w| {
+                        for item in &items {
+                            // No such session: none of them is.
+                            if !w.set_link(session, item, state, LinkFound::User, now)? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    })
+                    .await?;
+                if stored {
+                    Ok(())
+                } else {
+                    Err(Error::UnknownSession(session))
+                }
+            })
+        })
+    }
 }
 
 #[cfg(test)]
