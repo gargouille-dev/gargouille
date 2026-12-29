@@ -755,7 +755,7 @@ fn shared(parts: &[(IconName, &'static str)], width: f32, cx: &mut TestAppContex
     let count = parts.len();
     let parts = parts.to_vec();
     let (_, cx) = cx.add_window_view(|_, _| SharedHead { parts });
-    cx.simulate_resize(gpui_kit::size(px(width), px(480.)));
+    cx.simulate_resize(gpui_kit::size(Pixels::from(width), Pixels::from(480.)));
     cx.update(|window, cx| {
         window.render_frame(cx);
         let state = window.find("shared-state").bounds();
