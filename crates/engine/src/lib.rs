@@ -67,7 +67,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
-use gargouille_platform::Programs;
+use gargouille_sandbox::SandboxProvider;
 
 use gargouille_model::SourceIdentity;
 use gargouille_model::agent::{
@@ -161,9 +161,9 @@ pub struct EngineOptions {
     /// Where the images in the text shown (descriptions, comments, agents' messages) are kept
     /// (a directory of the cache directory): [`Engine::image`].
     pub images: PathBuf,
-    /// Where agents' programs are looked up, and the `PATH` they start with: the user's login
-    /// shell's ([`Programs::login_shell`]), shared with the app; a fixed one in tests.
-    pub programs: Programs,
+    /// Where sessions run: folders of the engine's machine. The binary chooses the provider, the
+    /// engine knows none.
+    pub host: Arc<dyn SandboxProvider>,
 }
 
 impl std::fmt::Debug for EngineOptions {
@@ -422,6 +422,20 @@ impl From<gargouille_agent::Error> for Error {
     }
 }
 
+impl From<gargouille_sandbox::Error> for Error {
+    /// What went wrong where a session runs, as its agent's failure: its program not installed,
+    /// or what the provider said.
+    fn from(error: gargouille_sandbox::Error) -> Self {
+        Self::Agent(match error {
+            gargouille_sandbox::Error::NoProgram(command) => AgentFailure::NotInstalled { command },
+            error => AgentFailure::Other {
+                code: None,
+                message: error.to_string(),
+            },
+        })
+    }
+}
+
 /// An engine result.
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -511,8 +525,8 @@ pub(crate) struct Shared {
     /// The agents, replaced whole when `agents.toml` changes ([`Engine::set_agents`]): a running
     /// session keeps what it started with.
     agents: Arc<RwLock<Arc<AgentsConfig>>>,
-    /// Where agents' programs are looked up, and the `PATH` they start with.
-    programs: Programs,
+    /// Where sessions run ([`EngineOptions::host`]).
+    host: Arc<dyn SandboxProvider>,
     /// Each agent's secrets' revision, bumped when one of their values is written: a session
     /// started before uses the old value.
     secret_revisions: std::sync::Mutex<HashMap<String, u64>>,
@@ -789,7 +803,7 @@ impl Engine {
             sources,
             default_views,
             agents: Arc::clone(&agents),
-            programs: options.programs,
+            host: options.host,
             secret_revisions: std::sync::Mutex::default(),
             providers: Arc::new(providers::Registry::new(
                 options.providers,

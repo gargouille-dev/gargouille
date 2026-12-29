@@ -1,6 +1,6 @@
 //! Coding agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP).
 //!
-//! A [`Connection`] is one agent: a process spawned from an [`AgentCommand`] (or any byte stream,
+//! A [`Connection`] is one agent: a process of any sandbox ([`Connection::over`]; any byte stream
 //! in tests), initialised asking for ACP v2, the version Gargouille speaks; an agent that only
 //! speaks v1 (deprecated here: frozen, kept until the agents users rely on speak v2) is spoken to
 //! in v1 on the same connection. It opens sessions in a folder, sends them prompts,
@@ -14,8 +14,7 @@
 //! version negotiated through the SDK's protocol connector. Only this crate
 //! depends on the ACP SDK, and none of its types leaves the adapters.
 //!
-//! - `process`: the agent in its own process group (Unix) or job object (Windows), so that
-//!   stopping it ends every process it started;
+//! - `stderr`: the end of the agent's standard error, told when it crashes;
 //! - `connection`: the agent, its capabilities, sessions and turns;
 //! - `requests`: what the agent asks the user, waiting for the answer, and the session states;
 //! - `v2`: the ACP v2 adapter;
@@ -98,7 +97,6 @@
 //! message.
 
 mod connection;
-mod process;
 #[cfg(feature = "recorder")]
 pub mod recorder;
 #[cfg(any(feature = "test-support", feature = "recorder"))]
@@ -116,28 +114,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use connection::Connection;
 use gargouille_model::agent::{AgentFailure, AnswerError, ConfigError, PromptError, RequestId};
-
-/// How to start an agent: a program speaking ACP on its standard input and output. Its `Debug`
-/// names its variables, never their values: one may be a secret read from the keychain.
-#[derive(Clone, PartialEq, Eq)]
-pub struct AgentCommand {
-    /// The program, a path or a name looked up on `PATH`.
-    pub program: PathBuf,
-    /// Its arguments.
-    pub args: Vec<String>,
-    /// Environment variables added to the app's.
-    pub env: Vec<(String, String)>,
-}
-
-impl std::fmt::Debug for AgentCommand {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgentCommand")
-            .field("program", &self.program)
-            .field("args", &self.args)
-            .field("env", &self.env.iter().map(|(name, _)| name).collect::<Vec<_>>())
-            .finish()
-    }
-}
 
 /// What a session is opened or resumed with besides its folder. Only what the agent takes may be
 /// given: [`AgentReport::sessions`](gargouille_model::agent::AgentReport::sessions) says.

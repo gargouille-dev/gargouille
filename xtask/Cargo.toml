@@ -15,6 +15,9 @@ cargo_metadata.workspace = true
 etcetera.workspace = true
 # `record-agent`: the recorder, so the ACP SDK stays in `gargouille-agent`.
 gargouille-agent = { workspace = true, features = ["recorder"] }
+gargouille-platform.workspace = true
+gargouille-sandbox.workspace = true
+gargouille-sandbox-host.workspace = true
 # `release verify`: the release's signatures, with the updater's own verifier.
 minisign-verify.workspace = true
 regex.workspace = true

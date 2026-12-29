@@ -2,20 +2,23 @@
 //! replayed by `fake-agent --replay` to a [`Connection`] gives the same updates as the fake agent
 //! itself. The pipeline's end-to-end test.
 
+#[path = "support/here.rs"]
+mod here;
+
 use std::path::Path;
 
 use gargouille_agent::recorder::{Input, Machine, Options, Recorded, Scrubber, record};
 use gargouille_agent::recording::{ROOT, Side};
-use gargouille_agent::{AgentCommand, Connection};
 use gargouille_model::agent::{PermissionAnswer, QuestionAnswer, RequestId, SessionId, Update, Value};
+use gargouille_sandbox::Command;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-fn fake_agent(args: &[&str]) -> AgentCommand {
-    AgentCommand {
+fn fake_agent(args: &[&str]) -> Command {
+    Command {
         program: env!("CARGO_BIN_EXE_fake-agent").into(),
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        env: Vec::new(),
+        ..Command::default()
     }
 }
 
@@ -27,7 +30,7 @@ async fn recorded(lines: &[&str]) -> (Recorded, String) {
         resume: None,
     };
     let mut out = Vec::new();
-    let recorded = record(&options, Input::lines(lines.iter().copied()), &mut out)
+    let recorded = record(&options, &*here::host(), Input::lines(lines.iter().copied()), &mut out)
         .await
         .unwrap();
     (recorded, String::from_utf8(out).unwrap())
@@ -74,9 +77,9 @@ const RECORDED: &[&str] = &[
 /// The steps the recording covers, by a connection to `agent`, answering as the developer did:
 /// what it streamed, request and session ids left out (they differ between connections, and
 /// between processes).
-async fn steps(agent: &AgentCommand, folder: &Path) -> Vec<Update> {
+async fn steps(agent: &Command, folder: &Path) -> Vec<Update> {
     let (events, mut received) = mpsc::unbounded_channel();
-    let connection = Connection::spawn(agent, folder, move |event| {
+    let connection = here::start(agent, folder, move |event| {
         let _ = events.send(event);
     })
     .await
@@ -290,9 +293,14 @@ async fn the_recorder_records_a_v2_agent_turn_to_its_idle_state() {
         resume: None,
     };
     let mut out = Vec::new();
-    let recorded = record(&options, Input::lines(["hello", "permission", "1", ":quit"]), &mut out)
-        .await
-        .unwrap();
+    let recorded = record(
+        &options,
+        &*here::host(),
+        Input::lines(["hello", "permission", "1", ":quit"]),
+        &mut out,
+    )
+    .await
+    .unwrap();
     let shown = String::from_utf8(out).unwrap();
     for expected in [
         "protocol 2",

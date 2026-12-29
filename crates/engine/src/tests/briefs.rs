@@ -52,7 +52,7 @@ fn start(dir: &TempDir, script: &Arc<Script>, provider: &Arc<Provider>) -> Engin
         avatars: dir.0.join("avatars"),
         images: dir.0.join("images"),
         pictures: Arc::new(super::Offline),
-        programs: gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::from_env()),
+        host: super::host(),
     })
     .unwrap()
 }

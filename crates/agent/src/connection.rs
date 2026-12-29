@@ -14,11 +14,10 @@ use gargouille_model::agent::{
 use gargouille_sandbox::{GRACE, Process};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::process;
 use crate::requests::{Answer, OnEvent, Requests};
 use crate::stderr::StderrTail;
 use crate::wire::Wire;
-use crate::{AgentCommand, Error, Result, SessionSetup, lock};
+use crate::{Error, Result, SessionSetup, lock};
 
 /// How long `stop` waits for the agent to close each session.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
@@ -60,35 +59,6 @@ impl std::fmt::Debug for Connection {
 }
 
 impl Connection {
-    /// Starts `command` in `folder` and initialises ACP with it, as [`Connection::over`].
-    ///
-    /// # Errors
-    ///
-    /// [`AgentFailure::NotInstalled`] when the program cannot be found; another failure when it
-    /// cannot start, or does not initialise.
-    pub async fn spawn(
-        command: &AgentCommand,
-        folder: &Path,
-        on_event: impl Fn(Event) + Send + Sync + 'static,
-    ) -> Result<Self> {
-        let program = command.program.display().to_string();
-        let mut process = tokio::process::Command::new(&command.program);
-        process
-            .args(&command.args)
-            .envs(command.env.iter().map(|(name, value)| (name, value)))
-            .current_dir(folder);
-        let process = process::spawn(process).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Error::Failure(AgentFailure::NotInstalled {
-                    command: program.clone(),
-                })
-            } else {
-                Error::other(format!("cannot start {program}: {error}"))
-            }
-        })?;
-        Self::over(process, program, on_event).await
-    }
-
     /// Initialises ACP with the agent running as `process`, in whatever sandbox: the connection's
     /// to end from now on. Its standard error goes to the log as `program`'s; its last lines are
     /// told if it crashes.

@@ -24,6 +24,16 @@ Read this to work on where a session runs, or to write a provider. The engine's 
 - **A `Command` is no shell's**: arguments go as they are. Its variables may be secrets: `Debug` never prints their values.
 - Errors say what failed in no provider's terms (`NoProgram`, `Gone`, `TooLarge`…); `Failed` is what the provider said, for the user.
 
+## This machine (`gargouille-sandbox-host`)
+
+Where sessions run by default, and the only provider for now. Nothing is isolated.
+
+- A sandbox is a folder there already, made or chosen by the engine's [`workspace`](engine-git.md): its id is its path. None is listed, stopped or destroyed.
+- A program is found on the login shell's `PATH` (`Programs`, shared with the app's settings) and starts with it, so an adapter's `#!/usr/bin/env node` finds its interpreter; a `PATH` of the command's own wins.
+- A process leads its own process group (Unix) or is in a job object (Windows), so that those it starts end with it.
+
+The app gives it to the engine (`EngineOptions::host`).
+
 ## A new provider
 
 1. A crate `gargouille-sandbox-<name>` implementing `SandboxProvider`.

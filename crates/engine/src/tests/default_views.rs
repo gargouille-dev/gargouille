@@ -78,7 +78,7 @@ fn start(dir: &TempDir, script: &Arc<Script>, sources: &str, poll_interval: Dura
         avatars: dir.0.join("avatars"),
         images: dir.0.join("images"),
         pictures: Arc::new(super::Offline),
-        programs: gargouille_platform::Programs::fixed(gargouille_platform::ProgramPath::from_env()),
+        host: super::host(),
     })
     .unwrap()
 }

@@ -12,6 +12,7 @@ use gargouille_engine::{
 };
 use gargouille_platform::desktop::{Desktop, SystemDesktop};
 use gargouille_platform::{AppIdentity, Install, Keychain, Paths, Programs};
+use gargouille_sandbox_host::HostProvider;
 use gargouille_source::SourceKind;
 use gargouille_update::{AfterQuitting, Updates};
 
@@ -204,7 +205,7 @@ impl Setup {
             avatars: self.avatars.clone(),
             images: self.images.clone(),
             pictures: Arc::clone(&self.pictures),
-            programs: self.programs.clone(),
+            host: Arc::new(HostProvider::new(self.programs.clone())),
         })?;
         Ok(Arc::new(engine))
     }

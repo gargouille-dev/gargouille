@@ -2,12 +2,15 @@
 //! through `fake-agent --replay`; a client that strays from the recording fails with the
 //! difference.
 
+#[path = "support/here.rs"]
+mod here;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
 use gargouille_agent::recording::Recording;
 use gargouille_agent::replay::{Pace, Replay, ReplayError};
-use gargouille_agent::{AgentCommand, Connection, Error, SessionSetup};
+use gargouille_agent::{Connection, Error, SessionSetup};
 use gargouille_model::agent::{
     AgentFailure, Command, ConfigValue, Cost, Event, MessageChunk, MessageRole, Patch, PermissionAnswer,
     QuestionAnswer, SessionId, SessionState, StopReason, Update, Value,
@@ -431,11 +434,11 @@ async fn the_recorded_pace_is_followed_on_request() {
 
 // ----- fake-agent --replay -----
 
-fn replaying(name: &str) -> AgentCommand {
-    AgentCommand {
+fn replaying(name: &str) -> gargouille_sandbox::Command {
+    gargouille_sandbox::Command {
         program: env!("CARGO_BIN_EXE_fake-agent").into(),
         args: vec!["--replay".into(), recording(name).display().to_string()],
-        env: Vec::new(),
+        ..gargouille_sandbox::Command::default()
     }
 }
 
@@ -443,7 +446,7 @@ fn replaying(name: &str) -> AgentCommand {
 async fn fake_agent_replays_a_recording() {
     let (events, mut received) = mpsc::unbounded_channel();
     let folder = std::env::temp_dir();
-    let connection = Connection::spawn(&replaying("hello.jsonl"), &folder, move |event| {
+    let connection = here::start(&replaying("hello.jsonl"), &folder, move |event| {
         let _ = events.send(event);
     })
     .await
@@ -461,9 +464,7 @@ async fn fake_agent_replays_a_recording() {
 #[tokio::test]
 async fn fake_agent_stops_at_a_difference() {
     let folder = std::env::temp_dir();
-    let connection = Connection::spawn(&replaying("hello.jsonl"), &folder, |_| {})
-        .await
-        .unwrap();
+    let connection = here::start(&replaying("hello.jsonl"), &folder, |_| {}).await.unwrap();
     let session = connection.new_session(&folder).await.unwrap();
 
     let result = connection.prompt_text(&session, "goodbye").await;

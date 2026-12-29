@@ -2357,6 +2357,7 @@ dependencies = [
  "gargouille-jira",
  "gargouille-model",
  "gargouille-platform",
+ "gargouille-sandbox-host",
  "gargouille-source",
  "gargouille-ui",
  "gargouille-update",
@@ -2377,19 +2378,18 @@ version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.23.1",
- "futures",
  "gargouille-agent",
  "gargouille-model",
+ "gargouille-platform",
  "gargouille-sandbox",
+ "gargouille-sandbox-host",
  "regex",
- "rustix",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
- "win32job",
 ]
 
 [[package]]
@@ -2413,6 +2413,8 @@ dependencies = [
  "gargouille-llm",
  "gargouille-model",
  "gargouille-platform",
+ "gargouille-sandbox",
+ "gargouille-sandbox-host",
  "gargouille-source",
  "gargouille-store",
  "getrandom 0.4.4",
@@ -2520,6 +2522,19 @@ dependencies = [
  "gargouille-sandbox",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "gargouille-sandbox-host"
+version = "0.2.0"
+dependencies = [
+ "futures",
+ "gargouille-platform",
+ "gargouille-sandbox",
+ "rustix",
+ "tokio",
+ "tracing",
+ "win32job",
 ]
 
 [[package]]
@@ -10010,6 +10025,9 @@ dependencies = [
  "cargo_metadata",
  "etcetera",
  "gargouille-agent",
+ "gargouille-platform",
+ "gargouille-sandbox",
+ "gargouille-sandbox-host",
  "minisign-verify",
  "regex",
  "serde_json",

@@ -1,5 +1,8 @@
 //! A connection against the fake agent: in-process through a pipe, and as a process.
 
+#[path = "support/here.rs"]
+mod here;
+
 #[path = "../src/bin/fake-agent/agent.rs"]
 mod fake;
 
@@ -9,11 +12,12 @@ const OVER_V2: bool = false;
 
 use std::sync::{Arc, Mutex};
 
-use gargouille_agent::{AgentCommand, Connection, Error};
+use gargouille_agent::{Connection, Error};
 use gargouille_model::agent::{
     AgentFailure, AgentInfo, Event, MessageChunk, MessageRole, Plan, PlanEntry, PlanPriority, PlanStatus, SessionId,
     SessionState, SignInKind, StopReason, ToolCall, ToolKind, ToolStatus, TurnError, Update,
 };
+use gargouille_sandbox::Command;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
@@ -470,16 +474,16 @@ async fn a_session_the_agent_does_not_know_is_told() {
 
 // ----- the agent as a process -----
 
-fn fake_agent() -> AgentCommand {
+fn fake_agent() -> Command {
     let args = if crate::OVER_V2 {
         vec!["--protocol".to_owned(), "2".to_owned()]
     } else {
         Vec::new()
     };
-    AgentCommand {
+    Command {
         program: env!("CARGO_BIN_EXE_fake-agent").into(),
         args,
-        env: Vec::new(),
+        ..Command::default()
     }
 }
 
@@ -487,7 +491,7 @@ fn fake_agent() -> AgentCommand {
 async fn agent_with_a_child() -> (Connection, String, String) {
     let folder = std::env::temp_dir();
     let (events, mut received) = mpsc::unbounded_channel();
-    let connection = Connection::spawn(&fake_agent(), &folder, move |event| {
+    let connection = here::start(&fake_agent(), &folder, move |event| {
         let _ = events.send(event);
     })
     .await
@@ -563,24 +567,10 @@ async fn dropping_a_connection_ends_the_agent_and_the_processes_it_started() {
 }
 
 #[tokio::test]
-async fn a_missing_program_does_not_start() {
-    let command = AgentCommand {
-        program: "gargouille-no-such-agent".into(),
-        args: Vec::new(),
-        env: Vec::new(),
-    };
-    let result = Connection::spawn(&command, &std::env::temp_dir(), |_| {}).await;
-    assert!(
-        matches!(&result, Err(Error::Failure(AgentFailure::NotInstalled { command })) if command == "gargouille-no-such-agent"),
-        "{result:?}"
-    );
-}
-
-#[tokio::test]
 async fn an_agent_exiting_mid_turn_crashed_with_the_end_of_its_stderr() {
     let folder = std::env::temp_dir();
     let (events, mut received) = mpsc::unbounded_channel();
-    let connection = Connection::spawn(&fake_agent(), &folder, move |event| {
+    let connection = here::start(&fake_agent(), &folder, move |event| {
         let _ = events.send(event);
     })
     .await
@@ -616,7 +606,7 @@ async fn an_agent_exiting_mid_turn_crashed_with_the_end_of_its_stderr() {
 async fn an_agent_exiting_after_answering_the_prompt_crashed_with_the_end_of_its_stderr() {
     let folder = std::env::temp_dir();
     let (events, mut received) = mpsc::unbounded_channel();
-    let connection = Connection::spawn(&fake_agent(), &folder, move |event| {
+    let connection = here::start(&fake_agent(), &folder, move |event| {
         let _ = events.send(event);
     })
     .await
