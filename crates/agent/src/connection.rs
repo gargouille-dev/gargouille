@@ -11,10 +11,12 @@ use gargouille_model::agent::{
     PermissionAnswer, PromptContent, ProviderForm, ProviderSetting, QuestionAnswer, RequestId, SessionId, SignInKind,
     SignInStatus, StopReason, TurnError,
 };
+use gargouille_sandbox::{GRACE, Process};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::process::{self, Process, StderrTail};
+use crate::process;
 use crate::requests::{Answer, OnEvent, Requests};
+use crate::stderr::StderrTail;
 use crate::wire::Wire;
 use crate::{AgentCommand, Error, Result, SessionSetup, lock};
 
@@ -43,9 +45,9 @@ pub struct Connection {
     stopping: AtomicBool,
 }
 
-/// The agent's process and the end of its standard error.
+/// The agent's process, wherever it runs, and the end of its standard error.
 struct Running {
-    process: Process,
+    process: Box<dyn gargouille_sandbox::Running>,
     stderr: StderrTail,
 }
 
@@ -58,13 +60,7 @@ impl std::fmt::Debug for Connection {
 }
 
 impl Connection {
-    /// Starts `command` in `folder` and initialises ACP with it. Its standard error goes to the
-    /// log; its last lines are told if it crashes.
-    ///
-    /// Each update the agent streams is given to `on_event`, in order, before the turn it belongs
-    /// to ends; so is each permission request and question, which waits for
-    /// [`Connection::answer_permission`] or [`Connection::answer_question`]. `on_event` runs on the
-    /// connection's dispatch loop: it must not block.
+    /// Starts `command` in `folder` and initialises ACP with it, as [`Connection::over`].
     ///
     /// # Errors
     ///
@@ -81,7 +77,7 @@ impl Connection {
             .args(&command.args)
             .envs(command.env.iter().map(|(name, value)| (name, value)))
             .current_dir(folder);
-        let (process, (stdin, stdout, stderr)) = Process::spawn(process).map_err(|error| {
+        let process = process::spawn(process).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 Error::Failure(AgentFailure::NotInstalled {
                     command: program.clone(),
@@ -90,11 +86,31 @@ impl Connection {
                 Error::other(format!("cannot start {program}: {error}"))
             }
         })?;
+        Self::over(process, program, on_event).await
+    }
+
+    /// Initialises ACP with the agent running as `process`, in whatever sandbox: the connection's
+    /// to end from now on. Its standard error goes to the log as `program`'s; its last lines are
+    /// told if it crashes.
+    ///
+    /// Each update the agent streams is given to `on_event`, in order, before the turn it belongs
+    /// to ends; so is each permission request and question, which waits for
+    /// [`Connection::answer_permission`] or [`Connection::answer_question`]. `on_event` runs on the
+    /// connection's dispatch loop: it must not block.
+    ///
+    /// # Errors
+    ///
+    /// When it does not initialise; [`AgentFailure::Crashed`] when it ended instead.
+    pub async fn over(
+        process: Process,
+        program: String,
+        on_event: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<Self> {
         let mut running = Running {
-            process,
-            stderr: StderrTail::read(stderr, program),
+            process: process.running,
+            stderr: StderrTail::read(process.stderr, program),
         };
-        match Self::connect(stdout, stdin, on_event).await {
+        match Self::connect(process.stdout, process.stdin, on_event).await {
             Ok(connection) => {
                 *connection.process.lock().await = Some(running);
                 Ok(connection)
@@ -107,7 +123,7 @@ impl Connection {
     /// Initialises ACP with an agent writing to `reader` and reading from `writer`: a process's
     /// pipes, or an in-process pipe in tests. It asks for v2: an agent answering 2 is spoken to in
     /// v2, one answering 1 in v1 (deprecated: [`AgentReport::deprecated_protocol`]), on the same
-    /// connection. `on_event` as in [`Connection::spawn`].
+    /// connection. `on_event` as in [`Connection::over`].
     ///
     /// [`AgentReport::deprecated_protocol`]: gargouille_model::agent::AgentReport::deprecated_protocol
     ///
@@ -694,7 +710,7 @@ impl Connection {
             }
         }
         self.wire.end();
-        let _ = tokio::time::timeout(process::GRACE, self.wire.terminated()).await;
+        let _ = tokio::time::timeout(GRACE, self.wire.terminated()).await;
         let running = self.process.lock().await.take();
         if let Some(running) = running {
             running.process.stop().await.map_err(Error::Kill)?;
@@ -729,13 +745,13 @@ async fn crashed(running: &mut Running, error: Error) -> Error {
     if !matches!(error, Error::Stopped) {
         return error;
     }
-    match running.process.exited(process::GRACE).await {
-        Some(status) => AgentFailure::Crashed {
-            status: status.to_string(),
-            stderr: running.stderr.last_lines(process::GRACE).await,
+    match tokio::time::timeout(GRACE, running.process.ended()).await {
+        Ok(Ok(exit)) => AgentFailure::Crashed {
+            status: exit.to_string(),
+            stderr: running.stderr.last_lines(GRACE).await,
         }
         .into(),
-        None => error,
+        _ => error,
     }
 }
 

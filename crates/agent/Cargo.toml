@@ -23,9 +23,12 @@ agent-client-protocol = { workspace = true, features = [
   "unstable_llm_providers",
   "unstable_protocol_v2",
 ] }
+futures.workspace = true
 # Images, audio and binary resources in prompts, as ACP sends them.
 base64.workspace = true
 gargouille-model.workspace = true
+# An agent is a process of a sandbox, whichever: its streams and its end.
+gargouille-sandbox.workspace = true
 regex = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 # `preserve_order`: a question's fields keep the order the agent sent them in.
@@ -46,6 +49,8 @@ win32job.workspace = true
 agent-client-protocol = { workspace = true, features = ["unstable_speed_config_category"] }
 # The tests record sessions and replay them, through `fake-agent --replay` too.
 gargouille-agent = { path = ".", features = ["recorder", "test-support"] }
+# An agent in a sandbox that is no process of this machine.
+gargouille-sandbox = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

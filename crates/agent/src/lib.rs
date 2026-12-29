@@ -106,6 +106,7 @@ pub mod recording;
 #[cfg(feature = "test-support")]
 pub mod replay;
 mod requests;
+mod stderr;
 mod v1;
 mod v2;
 mod wire;
@@ -158,7 +159,7 @@ pub enum Error {
     Failure(#[from] AgentFailure),
     /// The agent's processes could not be ended.
     #[error("cannot stop the agent: {0}")]
-    Kill(#[source] std::io::Error),
+    Kill(#[source] gargouille_sandbox::Error),
     /// The agent was stopped.
     #[error("the agent stopped")]
     Stopped,

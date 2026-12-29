@@ -62,7 +62,7 @@ pub use scrub::{ACCOUNT, HOME, HOST, Machine, SECRET, Scrubber, Summary, USER};
 use gargouille_model::agent::{PromptContent, PromptSupport};
 
 use crate::AgentCommand;
-use crate::process::Process;
+use crate::process;
 use crate::recording::{self, AgentInfo, Header, Kind, ROOT, Recording, VERSION};
 use show::Show;
 
@@ -216,20 +216,20 @@ async fn run_agent(options: &Options, folder: &Path, input: Input, show: Show<'_
         .args(&agent.args)
         .envs(agent.env.iter().map(|(name, value)| (name, value)))
         .current_dir(folder);
-    let (process, (stdin, stdout, stderr)) = Process::spawn(command).map_err(|error| {
+    let process = process::spawn(command).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("cannot start {}: {error}", agent.program.display()),
         )
     })?;
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
+        let mut lines = BufReader::new(process.stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             eprintln!("[agent stderr] {line}");
         }
     });
     let tape = tee::Tape::new();
-    let tee = tee::tee(stdout, stdin, &tape);
+    let tee = tee::tee(process.stdout, process.stdin, &tape);
     let mut client = Client {
         incoming: BufReader::new(tee.reader).lines(),
         writer: tee.writer,
@@ -245,10 +245,10 @@ async fn run_agent(options: &Options, folder: &Path, input: Input, show: Show<'_
     let result = client.converse(agent, folder, options.resume.as_deref()).await;
     // The agent's input closes; what it still sends is shown until it ends.
     let _ = client.writer.shutdown().await;
-    let ((), stopped) = tokio::join!(client.drain(), process.stop());
+    let ((), stopped) = tokio::join!(client.drain(), process.running.stop());
     let _ = tee.done.await;
     let agent = result?;
-    stopped?;
+    stopped.map_err(io::Error::other)?;
     let (lines, skipped) = tape.take();
     Ok((agent, lines, skipped))
 }
