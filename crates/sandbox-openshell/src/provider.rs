@@ -35,8 +35,8 @@ pub struct OpenShellOptions {
     pub gateway: GatewayOptions,
     /// The gateway's workspace the sandboxes are in: `default` unless its administrator made others.
     pub workspace: String,
-    /// What a sandbox is made from.
-    pub template: Template,
+    /// What a sandbox may be made from, by name ([`SandboxSpec::template`]).
+    pub templates: BTreeMap<String, Template>,
     /// The names of one or two labels (`pypi.org`) a sandbox reaches: OpenShell opens those of three
     /// or more all at once, and these only one by one.
     pub names: Vec<String>,
@@ -45,8 +45,8 @@ pub struct OpenShellOptions {
 /// What a sandbox is made from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Template {
-    /// Its image. It must have `bash`, the usual commands on files (`cat`, `mkdir`, `sleep`), and
-    /// the folder `/sandbox`, of a user that is not root.
+    /// Its image. It must have `/bin/sh`, `cat`, `mkdir`, `sleep`, `wc`, and the folder `/sandbox`, of a
+    /// user that is not root.
     pub image: String,
     /// The processors it may use at once.
     pub cpus: u32,
@@ -71,7 +71,7 @@ impl Template {
 #[derive(Debug, Clone)]
 pub struct OpenShellProvider {
     workspace: Arc<Workspace>,
-    template: Template,
+    templates: BTreeMap<String, Template>,
     names: Vec<String>,
 }
 
@@ -84,7 +84,7 @@ impl OpenShellProvider {
                 gateway: Gateway::new(options.gateway),
                 name: options.workspace,
             }),
-            template: options.template,
+            templates: options.templates,
             names: options.names,
         }
     }
@@ -97,15 +97,15 @@ impl OpenShellProvider {
     }
 
     /// The sandbox asked for, whole: nothing is left to the gateway's defaults nor to the image's.
-    fn request(&self, id: &SandboxId, labels: &Labels) -> CreateSandboxRequest {
+    fn request(&self, id: &SandboxId, template: &Template, labels: &Labels) -> CreateSandboxRequest {
         CreateSandboxRequest {
             workspace_scope: Some(self.workspace.scope()),
             name: id.as_str().to_owned(),
             labels: ours(labels).collect(),
             spec: Some(api::SandboxSpec {
                 template: Some(SandboxTemplate {
-                    image: self.template.image.clone(),
-                    resources: Some(limits(&self.template)),
+                    image: template.image.clone(),
+                    resources: Some(limits(template)),
                     ..SandboxTemplate::default()
                 }),
                 policy: Some(policy(open(&self.names))),
@@ -138,16 +138,19 @@ impl SandboxProvider for OpenShellProvider {
             if spec.folder.is_some() {
                 return Err(Error::Unsupported("work in a folder of this machine"));
             }
-            if spec.template.is_some() {
-                return Err(Error::Unsupported("be made from a named template"));
-            }
+            let name = spec
+                .template
+                .as_ref()
+                .ok_or(Error::Unsupported("be made from no template"))?;
+            let template = self.templates.get(name);
+            let template = template.ok_or_else(|| Error::Failed(format!("there is no sandbox template {name}")))?;
             let id = new_id()?;
             let made = async {
                 let mut calls = self.workspace.gateway.calls().await?;
-                let request = self.request(&id, &spec.labels);
+                let request = self.request(&id, template, &spec.labels);
                 let asked = calls.create_sandbox(request).await;
                 asked.map_err(|status| self.workspace.failed(&id, &status))?;
-                self.workspace.reach(&id, SandboxPhase::Ready).await
+                self.workspace.ready(&id).await
             };
             if let Err(error) = made.await {
                 // Its failure is what is said, not that of tidying up after it.
@@ -196,38 +199,42 @@ impl SandboxProvider for OpenShellProvider {
 
     fn stop<'a>(&'a self, id: &'a SandboxId) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            if self.workspace.find(id).await?.phase() != SandboxPhase::Stopped {
-                let mut calls = self.workspace.gateway.calls().await?;
-                let request = StopSandboxRequest {
-                    workspace_scope: Some(self.workspace.scope()),
-                    name: id.as_str().to_owned(),
-                    ..StopSandboxRequest::default()
-                };
-                let asked = calls.stop_sandbox(request).await;
-                asked.map_err(|status| self.workspace.failed(id, &status))?;
+            // One that starts can't be stopped before it did.
+            if self.workspace.settled(id).await?.phase() == SandboxPhase::Stopped {
+                return Ok(());
             }
-            self.workspace.reach(id, SandboxPhase::Stopped).await
+            let mut calls = self.workspace.gateway.calls().await?;
+            let request = StopSandboxRequest {
+                workspace_scope: Some(self.workspace.scope()),
+                name: id.as_str().to_owned(),
+                ..StopSandboxRequest::default()
+            };
+            // It answers once it is stopped.
+            let stopped = calls.stop_sandbox(request).await;
+            stopped.map(drop).map_err(|status| self.workspace.failed(id, &status))
         })
     }
 
     fn start<'a>(&'a self, id: &'a SandboxId) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            let phase = self.workspace.find(id).await?.phase();
-            // One that failed, as when its gateway was restarted, starts only once stopped.
-            if matches!(phase, SandboxPhase::Error | SandboxPhase::Completed) {
-                self.stop(id).await?;
+            match self.workspace.settled(id).await?.phase() {
+                SandboxPhase::Ready => return Ok(()),
+                // As when its gateway was restarted: it starts only once stopped.
+                SandboxPhase::Error => self.stop(id).await?,
+                // Stopped, ended by itself, or suspended, which nothing here does: what it held in
+                // memory is then lost, its files are not.
+                _ => {}
             }
-            if phase != SandboxPhase::Ready {
-                let mut calls = self.workspace.gateway.calls().await?;
-                let request = StartSandboxRequest {
-                    workspace_scope: Some(self.workspace.scope()),
-                    name: id.as_str().to_owned(),
-                    ..StartSandboxRequest::default()
-                };
-                let asked = calls.start_sandbox(request).await;
-                asked.map_err(|status| self.workspace.failed(id, &status))?;
-            }
-            self.workspace.reach(id, SandboxPhase::Ready).await
+            let mut calls = self.workspace.gateway.calls().await?;
+            let request = StartSandboxRequest {
+                workspace_scope: Some(self.workspace.scope()),
+                name: id.as_str().to_owned(),
+                ..StartSandboxRequest::default()
+            };
+            // It answers once it is starting.
+            let asked = calls.start_sandbox(request).await;
+            asked.map_err(|status| self.workspace.failed(id, &status))?;
+            self.workspace.ready(id).await
         })
     }
 
@@ -283,9 +290,18 @@ impl Workspace {
             .ok_or_else(|| Error::Gone(id.clone()))
     }
 
-    /// Waits for sandbox `id` to be in `phase`. The gateway sets how long it may take: an image is
-    /// fetched meanwhile.
-    async fn reach(&self, id: &SandboxId, phase: SandboxPhase) -> Result<()> {
+    /// Waits for sandbox `id`, which starts, to be ready.
+    async fn ready(&self, id: &SandboxId) -> Result<()> {
+        let sandbox = self.settled(id).await?;
+        match sandbox.phase() {
+            SandboxPhase::Ready => Ok(()),
+            _ => Err(Error::Failed(why(&sandbox))),
+        }
+    }
+
+    /// Sandbox `id`, once it is in a phase that lasts: neither starting nor stopping. The gateway sets
+    /// how long that may take.
+    async fn settled(&self, id: &SandboxId) -> Result<api::Sandbox> {
         let mut calls = self.gateway.calls().await?;
         let request = WatchSandboxRequest {
             workspace_scope: Some(self.scope()),
@@ -300,10 +316,18 @@ impl Workspace {
                 continue;
             };
             match sandbox.phase() {
-                now if now == phase => return Ok(()),
                 SandboxPhase::Deleting => return Err(Error::Gone(id.clone())),
-                SandboxPhase::Error | SandboxPhase::Completed => return Err(Error::Failed(why(&sandbox))),
-                _ => {}
+                SandboxPhase::Unspecified
+                | SandboxPhase::Unknown
+                | SandboxPhase::Provisioning
+                | SandboxPhase::Starting
+                | SandboxPhase::Stopping
+                | SandboxPhase::Suspending => {}
+                SandboxPhase::Ready
+                | SandboxPhase::Error
+                | SandboxPhase::Completed
+                | SandboxPhase::Stopped
+                | SandboxPhase::Suspended => return Ok(sandbox),
             }
         }
         Err(Error::Failed(format!("the gateway stopped saying how sandbox {id} is")))
@@ -382,9 +406,26 @@ mod tests {
         OpenShellProvider::new(OpenShellOptions {
             gateway: gateway.options(),
             workspace: "default".to_owned(),
-            template: Template::new("an/image:1"),
+            templates: BTreeMap::from([
+                ("small".to_owned(), Template::new("an/image:1")),
+                (
+                    "large".to_owned(),
+                    Template {
+                        cpus: 16,
+                        memory_gb: 64,
+                        ..Template::new("another/image:2")
+                    },
+                ),
+            ]),
             names: Vec::new(),
         })
+    }
+
+    fn from(template: &str) -> SandboxSpec {
+        SandboxSpec {
+            template: Some(template.to_owned()),
+            ..SandboxSpec::default()
+        }
     }
 
     fn labels(all: &[(&str, &str)]) -> Labels {
@@ -398,7 +439,7 @@ mod tests {
         let gateway = FakeGateway::start().await;
         let spec = SandboxSpec {
             labels: labels(&[("session", "1")]),
-            ..SandboxSpec::default()
+            ..from("small")
         };
         let sandbox = provider(&gateway).create(&spec).await.expect("it is made");
         let asked = gateway.created().remove(0);
@@ -420,26 +461,23 @@ mod tests {
     #[tokio::test]
     async fn a_sandbox_is_waited_for() {
         let gateway = FakeGateway::start().await;
-        gateway.goes_through(&[(SandboxPhase::Provisioning, "pulling"), (SandboxPhase::Ready, "")]);
-        provider(&gateway)
-            .create(&SandboxSpec::default())
-            .await
-            .expect("it is made");
+        gateway.makes_through(&[(SandboxPhase::Provisioning, "pulling"), (SandboxPhase::Ready, "")]);
+        provider(&gateway).create(&from("small")).await.expect("it is made");
         // The gateway lost before it was.
-        gateway.goes_through(&[(SandboxPhase::Provisioning, "pulling")]);
-        let refused = provider(&gateway).create(&SandboxSpec::default()).await;
+        gateway.makes_through(&[(SandboxPhase::Provisioning, "pulling")]);
+        let refused = provider(&gateway).create(&from("small")).await;
         assert!(refused.is_err(), "it was never ready");
     }
 
     #[tokio::test]
     async fn one_that_does_not_start_is_said_and_not_left() {
         let gateway = FakeGateway::start().await;
-        gateway.goes_through(&[
+        gateway.makes_through(&[
             (SandboxPhase::Provisioning, "pulling"),
             (SandboxPhase::Error, "no such image"),
         ]);
         let provider = provider(&gateway);
-        let refused = provider.create(&SandboxSpec::default()).await.map(drop);
+        let refused = provider.create(&from("small")).await.map(drop);
         assert_eq!(
             refused.expect_err("it does not start").to_string(),
             "the sandbox does not run: no such image"
@@ -449,17 +487,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_that_failed_is_started_again() {
+    async fn a_sandbox_is_made_from_the_template_named() {
         let gateway = FakeGateway::start().await;
         let provider = provider(&gateway);
-        let sandbox = provider.create(&SandboxSpec::default()).await.expect("it is made");
-        gateway.set_phase(sandbox.id().as_str(), SandboxPhase::Error);
+        provider.create(&from("large")).await.expect("it is made");
+        let template = gateway.created().remove(0).spec.and_then(|spec| spec.template);
+        let template = template.expect("its image");
+        assert_eq!(template.image, "another/image:2");
+        assert!(format!("{:?}", template.resources).contains(r#"StringValue("64Gi")"#));
+        let refused = provider.create(&from("none")).await.map(drop);
+        assert_eq!(
+            refused.expect_err("there is none").to_string(),
+            "there is no sandbox template none"
+        );
+        let refused = provider.create(&SandboxSpec::default()).await;
+        assert!(matches!(refused, Err(Error::Unsupported(_))), "{refused:?}");
+        assert_eq!(gateway.created().len(), 1);
+    }
+
+    /// Every phase a sandbox may be found in, and those it goes through from there by itself.
+    const FOUND: [&[SandboxPhase]; 8] = [
+        &[SandboxPhase::Provisioning, SandboxPhase::Ready],
+        &[SandboxPhase::Starting, SandboxPhase::Ready],
+        &[SandboxPhase::Ready],
+        &[SandboxPhase::Stopping, SandboxPhase::Stopped],
+        &[SandboxPhase::Stopped],
+        &[SandboxPhase::Suspended],
+        &[SandboxPhase::Completed],
+        &[SandboxPhase::Error],
+    ];
+
+    #[tokio::test]
+    async fn a_sandbox_is_started_and_stopped_from_every_phase() {
+        let gateway = FakeGateway::start().await;
+        let provider = provider(&gateway);
+        let sandbox = provider.create(&from("small")).await.expect("it is made");
+        let id = sandbox.id();
+        for phases in FOUND {
+            gateway.goes_through(id.as_str(), phases);
+            let started = provider.start(id).await;
+            assert!(started.is_ok(), "{phases:?}: {started:?}");
+            assert_eq!(gateway.phase(id.as_str()), SandboxPhase::Ready, "{phases:?}");
+            gateway.goes_through(id.as_str(), phases);
+            let stopped = provider.stop(id).await;
+            assert!(stopped.is_ok(), "{phases:?}: {stopped:?}");
+            assert_eq!(gateway.phase(id.as_str()), SandboxPhase::Stopped, "{phases:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_that_failed_says_why_it_runs_nothing() {
+        let gateway = FakeGateway::start().await;
+        let sandbox = provider(&gateway).create(&from("small")).await.expect("it is made");
+        gateway.goes_through(sandbox.id().as_str(), &[SandboxPhase::Error]);
         let refused = sandbox.exec(Command::new("agent", [""; 0])).await.map(drop);
         assert_eq!(
             refused.expect_err("nothing runs there").to_string(),
             "the sandbox does not run, and the gateway does not say why"
         );
-        provider.start(sandbox.id()).await.expect("it starts");
     }
 
     #[tokio::test]
@@ -468,17 +553,10 @@ mod tests {
         let provider = provider(&gateway);
         let mut made = Vec::new();
         for _ in 0..3 {
-            made.push(
-                provider
-                    .create(&SandboxSpec::default())
-                    .await
-                    .expect("it is made")
-                    .id()
-                    .clone(),
-            );
+            made.push(provider.create(&from("small")).await.expect("it is made").id().clone());
         }
         gateway.put("the-user-s-own");
-        gateway.set_phase(made.remove(0).as_str(), SandboxPhase::Deleting);
+        gateway.goes_through(made.remove(0).as_str(), &[SandboxPhase::Deleting]);
         made.sort();
         assert_eq!(provider.list(&Labels::new()).await.expect("they are listed"), made);
     }

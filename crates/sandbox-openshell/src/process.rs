@@ -4,7 +4,7 @@
 use futures::future::{self, BoxFuture};
 use futures::stream::{self, Stream, StreamExt as _};
 use gargouille_sandbox::{Error, Exit, GRACE, Result, Running};
-use tokio::io::{self, AsyncRead, AsyncWriteExt as _, DuplexStream, duplex};
+use tokio::io::{self, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream, duplex};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_util::io::ReaderStream;
@@ -86,6 +86,38 @@ impl Received {
             },
         }
     }
+}
+
+/// A command that ended: its exit code, and what it wrote.
+pub(crate) struct Finished {
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+}
+
+impl Received {
+    /// Waits for a command of ours to end, keeping `limit` bytes of its output and what a pipe holds
+    /// of its errors. Both are read together, and beyond that dropped: neither holds it back.
+    pub(crate) async fn finished(mut self, limit: u64) -> Result<Finished> {
+        let (stdout, stderr, exit) = tokio::join!(
+            kept(self.stdout, limit),
+            kept(self.stderr, PIPE as u64),
+            self.end.wait()
+        );
+        Ok(Finished {
+            code: exit?.code,
+            stdout,
+            stderr,
+        })
+    }
+}
+
+/// All of `output`, or its first `limit` bytes, the rest dropped.
+pub(crate) async fn kept(output: DuplexStream, limit: u64) -> Vec<u8> {
+    let mut read = Vec::new();
+    // Reading a pipe of this process never fails.
+    let _ = output.take(limit).read_to_end(&mut read).await;
+    read
 }
 
 fn lost(status: &Status) -> String {

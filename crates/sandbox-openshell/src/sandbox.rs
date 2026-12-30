@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use gargouille_sandbox::{Command, Error, Process, Result, Sandbox, SandboxId};
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tonic::Code;
 
-use crate::process::{self, PIPE, Received};
+use crate::process::{self, Finished, PIPE, Received};
 use crate::protocol::openshell::v1::{ExecSandboxRequest, SandboxPhase};
 use crate::provider::{Workspace, why};
 
@@ -18,23 +18,33 @@ use crate::provider::{Workspace, why};
 pub(crate) const WORKDIR: &str = "/sandbox";
 
 /// Runs the program after `$1`, its directory, once it said with an empty line that it is there: the
-/// gateway tells one that is not only by 127, which a program may end with too.
+/// gateway tells one that is not only by 127, which a program may end with too. It is looked for as
+/// `exec` does, which knows no word of the shell's own (`export`), as `command -v` would.
 const LAUNCH: &str = r#"cd -- "$1" || exit 126
 shift
-command -v -- "$1" >/dev/null || exit 127
+program() { [ -f "$1" ] && [ -x "$1" ]; }
+found() {
+    case $1 in */*) program "$1"; return ;; esac
+    IFS=:
+    for folder in $PATH; do program "$folder/$1" && return; done
+    return 1
+}
+(found "$1") || exit 127
 echo
 exec "$@""#;
 const NO_PROGRAM: i32 = 127;
 
-/// Gives the content of file `$1`.
+/// Gives the content of file `$1`, if it holds `$2` bytes at most, as far as its size tells.
 const READ: &str = r#"[ -e "$1" ] || exit 100
 [ -f "$1" ] || exit 101
+{ [ "$(wc -c < "$1")" -gt "$2" ]; } 2>/dev/null && exit 102
 exec cat -- "$1""#;
 const NOT_THERE: i32 = 100;
 const NOT_A_FILE: i32 = 101;
+const TOO_LARGE: i32 = 102;
 
 /// Writes what it is given as file `$1`.
-const WRITE: &str = r#"mkdir -p -- "${1%/*}" && exec cat > "$1""#;
+const WRITE: &str = r#"mkdir -p -- "${1%/*}/" && exec cat > "$1""#;
 
 /// A sandbox of a gateway.
 #[derive(Debug)]
@@ -112,12 +122,15 @@ impl Sandbox for OpenShellSandbox {
             let dir = Self::inside(command.dir.as_deref().unwrap_or(Path::new("")))?;
             let mut args = vec![dir.as_str(), &command.program];
             args.extend(command.args.iter().map(String::as_str));
+            // An image's own home is not writable, nor kept when the sandbox is stopped.
+            let mut env = vec![("HOME".to_owned(), WORKDIR.to_owned())];
+            env.extend(command.env);
             let (stdin, given) = tokio::io::duplex(PIPE);
             let Received {
                 stdout,
                 stderr,
                 mut end,
-            } = self.start(LAUNCH, &args, command.env, given).await?;
+            } = self.start(LAUNCH, &args, env, given).await?;
 
             let mut stdout = BufReader::new(stdout);
             let mut there = String::new();
@@ -125,7 +138,11 @@ impl Sandbox for OpenShellSandbox {
             if there.is_empty() {
                 return Err(match end.wait().await?.code {
                     Some(NO_PROGRAM) => Error::NoProgram(command.program),
-                    _ => Error::Failed(format!("cannot start {}: {}", command.program, said(stderr).await)),
+                    _ => Error::Failed(format!(
+                        "cannot start {}: {}",
+                        command.program,
+                        said(&process::kept(stderr, PIPE as u64).await)
+                    )),
                 });
             }
             Ok(Process {
@@ -140,24 +157,20 @@ impl Sandbox for OpenShellSandbox {
     fn read<'a>(&'a self, path: &'a Path, limit: u64) -> BoxFuture<'a, Result<Vec<u8>>> {
         Box::pin(async move {
             let path = Self::inside(path)?;
-            let mut reading = self.run(READ, &[&path], tokio::io::empty()).await?;
-            let mut content = Vec::new();
-            // One more than the limit tells; the rest is not waited for.
-            let mut some = reading.stdout.take(limit.saturating_add(1));
-            some.read_to_end(&mut content)
-                .await
-                .map_err(|error| failed(&path, error))?;
-            if content.len() as u64 > limit {
+            let reading = self.run(READ, &[&path, &limit.to_string()], tokio::io::empty()).await?;
+            // It may have grown, or not say its size: one more than the limit tells.
+            let read = reading.finished(limit.saturating_add(1)).await?;
+            if read.code == Some(TOO_LARGE) || read.stdout.len() as u64 > limit {
                 return Err(Error::TooLarge {
                     path: path.into(),
                     limit,
                 });
             }
-            match reading.end.wait().await?.code {
-                Some(0) => Ok(content),
+            match read.code {
+                Some(0) => Ok(read.stdout),
                 Some(NOT_THERE) => Err(failed(&path, io::ErrorKind::NotFound.into())),
                 Some(NOT_A_FILE) => Err(failed(&path, io::Error::new(io::ErrorKind::InvalidInput, "not a file"))),
-                _ => Err(failed(&path, io::Error::other(said(reading.stderr).await))),
+                _ => Err(failed(&path, io::Error::other(said(&read.stderr)))),
             }
         })
     }
@@ -166,10 +179,9 @@ impl Sandbox for OpenShellSandbox {
         Box::pin(async move {
             let path = Self::inside(path)?;
             let content = io::Cursor::new(content.to_vec());
-            let mut writing = self.run(WRITE, &[&path], content).await?;
-            match writing.end.wait().await?.code {
-                Some(0) => Ok(()),
-                _ => Err(failed(&path, io::Error::other(said(writing.stderr).await))),
+            match self.run(WRITE, &[&path], content).await?.finished(0).await? {
+                Finished { code: Some(0), .. } => Ok(()),
+                Finished { stderr, .. } => Err(failed(&path, io::Error::other(said(&stderr)))),
             }
         })
     }
@@ -182,17 +194,18 @@ fn failed(path: &str, error: io::Error) -> Error {
     }
 }
 
-/// What a command that ended said went wrong.
-async fn said(stderr: impl AsyncRead + Unpin) -> String {
-    let mut said = Vec::new();
-    // Its pipe holds all there is.
-    let _ = BufReader::new(stderr).read_to_end(&mut said).await;
-    String::from_utf8_lossy(&said).trim().to_owned()
+/// What a command said went wrong.
+fn said(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr).trim().to_owned()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
     use gargouille_sandbox::{Exit, SandboxProvider as _, SandboxSpec};
+    use tokio::io::AsyncReadExt as _;
     use tonic::Status;
 
     use super::*;
@@ -205,10 +218,14 @@ mod tests {
         let provider = OpenShellProvider::new(OpenShellOptions {
             gateway: gateway.options(),
             workspace: "default".to_owned(),
-            template: Template::new("an/image:1"),
+            templates: BTreeMap::from([("small".to_owned(), Template::new("an/image:1"))]),
             names: Vec::new(),
         });
-        provider.create(&SandboxSpec::default()).await.expect("it is made")
+        let spec = SandboxSpec {
+            template: Some("small".to_owned()),
+            ..SandboxSpec::default()
+        };
+        provider.create(&spec).await.expect("it is made")
     }
 
     /// What starting a program comes to, in a sandbox where every command says `events`.
@@ -267,6 +284,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_program_is_at_home_in_the_workspace_unless_told_otherwise() {
+        let gateway = FakeGateway::start().await;
+        let sandbox = made(&gateway).await;
+        gateway.says(vec![out("\n"), exit(0)]);
+        let agent = Command::new("agent", ["--acp"]);
+        let elsewhere = Command {
+            env: vec![("HOME".to_owned(), "/tmp".to_owned())],
+            ..agent.clone()
+        };
+        for (command, home) in [(agent, "/sandbox"), (elsewhere, "/tmp")] {
+            sandbox.exec(command).await.expect("it starts");
+            let ran = gateway.ran().expect("a command");
+            assert_eq!(ran.environment.get("HOME").map(String::as_str), Some(home));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_of_ours_that_says_too_much_ends_all_the_same() {
+        let gateway = FakeGateway::start().await;
+        let sandbox = made(&gateway).await;
+        let much = vec![b'!'; PIPE * 3];
+        let error = Payload::Stderr(ExecSandboxStderr {
+            data: much.clone().into(),
+        });
+        let output = Payload::Stdout(ExecSandboxStdout { data: much.into() });
+        gateway.says(vec![Ok(error), Ok(output), exit(1)]);
+        let path = Path::new("file");
+        let patience = Duration::from_secs(5);
+        let read = tokio::time::timeout(patience, sandbox.read(path, 1 << 20)).await;
+        assert!(matches!(read, Ok(Err(Error::File { .. }))), "it waits forever");
+        let written = tokio::time::timeout(patience, sandbox.write(path, b"")).await;
+        assert!(matches!(written, Ok(Err(Error::File { .. }))), "it waits forever");
+    }
+
+    /// Runs `script` on this machine, as a sandbox would: its exit code, and what it says.
+    #[cfg(unix)]
+    fn run_here(script: &str, args: &[&str]) -> (Option<i32>, String) {
+        let ran = std::process::Command::new("/bin/sh")
+            .args(["-c", script, "sh"])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("it runs");
+        (ran.status.code(), String::from_utf8_lossy(&ran.stdout).into_owned())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_is_a_file_and_no_word_of_the_shell() {
+        for (program, code) in [
+            ("true", 0),
+            ("/bin/sh", 0),
+            ("export", 127),
+            ("/bin", 127),
+            ("/etc/passwd", 127),
+        ] {
+            let (ended, said) = run_here(LAUNCH, &["/", program]);
+            assert_eq!(ended, Some(code), "{program}");
+            assert_eq!(said == "\n", code == 0, "{program}: {said:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_above_a_file_is_the_root_s_own_too() {
+        let script = format!("mkdir() {{ echo \"$3\"; return 1; }}\n{WRITE}");
+        for (file, folder) in [("/file", "/"), ("/sandbox/some/file", "/sandbox/some/")] {
+            assert_eq!(run_here(&script, &[file]).1.trim(), folder);
+        }
+    }
+
+    #[tokio::test]
     async fn a_command_whose_call_is_lost_has_no_known_end() {
         let mut process = started(vec![out("\n"), Err(Status::unavailable("gone away"))])
             .await
@@ -287,7 +376,7 @@ mod tests {
             (SandboxPhase::Stopping, true),
             (SandboxPhase::Deleting, false),
         ] {
-            gateway.set_phase(sandbox.id().as_str(), phase);
+            gateway.goes_through(sandbox.id().as_str(), &[phase]);
             match sandbox.read(Path::new("file"), 1).await {
                 Err(Error::Stopped(_)) if stopped => {}
                 Err(Error::Gone(_)) if !stopped => {}

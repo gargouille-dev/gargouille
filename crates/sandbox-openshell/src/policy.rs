@@ -73,9 +73,11 @@ pub(crate) fn policy(rules: HashMap<String, NetworkPolicyRule>) -> SandboxPolicy
                 "/sys/fs/cgroup",
                 "/usr",
                 "/var/log",
+                "/dev/random",
                 "/dev/urandom",
             ]),
-            read_write: paths(&[WORKDIR, "/tmp", "/dev/null"]),
+            // Memory shared between processes, as browsers and Python's use, is files of `/dev/shm`.
+            read_write: paths(&[WORKDIR, "/tmp", "/dev/null", "/dev/shm", "/dev/zero"]),
         }),
         // An image need not have every path above.
         landlock: Some(LandlockPolicy {
