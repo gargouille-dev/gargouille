@@ -31,6 +31,7 @@ struct State {
     /// What a call must bring as its `authorization`.
     authorization: Option<String>,
     asked_for_health: usize,
+    silent: bool,
 }
 
 impl FakeGateway {
@@ -40,6 +41,7 @@ impl FakeGateway {
             version: "0.1.15".to_owned(),
             authorization: None,
             asked_for_health: 0,
+            silent: false,
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -66,6 +68,11 @@ impl FakeGateway {
     /// From now on, it refuses a call that does not bring `authorization`.
     pub(crate) fn only_with(&self, authorization: &str) {
         lock(&self.state).authorization = Some(authorization.to_owned());
+    }
+
+    /// From now on, it takes connections and says nothing.
+    pub(crate) fn is_silent(&self) {
+        lock(&self.state).silent = true;
     }
 
     pub(crate) fn asked_for_health(&self) -> usize {
@@ -105,6 +112,9 @@ impl OpenShell for Service {
     type WatchSandboxStream = BoxStream<SandboxStreamEvent>;
 
     async fn health(&self, request: Request<HealthRequest>) -> Result<Response<HealthResponse>, Status> {
+        if lock(&self.0).silent {
+            std::future::pending::<()>().await;
+        }
         let mut state = self.signed_in(&request)?;
         state.asked_for_health += 1;
         Ok(Response::new(HealthResponse {
