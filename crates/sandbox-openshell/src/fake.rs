@@ -17,8 +17,8 @@ use crate::protocol::openshell::v1::exec_sandbox_event::Payload;
 use crate::protocol::openshell::v1::open_shell_server::{OpenShell, OpenShellServer};
 use crate::protocol::openshell::v1::{
     CreateSandboxRequest, DeleteSandboxRequest, DeleteSandboxResponse, ExecSandboxEvent, ExecSandboxInput,
-    GetSandboxRequest, HealthRequest, HealthResponse, ListSandboxesRequest, ListSandboxesResponse, Sandbox,
-    SandboxCondition, SandboxPhase, SandboxResponse, SandboxStatus, SandboxStreamEvent, StartSandboxRequest,
+    ExecSandboxRequest, GetSandboxRequest, HealthRequest, HealthResponse, ListSandboxesRequest, ListSandboxesResponse,
+    Sandbox, SandboxCondition, SandboxPhase, SandboxResponse, SandboxStatus, SandboxStreamEvent, StartSandboxRequest,
     StopSandboxRequest, WatchSandboxRequest, exec_sandbox_input as input, sandbox_stream_event,
 };
 use crate::{GatewayOptions, SignIn};
@@ -39,11 +39,15 @@ struct State {
     silent: bool,
     /// Those created, as asked for.
     created: Vec<CreateSandboxRequest>,
-    /// The phases a new sandbox goes through; none: it is ready at once.
-    phases: Vec<(SandboxPhase, String)>,
+    /// The phases a new sandbox goes through.
+    phases: Vec<SandboxStatus>,
     sandboxes: BTreeMap<String, Sandbox>,
+    /// By sandbox, the phases it is still to go through: it does while it is watched.
+    coming: HashMap<String, Vec<SandboxStatus>>,
     /// What every command run says.
     says: Vec<Result<ExecSandboxEvent, Status>>,
+    /// The last command run.
+    ran: Option<ExecSandboxRequest>,
 }
 
 impl State {
@@ -53,6 +57,13 @@ impl State {
         let sandbox = sandbox.ok_or_else(|| Status::not_found("sandbox not found"))?;
         Ok(sandbox.status.get_or_insert_default())
     }
+
+    /// Puts sandbox `name` in the first of `phases`, the others to come.
+    fn goes_through(&mut self, name: &str, mut phases: Vec<SandboxStatus>) -> Result<(), Status> {
+        *self.phase(name)? = phases.remove(0);
+        self.coming.insert(name.to_owned(), phases);
+        Ok(())
+    }
 }
 
 impl FakeGateway {
@@ -60,6 +71,7 @@ impl FakeGateway {
     pub(crate) async fn start() -> Self {
         let state = Arc::new(Mutex::new(State {
             version: "0.1.15".to_owned(),
+            phases: vec![status(SandboxPhase::Provisioning, ""), status(SandboxPhase::Ready, "")],
             ..State::default()
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -95,15 +107,30 @@ impl FakeGateway {
     }
 
     /// From now on, a new sandbox goes through `phases`, each with what the gateway says of it.
-    pub(crate) fn goes_through(&self, phases: &[(SandboxPhase, &str)]) {
-        let phases = phases.iter().map(|&(phase, said)| (phase, said.to_owned()));
-        lock(&self.state).phases = phases.collect();
+    pub(crate) fn makes_through(&self, phases: &[(SandboxPhase, &str)]) {
+        lock(&self.state).phases = phases.iter().map(|&(phase, said)| status(phase, said)).collect();
+    }
+
+    /// Sandbox `name` is in the first of `phases`, and goes through the others while it is watched.
+    pub(crate) fn goes_through(&self, name: &str, phases: &[SandboxPhase]) {
+        let phases = phases.iter().map(|&phase| status(phase, "")).collect();
+        lock(&self.state).goes_through(name, phases).expect("there is one");
+    }
+
+    /// The phase sandbox `name` is in.
+    pub(crate) fn phase(&self, name: &str) -> SandboxPhase {
+        lock(&self.state).phase(name).expect("there is one").phase()
     }
 
     /// From now on, every command run says this.
     pub(crate) fn says(&self, events: Vec<Result<Payload, Status>>) {
         let event = |payload| ExecSandboxEvent { payload: Some(payload) };
         lock(&self.state).says = events.into_iter().map(|said| said.map(event)).collect();
+    }
+
+    /// The last command run, as asked for.
+    pub(crate) fn ran(&self) -> Option<ExecSandboxRequest> {
+        lock(&self.state).ran.clone()
     }
 
     /// The sandboxes asked for, those destroyed since too.
@@ -116,11 +143,6 @@ impl FakeGateway {
         lock(&self.state)
             .sandboxes
             .insert(name.to_owned(), sandbox(name, HashMap::new()));
-    }
-
-    /// Puts sandbox `name` in `phase`.
-    pub(crate) fn set_phase(&self, name: &str, phase: SandboxPhase) {
-        *lock(&self.state).phase(name).expect("there is one") = status(phase, "");
     }
 
     pub(crate) fn asked_for_health(&self) -> usize {
@@ -204,6 +226,8 @@ impl OpenShell for Service {
         let request = request.into_inner();
         let sandbox = sandbox(&request.name, request.labels.clone());
         state.sandboxes.insert(request.name.clone(), sandbox);
+        let phases = state.phases.clone();
+        state.goes_through(&request.name, phases)?;
         state.created.push(request);
         Ok(Response::new(SandboxResponse::default()))
     }
@@ -248,33 +272,44 @@ impl OpenShell for Service {
         Ok(Response::new(DeleteSandboxResponse::default()))
     }
 
+    /// Answers once it is stopped, as a gateway does.
     async fn stop_sandbox(&self, request: Request<StopSandboxRequest>) -> Result<Response<SandboxResponse>, Status> {
         let mut state = self.signed_in(&request)?;
-        *state.phase(&request.get_ref().name)? = status(SandboxPhase::Stopped, "");
+        let name = &request.get_ref().name;
+        match state.phase(name)?.phase() {
+            SandboxPhase::Provisioning | SandboxPhase::Starting => {
+                return Err(Status::failed_precondition("sandbox must be Ready to stop"));
+            }
+            _ => state.goes_through(name, vec![status(SandboxPhase::Stopped, "")])?,
+        }
         Ok(Response::new(SandboxResponse::default()))
     }
 
+    /// Answers once it is starting, as a gateway does.
     async fn start_sandbox(&self, request: Request<StartSandboxRequest>) -> Result<Response<SandboxResponse>, Status> {
         let mut state = self.signed_in(&request)?;
-        let now = state.phase(&request.get_ref().name)?;
-        if now.phase() != SandboxPhase::Stopped {
-            return Err(Status::failed_precondition("stop the sandbox before retrying start"));
+        let name = &request.get_ref().name;
+        match state.phase(name)?.phase() {
+            SandboxPhase::Stopped | SandboxPhase::Completed | SandboxPhase::Suspended => {
+                let phases = [SandboxPhase::Starting, SandboxPhase::Ready];
+                state.goes_through(name, phases.map(|phase| status(phase, "")).to_vec())?;
+            }
+            SandboxPhase::Ready => {}
+            _ => return Err(Status::failed_precondition("sandbox must be Stopped to start")),
         }
-        *now = status(SandboxPhase::Ready, "");
         Ok(Response::new(SandboxResponse::default()))
     }
 
+    /// Says the phase it is in, then those to come, which are then behind it.
     async fn watch_sandbox(
         &self,
         request: Request<WatchSandboxRequest>,
     ) -> Result<Response<Self::WatchSandboxStream>, Status> {
         let mut state = self.signed_in(&request)?;
-        let now = state.phase(&request.get_ref().sandbox)?.clone();
-        let phases = state.phases.iter().map(|(phase, said)| status(*phase, said));
-        let mut phases: Vec<_> = phases.collect();
-        if phases.is_empty() {
-            phases.push(now);
-        }
+        let name = &request.get_ref().sandbox;
+        let mut phases = vec![state.phase(name)?.clone()];
+        phases.extend(state.coming.remove(name).unwrap_or_default());
+        *state.phase(name)? = phases[phases.len() - 1].clone();
         let events: Vec<_> = phases
             .into_iter()
             .map(|status| {
@@ -299,7 +334,8 @@ impl OpenShell for Service {
         let Some(input::Payload::Start(start)) = input.message().await?.and_then(|input| input.payload) else {
             return Err(Status::invalid_argument("first message must be a start payload"));
         };
-        let state = lock(&self.0);
+        let mut state = lock(&self.0);
+        state.ran = Some(start.clone());
         let sandbox = state.sandboxes.get(&start.sandbox);
         match sandbox.map(Sandbox::phase) {
             Some(SandboxPhase::Ready) => Ok(Response::new(Box::pin(tokio_stream::iter(state.says.clone())))),

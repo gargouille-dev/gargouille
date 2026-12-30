@@ -3,11 +3,13 @@
 
 #![expect(clippy::disallowed_methods, reason = "where a gateway is, for a run by hand")]
 
+use std::collections::BTreeMap;
 use std::env;
+use std::path::Path;
 use std::sync::Arc;
 
-use gargouille_sandbox::conformance::Fixture;
-use gargouille_sandbox::{SandboxProvider, SandboxSpec};
+use gargouille_sandbox::conformance::{self, Fixture};
+use gargouille_sandbox::{Command, SandboxProvider, SandboxSpec};
 use gargouille_sandbox_openshell::{GatewayOptions, OpenShellOptions, OpenShellProvider, SignIn, Template};
 
 /// The gateway's address: without it, nothing runs.
@@ -17,6 +19,8 @@ const IMAGE: &str = "GARGOUILLE_OPENSHELL_IMAGE";
 /// The folder of the user's certificate, as OpenShell's command line keeps it: `ca.crt`, `tls.crt`,
 /// `tls.key`.
 const CERTIFICATES: &str = "GARGOUILLE_OPENSHELL_CERTIFICATES";
+
+const TEMPLATE: &str = "test";
 
 struct RealGateway;
 
@@ -35,13 +39,16 @@ impl Fixture for RealGateway {
                 },
             },
             workspace: "default".to_owned(),
-            template: Template::new(variable(IMAGE)),
+            templates: BTreeMap::from([(TEMPLATE.to_owned(), Template::new(variable(IMAGE)))]),
             names: Vec::new(),
         }))
     }
 
     fn spec(&self) -> SandboxSpec {
-        SandboxSpec::default()
+        SandboxSpec {
+            template: Some(TEMPLATE.to_owned()),
+            ..SandboxSpec::default()
+        }
     }
 
     fn lacks(&self) -> Option<String> {
@@ -52,3 +59,20 @@ impl Fixture for RealGateway {
 }
 
 gargouille_sandbox::conformance!(RealGateway);
+
+/// Whatever the image's own home.
+#[tokio::test]
+async fn a_program_s_home_is_kept_when_the_sandbox_is_stopped() {
+    conformance::run(&RealGateway, async |checked| {
+        let sandbox = checked.made().await;
+        let command = Command::new("sh", ["-c", "echo kept > ~/.agent && echo shared > /dev/shm/some"]);
+        let mut process = sandbox.exec(command).await.expect("it starts");
+        assert_eq!(process.running.ended().await.expect("its end is known").code, Some(0));
+        let provider = checked.provider();
+        provider.stop(sandbox.id()).await.expect("it stops");
+        provider.start(sandbox.id()).await.expect("it starts again");
+        let kept = sandbox.read(Path::new(".agent"), 16).await.expect("it is read");
+        assert_eq!(kept, b"kept\n");
+    })
+    .await;
+}
