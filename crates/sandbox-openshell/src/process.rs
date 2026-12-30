@@ -1,13 +1,10 @@
 //! A command in a sandbox, over one call to the gateway: what it reads goes up, what it writes and
-//! its end come down. The gateway kills it, and the processes of its group, when the call is cut.
-
-use std::time::Duration;
+//! its end come down. The gateway kills it when the call is cut.
 
 use futures::future::{self, BoxFuture};
 use futures::stream::{self, Stream, StreamExt as _};
 use gargouille_sandbox::{Error, Exit, GRACE, Result, Running};
 use tokio::io::{self, AsyncRead, AsyncWriteExt as _, DuplexStream, duplex};
-use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_util::io::ReaderStream;
@@ -17,26 +14,9 @@ use crate::gateway::Calls;
 use crate::protocol::openshell::v1::{
     ExecSandboxEvent, ExecSandboxInput, ExecSandboxRequest, exec_sandbox_event as event, exec_sandbox_input as input,
 };
-use crate::sandbox::OpenShellSandbox;
 
 /// What a pipe holds before its writer waits, as a system's; and the most sent at once.
 pub(crate) const PIPE: usize = 64 * 1024;
-
-/// Asks the processes of group `$1` to end, and kills those left `$2` tenths of a second later. Done
-/// once none is left. Each is signalled on its own: OpenShell lets no process of a sandbox signal a
-/// group. What Linux says of a process is its number, its name between parentheses, its state (`Z`:
-/// ended), its parent's number and its group's.
-const END: &str = r#"left() {
-    for stat in /proc/[0-9]*/stat; do
-        read -r line < "$stat" || continue
-        set -- "${line%% *}" ${line##*) }
-        [ "$4" = "$group" ] && [ "$2" != Z ] && echo "$1"
-    done 2>/dev/null
-}
-group=$1 patience=$2
-kill -TERM $(left) 2>/dev/null
-while [ "$patience" -gt 0 ] && [ -n "$(left)" ]; do sleep 0.1; patience=$((patience - 1)); done
-while processes=$(left); [ -n "$processes" ]; do kill -KILL $processes 2>/dev/null; sleep 0.02; done"#;
 
 /// What a call sends: `start`, then all that is written to `stdin`, until it is closed or `cut` is
 /// done: a call goes on as long as either side has something to say.
@@ -136,62 +116,17 @@ impl Drop for End {
     }
 }
 
-/// A command that runs, and all of its group.
-pub(crate) struct Remote {
-    sandbox: OpenShellSandbox,
-    /// The group's number in the sandbox, until it is ended.
-    group: Option<String>,
-    end: End,
-}
-
-impl Remote {
-    pub(crate) fn new(sandbox: OpenShellSandbox, group: String, end: End) -> Self {
-        Self {
-            sandbox,
-            group: Some(group),
-            end,
-        }
-    }
-}
-
-/// Asks `group` to end, and kills what is left of it once `patience` is over.
-async fn end_group(sandbox: OpenShellSandbox, group: String, patience: Duration) -> Result<()> {
-    let tenths = (patience.as_millis() / 100).to_string();
-    match sandbox.run(END, &[&group, &tenths], io::empty()).await {
-        Ok(mut ending) => ending.end.wait().await.map(drop),
-        // Nothing runs there any more.
-        Err(Error::Gone(_) | Error::Stopped(_)) => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-impl Running for Remote {
+impl Running for End {
     fn ended(&mut self) -> BoxFuture<'_, Result<Exit>> {
-        Box::pin(self.end.wait())
+        Box::pin(self.wait())
     }
 
+    /// Cut when it takes too long: the gateway has no way to ask a command to end.
     fn stop(mut self: Box<Self>) -> BoxFuture<'static, Result<()>> {
         Box::pin(async move {
-            // Whether it ended by itself or not, those it started may be there.
-            let _ = tokio::time::timeout(GRACE, self.end.wait()).await;
-            match self.group.take() {
-                Some(group) => end_group(self.sandbox.clone(), group, GRACE).await,
-                None => Ok(()),
-            }
+            let _ = tokio::time::timeout(GRACE, self.wait()).await;
+            Ok(())
         })
-    }
-}
-
-impl Drop for Remote {
-    /// Its call cut, the gateway kills the group. Once it ended there is no call to cut, and those it
-    /// started may be there.
-    fn drop(&mut self) {
-        if self.end.reading.is_finished()
-            && let Some(group) = self.group.take()
-            && let Ok(runtime) = Handle::try_current()
-        {
-            runtime.spawn(end_group(self.sandbox.clone(), group, Duration::ZERO));
-        }
     }
 }
 

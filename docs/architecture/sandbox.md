@@ -42,7 +42,8 @@ Sandboxes of an [OpenShell](https://github.com/ai-openshell/openshell) gateway, 
 - **Connecting** happens at the first call, and again by itself once lost. A gateway out of reach, one that refuses the sign-in and one older than 0.1.15 are each said in words. Signing in is with a certificate (a local gateway's way) or a token, which is sent over `https` only, or to this computer. A call has a minute to be answered, but for those that last (creating a sandbox may fetch its image, stopping one ends what runs there).
 - **A sandbox is asked for whole**: its image, CPUs and memory (4 and 8 GiB unless said), and a policy. Without one, the gateway would take the image's own. It carries the label `made-by=gargouille`, so that the user's other sandboxes at the same gateway are never listed.
 - **An image** needs `bash`, `cat`, `mkdir`, `sleep`, and the folder `/sandbox`, of a user that is not root.
-- **Everything inside is a command**, over one call each (`ExecSandboxInteractive`), files too. A small script says a program's process group before it becomes the program, so that a program that is not there is told apart, and what it leaves behind can be ended. Cutting the call kills it.
+- **Everything inside is a command**, over one call each (`ExecSandboxInteractive`), files too. A small script says that the program is there before it becomes the program, so that one that is not is told apart from one that ends with 127.
+- **A program is ended by cutting its call**: the gateway kills it, with the processes of its group, even one that ignores `SIGTERM`. A process it put in a group of its own, or left behind when it ended, stays until the sandbox is stopped, which ends everything.
 - **Its limits**: a variable's value holds no line break and 32 KiB at most. A command's end is known once its outputs are closed: what it left running with them holds its end back.
 - **A gateway that restarts** ends what runs. `start` brings a sandbox back, its files kept.
 
