@@ -27,13 +27,27 @@ Read this to work on where a session runs, or to write a provider. The engine's 
 
 ## This machine (`gargouille-sandbox-host`)
 
-Where sessions run by default, and the only provider for now. Nothing is isolated.
+Where sessions run. Nothing is isolated.
 
 - A sandbox is a folder there already, made or chosen by the engine's [`workspace`](engine-git.md): its id is its path. None is listed, stopped or destroyed.
 - A program is found on the login shell's `PATH` (`Programs`, shared with the app's settings) and starts with it, so an adapter's `#!/usr/bin/env node` finds its interpreter; a `PATH` of the command's own wins.
 - A process leads its own process group (Unix) or is in a job object (Windows), so that those it starts end with it.
 
 The app gives it to the engine (`EngineOptions::host`).
+
+## OpenShell (`gargouille-sandbox-openshell`)
+
+Sandboxes of an [OpenShell](https://github.com/ai-openshell/openshell) gateway, which runs them with Podman on a computer or in a Kubernetes cluster. The gateway is there already: it is neither installed nor started. For now this crate only connects to one.
+
+- **Connecting** happens at the first call, and again by itself once lost. A gateway out of reach, one that refuses the sign-in and one older than 0.1.15 are each said in words. Signing in is with a certificate (a local gateway's way) or a token.
+
+### Its protocol
+
+`proto/` holds OpenShell's protocol files as released (0.1.15), and `src/protocol` the code they give for the calls made, committed: building needs neither `protoc` nor a generator. A test keeps the two together, and writes the code again for a newer release or one more call:
+
+```sh
+cargo test -p gargouille-sandbox-openshell --test protocol -- --ignored
+```
 
 ## A new provider
 

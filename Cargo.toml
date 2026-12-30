@@ -62,6 +62,17 @@ markdown = "1"
 png = "0.18"
 # The version cargo-packager's updater verifies signatures with.
 minisign-verify = "0.3"
+# OpenShell's gRPC protocol: its client, and the messages of the generated code.
+prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
+prost-types = "0.14"
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "tls-native-roots", "tls-ring"] }
+tonic-prost = "0.14"
+# Its generator, for the test that keeps the committed code true: `protox` reads protocol files
+# without `protoc`.
+protox = "0.10"
+# A gateway in the tests of its client: the connections it takes.
+tokio-stream = "0.1"
+tonic-prost-build = { version = "0.14", default-features = false, features = ["transport"] }
 regex = "1"
 similar = "3"
 # rustls with the platform verifier (the OS trust store: internal certificate authorities) and
