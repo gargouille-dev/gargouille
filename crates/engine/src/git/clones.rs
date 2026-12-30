@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use gargouille_model::agent::{LocalClone, RepositoryChoice, SourceRepository};
 
-use super::process::{Git, Run};
+use super::process::{Git, Run, Runs as _};
 use crate::{Changed, Result, Shared};
 
 /// The folders of the home directory where the user's clones are looked for unless

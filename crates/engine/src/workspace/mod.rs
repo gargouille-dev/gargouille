@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{SessionKey, Snapshot, SnapshotPoint, UnsavedWork, Workplace, Worktree};
+use gargouille_sandbox::{Sandbox, SandboxSpec};
 use gargouille_source::TokenUse;
 
 pub(crate) use self::links::worked;
@@ -168,6 +169,12 @@ impl Workspace {
     /// Its folder, absolute: the agent's working directory.
     pub(crate) fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// Where its agent runs: its folder, as a sandbox of this machine.
+    pub(crate) async fn sandbox(&self, shared: &Shared) -> Result<Arc<dyn Sandbox>> {
+        let spec = SandboxSpec::in_folder(self.folder.clone());
+        Ok(shared.host.create(&spec).await?)
     }
 
     /// Stores it as session `key`'s, in the write that creates the session.
