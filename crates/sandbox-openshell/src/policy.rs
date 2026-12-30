@@ -1,0 +1,145 @@
+//! What a sandbox may touch and reach. It is always sent whole: without one, the gateway would take
+//! the image's own.
+//!
+//! **The network is open for now**: [`open`] is its only rule. It is the widest OpenShell accepts,
+//! which refuses all it is not told of. It leaves out:
+//!
+//! - names of one or two labels (`pypi.org`) but those given: OpenShell resolves only the names a
+//!   rule holds, and refuses `*.org` in one. Three labels or more are all resolved;
+//! - ports other than [`PORTS`]: a rule lists its ports, and each new connection takes longer the
+//!   more it lists;
+//! - UDP, and what no rule can open: the gateway's own loopback, link-local addresses (a cloud's
+//!   metadata), the ports of Kubernetes and etcd.
+
+use std::collections::HashMap;
+
+use crate::protocol::openshell::sandbox::v1::{
+    FilesystemPolicy, LandlockPolicy, NetworkBinary, NetworkEndpoint, NetworkPolicyRule, NetworkTlsMode, SandboxPolicy,
+};
+use crate::sandbox::WORKDIR;
+
+/// The ports open: SSH, the web, git's, and those development servers and model servers take.
+const PORTS: [u32; 12] = [22, 80, 443, 3000, 4000, 5000, 8000, 8080, 8443, 9000, 9418, 11434];
+
+/// Every address but this network's own (`0.0.0.0/8`), the loopback and the link-local ones, which
+/// OpenShell refuses a rule for: a range that holds one of them closes the whole rule.
+const ADDRESSES: [&str; 29] = [
+    "1.0.0.0/8",
+    "2.0.0.0/7",
+    "4.0.0.0/6",
+    "8.0.0.0/5",
+    "16.0.0.0/4",
+    "32.0.0.0/3",
+    "64.0.0.0/3",
+    "96.0.0.0/4",
+    "112.0.0.0/5",
+    "120.0.0.0/6",
+    "124.0.0.0/7",
+    "126.0.0.0/8",
+    "128.0.0.0/3",
+    "160.0.0.0/5",
+    "168.0.0.0/8",
+    "169.0.0.0/9",
+    "169.128.0.0/10",
+    "169.192.0.0/11",
+    "169.224.0.0/12",
+    "169.240.0.0/13",
+    "169.248.0.0/14",
+    "169.252.0.0/15",
+    "169.255.0.0/16",
+    "170.0.0.0/7",
+    "172.0.0.0/6",
+    "176.0.0.0/4",
+    "192.0.0.0/2",
+    "2000::/3",
+    "fc00::/7",
+];
+
+/// The policy of a sandbox, whose network has these `rules`, each by its name.
+pub(crate) fn policy(rules: HashMap<String, NetworkPolicyRule>) -> SandboxPolicy {
+    let paths = |paths: &[&str]| paths.iter().map(|&path| path.to_owned()).collect();
+    SandboxPolicy {
+        version: 1,
+        filesystem: Some(FilesystemPolicy {
+            include_workdir: true,
+            read_only: paths(&[
+                "/bin",
+                "/etc",
+                "/lib",
+                "/lib64",
+                "/opt",
+                "/proc",
+                "/sbin",
+                "/sys/fs/cgroup",
+                "/usr",
+                "/var/log",
+                "/dev/urandom",
+            ]),
+            read_write: paths(&[WORKDIR, "/tmp", "/dev/null"]),
+        }),
+        // An image need not have every path above.
+        landlock: Some(LandlockPolicy {
+            compatibility: "best_effort".to_owned(),
+        }),
+        network_policies: rules,
+        ..SandboxPolicy::default()
+    }
+}
+
+/// Every address, by any name of three labels or more, and by `names`.
+pub(crate) fn open(names: &[String]) -> HashMap<String, NetworkPolicyRule> {
+    // No name: the addresses reached as such.
+    let hosts = ["", "**.*.*"].into_iter().chain(names.iter().map(String::as_str));
+    let rule = NetworkPolicyRule {
+        name: "open".to_owned(),
+        endpoints: hosts
+            .map(|host| NetworkEndpoint {
+                host: host.to_owned(),
+                ports: PORTS.to_vec(),
+                allowed_ips: ADDRESSES.map(str::to_owned).to_vec(),
+                // As it comes: read by the gateway, a protocol where the server speaks first (SSH)
+                // would wait forever.
+                tls: NetworkTlsMode::Skip.into(),
+                ..NetworkEndpoint::default()
+            })
+            .collect(),
+        binaries: vec![NetworkBinary { path: "/**".to_owned() }],
+    };
+    HashMap::from([(rule.name.clone(), rule)])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    /// The first and the last address of `range`, as numbers.
+    fn ends(range: &str) -> (u32, u32) {
+        let (first, bits) = range.split_once('/').unwrap();
+        let first = first.parse::<Ipv4Addr>().unwrap().to_bits();
+        (first, first | (u32::MAX >> bits.parse::<u32>().unwrap()))
+    }
+
+    #[test]
+    fn every_address_is_open_but_those_openshell_refuses_a_rule_for() {
+        let mut ranges: Vec<_> = ADDRESSES
+            .into_iter()
+            .filter(|range| !range.contains(':'))
+            .chain(["0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16"])
+            .map(ends)
+            .collect();
+        ranges.sort_unstable();
+        assert_eq!((ranges[0].0, ranges[ranges.len() - 1].1), (0, u32::MAX));
+        for pair in ranges.windows(2) {
+            assert_eq!(pair[0].1 + 1, pair[1].0, "no gap, no overlap");
+        }
+    }
+
+    #[test]
+    fn a_short_name_is_open_when_given() {
+        let rules = open(&["pypi.org".to_owned()]);
+        let hosts: Vec<_> = rules["open"].endpoints.iter().map(|open| open.host.as_str()).collect();
+        assert_eq!(hosts, ["", "**.*.*", "pypi.org"]);
+    }
+}
