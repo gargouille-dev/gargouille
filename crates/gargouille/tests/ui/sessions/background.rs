@@ -11,6 +11,14 @@ use crate::support::{
     send, session_model, setup, shown, start_in_folder, subagents_of, tab_to, wait_until, write_agents,
 };
 
+/// Gives the fake agent, which waits for `file`, what it is to read there: the file comes with its
+/// content, never empty first.
+fn answer(file: &std::path::Path, content: &str) {
+    let written = file.with_extension("written");
+    std::fs::write(&written, content).unwrap();
+    std::fs::rename(&written, file).unwrap();
+}
+
 #[gpui_kit::test]
 fn background_work_shows_above_the_composer_folded_and_a_terminal_is_stopped_and_its_output_read(
     cx: &mut TestAppContext,
@@ -202,7 +210,7 @@ fn a_stop_on_its_way_is_busy_until_it_is_done(cx: &mut TestAppContext) {
         "busy while its cancel is on its way"
     );
 
-    std::fs::write(&go, "go").unwrap();
+    answer(&go, "go");
     wait_until(cx, window, |window, _| window.try_find("session-background").is_none());
     assert!(!shown(cx, window, "session-background-problem"));
 }
@@ -230,7 +238,7 @@ fn a_refused_stop_is_offered_again(cx: &mut TestAppContext) {
     .unwrap();
     assert!(stop_of(cx, window, "background-tool-watch-1").1, "busy");
 
-    std::fs::write(&go, "refuse").unwrap();
+    answer(&go, "refuse");
     wait_until(cx, window, |window, _| {
         window.try_find("session-background-problem").is_some()
     });
