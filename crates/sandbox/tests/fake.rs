@@ -34,3 +34,25 @@ async fn what_a_check_makes_is_destroyed_even_when_it_fails() {
     assert!(failed.is_err(), "it fails all the same");
     assert_eq!(provider.list(&Labels::new()).await.unwrap(), []);
 }
+
+/// One whose server is not there.
+struct Absent;
+
+impl Fixture for Absent {
+    fn provider(&self) -> Arc<dyn SandboxProvider> {
+        panic!("nothing to connect to");
+    }
+
+    fn spec(&self) -> SandboxSpec {
+        SandboxSpec::default()
+    }
+
+    fn lacks(&self) -> Option<String> {
+        Some("no server for this test".to_owned())
+    }
+}
+
+#[tokio::test]
+async fn a_fixture_that_lacks_something_runs_no_check() {
+    conformance::run(&Absent, conformance::a_program_not_there_is_said).await;
+}

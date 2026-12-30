@@ -170,6 +170,8 @@ async fn shell(command: Command, mut streams: Streams) -> i32 {
             Script::Where,
             Script::Linger,
             Script::WriteLater("late".to_owned()),
+            Script::LeaveBehind("late".to_owned()),
+            Script::Refuse("on".to_owned()),
         ];
         let script = scripts.into_iter().find(|script| script.command().args == command.args);
         match script {
@@ -193,6 +195,13 @@ async fn shell(command: Command, mut streams: Streams) -> i32 {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 streams.files.put(file, "late\n");
             }
+            // A fake program is one task: it has nothing to leave.
+            Some(Script::LeaveBehind(_)) => {}
+            Some(Script::Refuse(file)) => loop {
+                let held = streams.files.get(&file).unwrap_or_default();
+                streams.files.put(&file, [held.as_slice(), b"on\n"].concat());
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            },
             None => {
                 streams
                     .stderr
@@ -212,6 +221,7 @@ impl SandboxProvider for FakeProvider {
             folders: false,
             listed: true,
             stops: true,
+            egress_enforced: false,
         }
     }
 
