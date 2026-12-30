@@ -111,7 +111,7 @@ pub trait Sandbox: Send + Sync + std::fmt::Debug {
     fn read<'a>(&'a self, path: &'a Path, limit: u64) -> BoxFuture<'a, Result<Vec<u8>>>;
 
     /// Writes `content` as the file at `path`, over one already there, the folders above it made.
-    /// A relative path is the workspace's.
+    /// A relative path is the workspace's. Given up midway, the file may hold a part of it.
     ///
     /// # Errors
     ///
@@ -152,7 +152,7 @@ pub type Labels = BTreeMap<String, String>;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SandboxSpec {
     /// What it is made from, by a name the provider resolves (an image, its resources); `None`:
-    /// the provider's default.
+    /// the provider's default, if it has one.
     pub template: Option<String>,
     /// The folder of this machine it works in, there already, absolute, for a provider that works in them
     /// ([`Capabilities::folders`]); `None`: a new, empty workspace of its own.
