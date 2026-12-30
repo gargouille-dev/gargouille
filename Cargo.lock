@@ -2596,6 +2596,7 @@ dependencies = [
  "prost-types",
  "protox",
  "semver",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tonic",

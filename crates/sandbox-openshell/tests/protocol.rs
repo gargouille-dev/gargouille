@@ -5,7 +5,7 @@
 //! cargo test -p gargouille-sandbox-openshell --test protocol -- --ignored
 //! ```
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -26,16 +26,22 @@ const CALLS: [&str; 9] = [
 
 #[test]
 fn the_committed_code_is_what_the_protocol_files_give() {
-    for (name, code) in generated() {
-        let kept = fs::read_to_string(committed().join(&name)).unwrap_or_default();
-        assert!(kept.replace("\r\n", "\n") == code, "{name} is to be written again");
+    let generated = generated();
+    let committed = read(&committed());
+    let names = |files: &BTreeMap<String, String>| files.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(names(&committed), names(&generated), "files are to be written again");
+    for (name, code) in generated {
+        assert!(committed[&name] == code, "{name} is to be written again");
     }
 }
 
 #[test]
 #[ignore = "writes src/protocol"]
 fn write_the_code_again() {
-    for (name, code) in generated() {
+    let generated = generated();
+    fs::remove_dir_all(committed()).unwrap();
+    fs::create_dir(committed()).unwrap();
+    for (name, code) in generated {
         fs::write(committed().join(name), code).unwrap();
     }
 }
@@ -44,8 +50,18 @@ fn committed() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/protocol")
 }
 
-/// What the protocol files give: the name of each file of code, and its content.
-fn generated() -> Vec<(String, String)> {
+/// The files in `folder`: their names, and what they hold.
+fn read(folder: &Path) -> BTreeMap<String, String> {
+    let files = fs::read_dir(folder).unwrap().map(|file| {
+        let file = file.unwrap();
+        let held = fs::read_to_string(file.path()).unwrap().replace("\r\n", "\n");
+        (file.file_name().into_string().unwrap(), held)
+    });
+    files.collect()
+}
+
+/// What the protocol files give, as [`read`] gives it.
+fn generated() -> BTreeMap<String, String> {
     let mut files = protox::Compiler::new([Path::new(env!("CARGO_MANIFEST_DIR")).join("proto")])
         .unwrap()
         .include_imports(true)
@@ -54,25 +70,17 @@ fn generated() -> Vec<(String, String)> {
         .file_descriptor_set();
     keep_calls(&mut files);
 
-    let out = std::env::temp_dir().join(format!("gargouille-protocol-{}", std::process::id()));
-    fs::create_dir_all(&out).unwrap();
+    let out = tempfile::tempdir().unwrap();
     tonic_prost_build::configure()
         // A gateway in the tests' own process.
         .server_mod_attribute(".", "#[cfg(test)]")
         // What a command reads and writes: not copied once more.
         .bytes(".openshell.v1")
-        .out_dir(&out)
+        .out_dir(out.path())
         .include_file("mod.rs")
         .compile_fds(files)
         .unwrap();
-    let code = fs::read_dir(&out).unwrap().map(|file| {
-        let file = file.unwrap();
-        let name = file.file_name().into_string().unwrap();
-        (name, fs::read_to_string(file.path()).unwrap())
-    });
-    let code = code.collect();
-    fs::remove_dir_all(&out).unwrap();
-    code
+    read(out.path())
 }
 
 /// Leaves out of `files` the calls not of [`CALLS`], and the types none of those reach: most of the
