@@ -21,7 +21,7 @@ Read this to work on where a session runs, or to write a provider. The engine's 
 - **Labels** keep to what every provider takes: 63 ASCII letters, digits, `-`, `_` and `.` at most.
 - **An id is the provider's**: the engine keeps it and never reads it.
 - **A process stopped or dropped ends**: stopped, it has two seconds to end by itself once its input is closed, then is killed; dropped, it is killed at once.
-- **Nothing outlives its sandbox.** What a process left running may stay until the sandbox is stopped. Where sandboxes can't be stopped (`Capabilities::stops` is off: this machine), it ends with the process, for nothing else would end it.
+- **Nothing outlives its sandbox**, whatever the provider. Stopping a sandbox ends all that runs there. Until then, what a process left running may stay: a provider may end it earlier, but none has to, so who wants a clean start stops the sandbox. Where sandboxes can't be stopped (`Capabilities::stops` is off: this machine), only the process can keep the promise: all it started ends with it.
 - **A `Command` is no shell's**: arguments go as they are. Its variables may be secrets: `Debug` never prints their values.
 - Errors say what failed in no provider's terms (`NoProgram`, `Gone`, `TooLarge`…); `Failed` is what the provider said, for the user.
 
@@ -44,7 +44,7 @@ The app gives it to the engine (`EngineOptions::host`).
    gargouille_sandbox::conformance!(Here);
    ```
 
-   `Here` is a `Fixture`: how to connect to the provider again, as another run would, and a spec for a new sandbox. The suite needs `sh`, `cat` and `sleep` in it. A capability that is off is checked to be refused. What a check makes is destroyed when it ends, failed or not. Where the real thing may be missing (a server), `Fixture::lacks` says what is: the checks are skipped, each saying so.
+   `Here` is a `Fixture`: how to connect to the provider again, as another run would, and a spec for a new sandbox. The suite needs `sh`, `cat` and `sleep` in it. A capability that is off is checked to be refused. What a check makes is destroyed when it ends, failed or not. Where the real thing may be missing (a server), `Fixture::lacks` says what is: the checks are skipped, each saying so. Only that is a skip: once it is there, whatever else is missing fails.
 3. Only what the provider alone does is tested beside.
 
 `FakeProvider` (feature `test-support`) keeps its sandboxes in memory and runs programs written in Rust, for the tests of what uses a provider. It passes the suite too.

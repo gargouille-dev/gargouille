@@ -313,7 +313,10 @@ pub async fn what_a_process_starts_ends_with_it_or_with_its_sandbox(checked: &Ch
     let sandbox = checked.made().await;
     let left = async || {
         let mut process = started(&*sandbox, Script::LeaveBehind(ON.to_owned()).command()).await;
-        process.running.ended().await.expect("its end is known");
+        let exit = process.running.ended().await.expect("its end is known");
+        assert_eq!(exit.code, Some(0), "{exit}");
+        began(&*sandbox).await.expect("what it left runs");
+        assert!(goes_on(&*sandbox).await, "what it left ended by itself");
         process.running
     };
     if provider.capabilities().stops {
@@ -340,21 +343,33 @@ const ON: &str = "on";
 
 /// [`Script::Refuse`], once it began.
 async fn refusing(sandbox: &dyn Sandbox) -> Process {
-    let process = started(sandbox, Script::Refuse(ON.to_owned()).command()).await;
-    while sandbox.read(Path::new(ON), 1 << 20).await.is_err() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut process = started(sandbox, Script::Refuse(ON.to_owned()).command()).await;
+    if let Err(error) = began(sandbox).await {
+        let ended = process.running.ended().now_or_never();
+        panic!("it writes nothing ({error}), its end: {ended:?}");
     }
     process
 }
 
-/// Whether something still adds to [`ON`], a moment after it was to end.
-async fn goes_on(sandbox: &dyn Sandbox) -> bool {
-    let mut held = Vec::new();
-    for _ in 0..2 {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        held.push(sandbox.read(Path::new(ON), 1 << 20).await.ok());
+/// Waits for [`ON`] to be there; as long as a check has patience for.
+async fn began(sandbox: &dyn Sandbox) -> crate::Result<()> {
+    let asked = Instant::now();
+    loop {
+        match sandbox.read(Path::new(ON), 1 << 20).await {
+            Ok(_) => return Ok(()),
+            Err(error) if asked.elapsed() > GRACE * 2 => return Err(error),
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
     }
-    held[0] != held[1]
+}
+
+/// Whether something still adds to [`ON`], which is there, a moment after it was to end.
+async fn goes_on(sandbox: &dyn Sandbox) -> bool {
+    let held = async || {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        sandbox.read(Path::new(ON), 1 << 20).await.expect("it is read")
+    };
+    held().await != held().await
 }
 
 /// In the workspace or by their whole path, whatever they hold, the folders above them made.

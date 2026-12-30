@@ -74,10 +74,13 @@ impl std::fmt::Debug for Process {
 
 /// A process that was started. Dropped, it is killed at once, its streams held or not.
 ///
-/// **Nothing it starts outlives its sandbox**: it all ends when that is stopped. Until then, what it
-/// left running may stay. A provider that can't stop its sandboxes
-/// ([`Capabilities::stops`](crate::Capabilities::stops)) has nothing else to end them with: there,
-/// they end once the process is stopped or dropped.
+/// **Nothing it starts outlives its sandbox.** That is the promise, whatever the provider:
+///
+/// - A sandbox that can be stopped ([`Capabilities::stops`](crate::Capabilities::stops)) keeps it by
+///   being stopped. Until then, what a process left running may stay: who wants a clean start stops
+///   the sandbox. A provider may end it earlier, and nobody is to count on it.
+/// - One that can't be stopped has no other way to keep it than the process itself: all it started
+///   ends once it is stopped or dropped.
 pub trait Running: Send {
     /// How it ended, once it did. Given up and asked again, it answers all the same.
     ///
