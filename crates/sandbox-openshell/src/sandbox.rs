@@ -9,7 +9,7 @@ use gargouille_sandbox::{Command, Error, Process, Result, Sandbox, SandboxId};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 use tonic::Code;
 
-use crate::process::{self, PIPE, Received, Remote};
+use crate::process::{self, PIPE, Received};
 use crate::protocol::openshell::v1::{ExecSandboxRequest, SandboxPhase};
 use crate::provider::{Workspace, why};
 
@@ -17,13 +17,12 @@ use crate::provider::{Workspace, why};
 /// stopped. An image must have it, its user's.
 pub(crate) const WORKDIR: &str = "/sandbox";
 
-/// Runs the program after `$1`, its directory, once it said the group it runs in: the fifth field of
-/// what Linux says of a process. A program not there is told apart from one that ends with 127.
+/// Runs the program after `$1`, its directory, once it said with an empty line that it is there: the
+/// gateway tells one that is not only by 127, which a program may end with too.
 const LAUNCH: &str = r#"cd -- "$1" || exit 126
 shift
 command -v -- "$1" >/dev/null || exit 127
-read -r _ _ _ _ group _ < /proc/$$/stat
-echo "$group"
+echo
 exec "$@""#;
 const NO_PROGRAM: i32 = 127;
 
@@ -38,7 +37,7 @@ const NOT_A_FILE: i32 = 101;
 const WRITE: &str = r#"mkdir -p -- "${1%/*}" && exec cat > "$1""#;
 
 /// A sandbox of a gateway.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct OpenShellSandbox {
     pub(crate) workspace: Arc<Workspace>,
     pub(crate) id: SandboxId,
@@ -46,12 +45,7 @@ pub(crate) struct OpenShellSandbox {
 
 impl OpenShellSandbox {
     /// Runs `script` with `args`, given `stdin`.
-    pub(crate) async fn run(
-        &self,
-        script: &str,
-        args: &[&str],
-        stdin: impl AsyncRead + Send + 'static,
-    ) -> Result<Received> {
+    async fn run(&self, script: &str, args: &[&str], stdin: impl AsyncRead + Send + 'static) -> Result<Received> {
         self.start(script, args, Vec::new(), stdin).await
     }
 
@@ -126,19 +120,19 @@ impl Sandbox for OpenShellSandbox {
             } = self.start(LAUNCH, &args, command.env, given).await?;
 
             let mut stdout = BufReader::new(stdout);
-            let mut group = String::new();
-            let _ = stdout.read_line(&mut group).await;
-            let Some(group) = group.strip_suffix('\n') else {
+            let mut there = String::new();
+            let _ = stdout.read_line(&mut there).await;
+            if there.is_empty() {
                 return Err(match end.wait().await?.code {
                     Some(NO_PROGRAM) => Error::NoProgram(command.program),
                     _ => Error::Failed(format!("cannot start {}: {}", command.program, said(stderr).await)),
                 });
-            };
+            }
             Ok(Process {
                 stdin: Box::new(stdin),
                 stdout: Box::new(stdout),
                 stderr: Box::new(stderr),
-                running: Box::new(Remote::new(self.clone(), group.to_owned(), end)),
+                running: Box::new(end),
             })
         })
     }
@@ -241,8 +235,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn what_a_program_writes_begins_after_its_group_however_it_is_cut() {
-        for cut in [vec!["12\nhello"], vec!["1", "2", "\nhel", "lo"], vec!["12\n", "hello"]] {
+    async fn what_a_program_writes_begins_after_the_empty_line_however_it_is_cut() {
+        for cut in [vec!["\nhello"], vec!["\nhel", "lo"], vec!["\n", "hello"]] {
             let events = cut.iter().map(|data| out(data)).chain([exit(0)]).collect();
             let mut process = started(events).await.expect("it starts");
             let mut said = String::new();
@@ -258,7 +252,7 @@ mod tests {
             matches!(&missing, Err(Error::NoProgram(name)) if name == "agent"),
             "{missing:?}"
         );
-        let mut there = started(vec![out("12\n"), exit(127)]).await.expect("it starts");
+        let mut there = started(vec![out("\n"), exit(127)]).await.expect("it starts");
         assert_eq!(there.running.ended().await.expect("its end is known"), Exit::code(127));
     }
 
@@ -274,7 +268,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_command_whose_call_is_lost_has_no_known_end() {
-        let mut process = started(vec![out("12\n"), Err(Status::unavailable("gone away"))])
+        let mut process = started(vec![out("\n"), Err(Status::unavailable("gone away"))])
             .await
             .expect("it starts");
         for _ in 0..2 {
