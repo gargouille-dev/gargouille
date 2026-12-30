@@ -50,12 +50,12 @@ use base64::Engine as _;
 use futures::future::BoxFuture;
 use gargouille_sandbox::{Exit, Output, Process, Running};
 use gargouille_source::GitAccess;
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::{Error, Result};
 
 /// How much of what git writes on its standard error is kept for an error.
-const STDERR_BYTES: u64 = 16 * 1024;
+pub(crate) const STDERR_BYTES: u64 = 16 * 1024;
 
 /// How much a git process may answer by default: refs, ids, a few lines.
 pub(crate) const ANSWER_BYTES: u64 = 4 * 1024 * 1024;
@@ -144,6 +144,8 @@ pub(crate) struct Run<'a> {
     pub env: Vec<(&'static str, OsString)>,
     /// How much it may answer; beyond, it is ended and fails.
     pub limit: u64,
+    /// What it reads: a few lines.
+    pub input: String,
 }
 
 impl<'a> Run<'a> {
@@ -159,6 +161,7 @@ impl<'a> Run<'a> {
             credentials: None,
             env: Vec::new(),
             limit: ANSWER_BYTES,
+            input: String::new(),
         }
     }
 
@@ -177,6 +180,12 @@ impl<'a> Run<'a> {
     /// Answering `limit` bytes at most.
     pub(crate) fn limit(mut self, limit: u64) -> Self {
         self.limit = limit;
+        self
+    }
+
+    /// Reading `input`.
+    pub(crate) fn input(mut self, input: String) -> Self {
+        self.input = input;
         self
     }
 
@@ -342,11 +351,14 @@ pub(crate) trait Runs: Sync {
 /// What `process`, started for `run`, answers once its input is closed.
 async fn answered(process: Process, run: &Run<'_>) -> Result<Vec<u8>> {
     let Process {
-        stdin,
+        mut stdin,
         stdout,
         stderr,
         mut running,
     } = process;
+    // One that ended before it read all says why.
+    let _ = stdin.write_all(run.input.as_bytes()).await;
+    let _ = stdin.shutdown().await;
     drop(stdin);
     let failed = |error: &dyn std::fmt::Display| Error::Git(format!("{}: {error}", run.described()));
     let reading_out = bounded(stdout, run.limit, false);
@@ -392,6 +404,39 @@ async fn answered(process: Process, run: &Run<'_>) -> Result<Vec<u8>> {
         run.described(),
         run.credentials.map_or(said.clone(), |c| c.redact(&said))
     )))
+}
+
+/// Runs `from` and `to`, each by its git, what the first answers being what the second reads.
+pub(crate) async fn pour(from: (&dyn Runs, Run<'_>), to: (&dyn Runs, Run<'_>)) -> Result<()> {
+    let mut giving = from.0.start(&from.1).await?;
+    let mut taking = to.0.start(&to.1).await?;
+    let mut given = std::mem::replace(&mut giving.stdout, Box::new(tokio::io::empty()));
+    let mut taken = std::mem::replace(&mut taking.stdin, Box::new(tokio::io::sink()));
+    let passing = async move {
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let read = given
+                .read(&mut buffer)
+                .await
+                .map_err(|error| Some(Error::Git(error.to_string())))?;
+            // One that takes no more ended, and says why itself: the one giving ends with this.
+            let passed = match read {
+                0 => taken.shutdown().await,
+                read => taken.write_all(&buffer[..read]).await,
+            };
+            passed.map_err(|_| None)?;
+            if read == 0 {
+                return Ok(());
+            }
+        }
+    };
+    let giving = async { answered(giving, &from.1).await.map_err(Some) };
+    let (given, taken) = tokio::join!(async { tokio::try_join!(passing, giving) }, answered(taking, &to.1));
+    // The first to fail is why the other did.
+    match given {
+        Err(Some(error)) => Err(error),
+        Ok(_) | Err(None) => taken.map(drop),
+    }
 }
 
 /// What `stream` says, `limit` bytes at most, and whether that was all. With `drain`, the rest is

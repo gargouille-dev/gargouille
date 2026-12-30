@@ -264,6 +264,15 @@ pub(crate) async fn push(
     Ok(())
 }
 
+/// Makes `path` a bare repository, unless it is one.
+pub(crate) async fn init_bare(git: &Git, path: &Path) -> Result<()> {
+    tokio::fs::create_dir_all(path)
+        .await
+        .map_err(|error| Error::Git(format!("cannot create {}: {error}", path.display())))?;
+    git.output(Run::new(path, ["init", "--quiet", "--bare"])).await?;
+    Ok(())
+}
+
 /// Clones `url` into `path`, which must not exist yet.
 pub(crate) async fn clone(git: &Git, url: &str, path: &Path, credentials: Option<&Credentials>) -> Result<()> {
     let parent = path
@@ -337,17 +346,26 @@ pub(crate) async fn unsaved(git: &dyn Runs, dir: &Path, known: &[String]) -> Res
 }
 
 /// The commit `HEAD` of `dir` is at, by its id.
-pub(crate) async fn head(git: &dyn Runs, dir: &Path) -> Result<String> {
-    git.output(Run::new(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]))
+pub(crate) async fn head(git: &Git, dir: &Path) -> Result<String> {
+    resolve(git, dir, "HEAD^{commit}").await
+}
+
+/// The id of the object `name` is, in the repository at `dir`.
+pub(crate) async fn resolve(git: &Git, dir: &Path, name: &str) -> Result<String> {
+    git.output(Run::new(dir, ["rev-parse", "--verify", "--quiet", name]))
         .await
 }
 
-/// The branch checked out in `dir` now (`fix`), `None` when it is on none (detached).
+/// The longest branch name told.
+const BRANCH_BYTES: u64 = 1024;
+
+/// The branch checked out in `dir` now (`fix`), `None` when it is on none (detached), or on one
+/// whose name can't be told.
 pub(crate) async fn current_branch(git: &dyn Runs, dir: &Path) -> Result<Option<String>> {
-    let run = Run::new(dir, ["symbolic-ref", "--short", "-q", "HEAD"]);
+    let run = Run::new(dir, ["symbolic-ref", "--short", "-q", "HEAD"]).limit(BRANCH_BYTES);
     match git.output(run).await {
         Ok(branch) if !branch.is_empty() => Ok(Some(branch)),
-        Ok(_) | Err(Error::Git(_)) => Ok(None),
+        Ok(_) | Err(Error::Git(_) | Error::GitTooLarge { .. }) => Ok(None),
         Err(error) => Err(error),
     }
 }

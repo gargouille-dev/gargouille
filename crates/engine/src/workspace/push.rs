@@ -17,10 +17,10 @@ use crate::{Engine, Error, Handle, Result, Shared};
 async fn push(shared: Arc<Shared>, key: SessionKey, options: PushOptions) -> Result<Pushed> {
     let lock = shared.workspaces.lock(key);
     let _held = lock.lock().await;
-    let worktree = required(&shared, key).await?;
-    let git = &shared.git.git;
+    let checkout = required(&shared, key).await?;
+    let (git, worktree, dir) = (&shared.git.git, checkout.worktree(), checkout.repository());
     let branch = options.branch;
-    if !repo::valid_branch(git, &worktree.path, &branch).await? {
+    if !repo::valid_branch(git, dir, &branch).await? {
         return Err(Error::Git(format!("{branch:?} is not a branch name")));
     }
     let forge = forge(&shared, &worktree.connection, &worktree.repository, TokenUse::Write).await?;
@@ -34,23 +34,16 @@ async fn push(shared: Arc<Shared>, key: SessionKey, options: PushOptions) -> Res
     )
     .await?;
     // The commit pushed, by its id: a commit made while it is pushed is not marked pushed.
-    let outcome = match repo::head(git, &worktree.path).await {
-        Ok(commit) => repo::push(
-            git,
-            &worktree.path,
-            &commit,
-            &forge.url,
-            &branch,
-            forge.credentials.as_ref(),
-        )
-        .await
-        .map(|()| commit),
+    let outcome = match checkout.head(&shared, key).await {
+        Ok(commit) => repo::push(git, dir, &commit, &forge.url, &branch, forge.credentials.as_ref())
+            .await
+            .map(|()| commit),
         Err(error) => Err(error),
     };
     finished(&shared, id, outcome.as_ref().err().map(ToString::to_string), None).await?;
     let commit = outcome?;
     // What was pushed is saved: deleting the session does not warn about it.
-    if let Err(error) = snapshot::mark_pushed(git, &worktree.path, key, &commit).await {
+    if let Err(error) = snapshot::mark_pushed(git, dir, key, &commit).await {
         tracing::warn!(%key, "cannot mark what was pushed: {error}");
     }
     let mut pushed = Pushed {
@@ -129,7 +122,8 @@ async fn finished(shared: &Shared, id: i64, error: Option<String>, link: Option<
 }
 
 impl Engine {
-    /// On the user's click: pushes `session`'s worktree (its `HEAD`) to `options.branch` at the
+    /// On the user's click: pushes `session`'s worktree (its `HEAD`; of a sandbox that does not run,
+    /// as it was at the end of its last turn) to `options.branch` at the
     /// source, with the connection's write token in git's environment only (never forced, no
     /// hook run), then opens a pull or merge request from it when asked, through the source.
     /// Both are logged like every write; the one opened is linked to the session.

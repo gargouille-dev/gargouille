@@ -52,15 +52,20 @@ pub(crate) fn pushed_ref(session: SessionKey) -> String {
 /// Marks where `session` starts in the worktree at `dir`: its `HEAD` now, unless marked already
 /// (nor before the first commit: the base is then the empty tree).
 pub(crate) async fn mark_base(git: &Git, dir: &Path, session: SessionKey) -> Result<()> {
+    match head(git, dir).await {
+        Some(head) => mark_base_at(git, dir, session, &head).await,
+        None => Ok(()),
+    }
+}
+
+/// Marks that `session` starts at `commit` of the repository at `dir`, unless marked already.
+pub(crate) async fn mark_base_at(git: &Git, dir: &Path, session: SessionKey, commit: &str) -> Result<()> {
     let name = base_ref(session);
     if verified(git, dir, &format!("{name}^{{commit}}")).await.is_some() {
         return Ok(());
     }
-    let Some(head) = head(git, dir).await else {
-        return Ok(());
-    };
     // Created only: one there already is never replaced.
-    git.output(Run::new(dir, ["update-ref", "--", name.as_str(), head.as_str(), ""]))
+    git.output(Run::new(dir, ["update-ref", "--", name.as_str(), commit, ""]))
         .await?;
     Ok(())
 }
@@ -81,15 +86,8 @@ async fn base(git: &Git, dir: &Path, session: SessionKey) -> Option<String> {
     }
 }
 
-/// Snapshots the worktree at `dir` for `session`: the next one, unless nothing changed since the
-/// last (since the session's base, before the first).
-pub(crate) async fn take(git: &Git, dir: &Path, session: SessionKey) -> Result<Option<Snapshot>> {
-    let tree = tree_now(git, dir).await?;
-    record(git, dir, session, &tree).await
-}
-
-/// Records `tree`, of the repository at `dir`, as `session`'s next snapshot, unless it is what the
-/// last one holds.
+/// Records `tree`, of the repository at `dir`, as `session`'s next snapshot, unless nothing changed
+/// since the last (since the session's base, before the first).
 pub(crate) async fn record(git: &Git, dir: &Path, session: SessionKey, tree: &str) -> Result<Option<Snapshot>> {
     let snapshots = list(git, dir, session).await?;
     let parent = match snapshots.last() {
@@ -108,21 +106,8 @@ pub(crate) async fn record(git: &Git, dir: &Path, session: SessionKey, tree: &st
     }
     let number = snapshots.last().map_or(1, |last| last.number + 1);
     let message = format!("Gargouille: session {}, snapshot {number}", session.0);
-    let mut args = vec!["commit-tree", "--no-gpg-sign", "-m", message.as_str()];
-    if let Some(parent) = &parent {
-        args.extend(["-p", parent.as_str()]);
-    }
-    args.push(tree);
-    // Its time is the commit's, to the second, as listing reads it back.
-    let seconds = Timestamp::now().0.div_euclid(1000);
-    let date = format!("@{seconds} +0000");
-    let mut run = Run::new(dir, args)
-        .env("GIT_AUTHOR_DATE", date.as_str())
-        .env("GIT_COMMITTER_DATE", date.as_str());
-    for (name, value) in IDENTITY {
-        run = run.env(name, value);
-    }
-    let commit = git.output(run).await?;
+    let at = Timestamp::now();
+    let commit = commit_tree(git, dir, tree, parent.as_deref(), &message, at).await?;
     let name = format!("{}{number}", prefix(session));
     // Created only: one there already (another snapshot meanwhile) fails, never replaced.
     git.output(Run::new(dir, ["update-ref", "--", name.as_str(), commit.as_str(), ""]))
@@ -130,8 +115,33 @@ pub(crate) async fn record(git: &Git, dir: &Path, session: SessionKey, tree: &st
     Ok(Some(Snapshot {
         number,
         commit,
-        at: Timestamp(seconds * 1000),
+        // Its time is the commit's, to the second, as listing reads it back.
+        at: Timestamp(at.0.div_euclid(1000) * 1000),
     }))
+}
+
+/// A commit of Gargouille's own holding `tree`, made at `at`, on no ref.
+pub(super) async fn commit_tree(
+    git: &dyn Runs,
+    dir: &Path,
+    tree: &str,
+    parent: Option<&str>,
+    message: &str,
+    at: Timestamp,
+) -> Result<String> {
+    let mut args = vec!["commit-tree", "--no-gpg-sign", "-m", message];
+    if let Some(parent) = parent {
+        args.extend(["-p", parent]);
+    }
+    args.push(tree);
+    let date = format!("@{} +0000", at.0.div_euclid(1000));
+    let mut run = Run::new(dir, args)
+        .env("GIT_AUTHOR_DATE", date.as_str())
+        .env("GIT_COMMITTER_DATE", date.as_str());
+    for (name, value) in IDENTITY {
+        run = run.env(name, value);
+    }
+    git.output(run).await
 }
 
 /// `session`'s snapshots in the repository at `dir`, in order.
@@ -166,17 +176,19 @@ pub(crate) async fn list(git: &Git, dir: &Path, session: SessionKey) -> Result<V
     Ok(snapshots)
 }
 
-/// The diff from `from` to `to`, as a patch: no external diff or text conversion runs.
+/// The diff from `from` to `to`, as a patch, `now` being the tree of the session's files when one is
+/// [`SnapshotPoint::Now`]: no external diff or text conversion runs.
 pub(crate) async fn diff(
     git: &Git,
     dir: &Path,
     session: SessionKey,
     from: SnapshotPoint,
     to: SnapshotPoint,
+    now: Option<&str>,
 ) -> Result<String> {
     let snapshots = list(git, dir, session).await?;
-    let from = point(git, dir, session, &snapshots, from).await?;
-    let to = point(git, dir, session, &snapshots, to).await?;
+    let from = point(git, dir, session, &snapshots, now, from).await?;
+    let to = point(git, dir, session, &snapshots, now, to).await?;
     let patch = git
         .bytes(
             Run::new(
@@ -197,12 +209,13 @@ pub(crate) async fn diff(
     Ok(String::from_utf8_lossy(&patch).into_owned())
 }
 
-/// The tree or commit `point` is.
+/// The tree or commit `point` is, `now` being the tree of the files.
 async fn point(
     git: &Git,
     dir: &Path,
     session: SessionKey,
     snapshots: &[Snapshot],
+    now: Option<&str>,
     point: SnapshotPoint,
 ) -> Result<String> {
     match point {
@@ -221,7 +234,9 @@ async fn point(
                 None => empty_tree(git, dir).await,
             }
         }
-        SnapshotPoint::Now => tree_now(git, dir).await,
+        SnapshotPoint::Now => now
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Git(format!("the files of {session} were not read"))),
     }
 }
 
@@ -235,7 +250,7 @@ async fn parent(git: &Git, dir: &Path, commit: &str) -> Option<String> {
     verified(git, dir, &format!("{commit}^")).await
 }
 
-async fn verified(git: &dyn Runs, dir: &Path, name: &str) -> Option<String> {
+pub(super) async fn verified(git: &dyn Runs, dir: &Path, name: &str) -> Option<String> {
     git.output(Run::new(dir, ["rev-parse", "--verify", "--quiet", name]))
         .await
         .ok()
@@ -251,7 +266,7 @@ async fn empty_tree(git: &Git, dir: &Path) -> Result<String> {
 
 /// The tree of the working tree at `dir` now: its files, untracked ones too, ignored ones not;
 /// read into a temporary copy of its index, which is left alone.
-async fn tree_now(git: &Git, dir: &Path) -> Result<String> {
+pub(crate) async fn tree_now(git: &Git, dir: &Path) -> Result<String> {
     let index = git
         .output(Run::new(
             dir,
@@ -269,7 +284,7 @@ async fn tree_now(git: &Git, dir: &Path) -> Result<String> {
 }
 
 /// The tree of the working tree at `dir` now, read into `index`, a copy of its own.
-pub(crate) async fn tree_through(git: &dyn Runs, dir: &Path, index: &OsStr) -> Result<String> {
+pub(super) async fn tree_through(git: &dyn Runs, dir: &Path, index: &OsStr) -> Result<String> {
     git.output(Run::new(dir, ["add", "--all", "--", "."]).env("GIT_INDEX_FILE", index))
         .await?;
     git.output(Run::new(dir, ["write-tree"]).env("GIT_INDEX_FILE", index))

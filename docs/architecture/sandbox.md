@@ -14,7 +14,7 @@ Read this to work on where a session runs, or to write a provider. The engine's 
 | `Capabilities` | What it can do, and whether it limits what a sandbox reaches (`egress_enforced`) |
 
 - **Life and inside are apart.** A sandbox left by another run is destroyed by its id, without starting it to get at it.
-- **It knows neither git nor a token.** The engine puts a repository in the workspace and takes commits out with git, run there as any command.
+- **It knows neither git nor a token.** The engine puts a repository in the workspace and takes commits out with git, run there as any command ([how](engine-git.md#in-a-sandbox)).
 - **What it can't do is said, never pretended**: `Error::Unsupported`, and the capability is off. The engine reads capabilities, never a provider's name.
 - **Stopped is not gone.** A stopped sandbox is found again (`attach`), and answers `Error::Stopped` until it is started; a destroyed one, `Error::Gone`.
 - **A relative path is the workspace's**, a file's as a command's `dir`; a relative program is from that `dir`.
@@ -42,7 +42,7 @@ Sandboxes of an [OpenShell](https://github.com/ai-openshell/openshell) gateway, 
 - **Connecting** happens at the first call, and again by itself once lost. A gateway out of reach, one that refuses the sign-in and one older than 0.1.15 are each said in words. Signing in is with a certificate (a local gateway's way) or a token, which is sent over `https` only, or to this computer. A call has a minute to be answered, but for those that last (creating a sandbox may fetch its image, stopping one ends what runs there).
 - **One provider is one gateway**, with its templates by name: an image, CPUs and memory (4 and 8 GiB unless said). `SandboxSpec::template` chooses one.
 - **A sandbox is asked for whole**, its policy too: without one, the gateway would take the image's own. It carries the label `made-by=gargouille`, so that the user's other sandboxes at the same gateway are never listed.
-- **An image** needs `/bin/sh`, `cat`, `mkdir`, `sleep`, `wc`, and the folder `/sandbox`, of a user that is not root. `bash` is not needed.
+- **An image** needs `/bin/sh`, `cat`, `mkdir`, `sleep`, `wc`, and the folder `/sandbox`, of a user that is not root; and `git`, `cp` and `rm` for a session on a repository. `bash` is not needed.
 - **`HOME` is `/sandbox`** for every program, whatever the image says, unless the command says otherwise: only `/sandbox`, `/tmp` and `/dev/shm` can be written to, and only `/sandbox` is kept when the sandbox is stopped, so an agent finds its sessions again.
 - **Everything inside is a command**, over one call each (`ExecSandboxInteractive`), files too. A small script says that the program is there before it becomes the program, so that one that is not is told apart from one that ends with 127.
 - **A program is ended by cutting its call**: the gateway kills it, with the processes of its group, even one that ignores `SIGTERM`. A process it put in a group of its own, or left behind when it ended, stays until the sandbox is stopped, which ends everything.

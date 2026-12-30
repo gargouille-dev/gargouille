@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use gargouille_model::agent::{SessionKey, SnapshotPoint};
+use gargouille_model::agent::{SessionKey, Snapshot, SnapshotPoint};
 use gargouille_source::GitAccess;
 
 use super::process::{Credentials, Git, Run, Runs as _};
@@ -123,6 +123,24 @@ fn access(base: &str) -> GitAccess {
         username: "x-access-token",
         change_refs: "refs/pull",
     }
+}
+
+/// The worktree at `dir`, snapshotted for `session` as it is now.
+async fn taken(git: &Git, dir: &Path, session: SessionKey) -> crate::Result<Option<Snapshot>> {
+    let tree = snapshot::tree_now(git, dir).await?;
+    snapshot::record(git, dir, session, &tree).await
+}
+
+/// The diff between two points of the worktree at `dir`.
+async fn diffed(
+    git: &Git,
+    dir: &Path,
+    session: SessionKey,
+    from: SnapshotPoint,
+    to: SnapshotPoint,
+) -> crate::Result<String> {
+    let now = snapshot::tree_now(git, dir).await?;
+    snapshot::diff(git, dir, session, from, to, Some(&now)).await
 }
 
 /// Every file under `dir` holding `needle`.
@@ -268,7 +286,7 @@ fn snapshots_hold_the_working_tree_and_touch_nothing() {
     let status = scratch.run(&clone, &["status", "--porcelain"]);
     let branches = scratch.run(&clone, &["for-each-ref", "refs/heads", "refs/remotes"]);
 
-    let first = block_on(snapshot::take(&git, &clone, session)).unwrap().unwrap();
+    let first = block_on(taken(&git, &clone, session)).unwrap().unwrap();
 
     assert_eq!(first.number, 1);
     assert_eq!(scratch.run(&clone, &["rev-parse", "HEAD"]), head);
@@ -291,10 +309,10 @@ fn snapshots_hold_the_working_tree_and_touch_nothing() {
     );
 
     // Nothing changed since: none.
-    assert_eq!(block_on(snapshot::take(&git, &clone, session)).unwrap(), None);
+    assert_eq!(block_on(taken(&git, &clone, session)).unwrap(), None);
 
     std::fs::write(clone.join("new.txt"), "untracked, changed\n").unwrap();
-    let second = block_on(snapshot::take(&git, &clone, session)).unwrap().unwrap();
+    let second = block_on(taken(&git, &clone, session)).unwrap().unwrap();
     assert_eq!(second.number, 2);
     assert_eq!(
         scratch.run(&clone, &["rev-parse", "refs/gargouille/5/2^"]),
@@ -308,7 +326,7 @@ fn snapshots_hold_the_working_tree_and_touch_nothing() {
         Vec::new()
     );
 
-    let between = block_on(snapshot::diff(
+    let between = block_on(diffed(
         &git,
         &clone,
         session,
@@ -318,7 +336,7 @@ fn snapshots_hold_the_working_tree_and_touch_nothing() {
     .unwrap();
     assert!(between.contains("+untracked, changed"), "{between}");
     assert!(!between.contains("README.md"), "{between}");
-    let from_base = block_on(snapshot::diff(
+    let from_base = block_on(diffed(
         &git,
         &clone,
         session,
@@ -331,7 +349,7 @@ fn snapshots_hold_the_working_tree_and_touch_nothing() {
         "{from_base}"
     );
     std::fs::write(clone.join("later.txt"), "after the turn\n").unwrap();
-    let since = block_on(snapshot::diff(
+    let since = block_on(diffed(
         &git,
         &clone,
         session,
@@ -344,7 +362,7 @@ fn snapshots_hold_the_working_tree_and_touch_nothing() {
         "{since}"
     );
     assert!(
-        block_on(snapshot::diff(
+        block_on(diffed(
             &git,
             &clone,
             session,
@@ -365,11 +383,11 @@ fn a_repository_without_a_commit_is_snapshotted() {
     std::fs::create_dir_all(&dir).unwrap();
     scratch.run(&dir, &["init", "-q"]);
     let git = scratch.git();
-    assert_eq!(block_on(snapshot::take(&git, &dir, SessionKey(1))).unwrap(), None);
+    assert_eq!(block_on(taken(&git, &dir, SessionKey(1))).unwrap(), None);
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
-    let first = block_on(snapshot::take(&git, &dir, SessionKey(1))).unwrap().unwrap();
+    let first = block_on(taken(&git, &dir, SessionKey(1))).unwrap().unwrap();
     assert_eq!(first.number, 1);
-    let diff = block_on(snapshot::diff(
+    let diff = block_on(diffed(
         &git,
         &dir,
         SessionKey(1),
@@ -1013,4 +1031,13 @@ fn a_folder_with_read_only_files_and_folders_is_removed() {
     assert!(!dir.exists());
     // Already gone: nothing to do.
     block_on(repo::remove_dir(&dir)).unwrap();
+}
+
+/// What comes of running git by `runs` with a token.
+#[cfg(unix)]
+pub(crate) async fn run_with_a_token(runs: &dyn super::process::Runs) -> crate::Result<String> {
+    let url = "https://github.com/acme/widget.git";
+    let credentials = Credentials::new(&access("https://github.com/"), url, TOKEN);
+    runs.output(Run::new(Path::new("/"), ["version"]).credentials(Some(&credentials)))
+        .await
 }

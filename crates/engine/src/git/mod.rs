@@ -13,12 +13,15 @@
 //! - `process`: running git, the token in its environment, what it says redacted;
 //! - `repo`: worktrees, fetching, pushing, cloning;
 //! - `snapshot`: snapshots under `refs/gargouille/<session>/<n>` and diffs between them;
+//! - `sandboxed`: a session's repository in a sandbox, and the engine's copy of it, under
+//!   `copies/<connection>/<repository>`: commits in and out, and what is trusted of them;
 //! - `clones`: the clones already on this machine, the user's and Gargouille's own, matched to
 //!   the connections' repositories, for a new session to work in.
 
 pub(crate) mod clones;
 mod process;
 pub(crate) mod repo;
+pub(crate) mod sandboxed;
 pub(crate) mod snapshot;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -39,8 +42,8 @@ use crate::{Engine, Error, Handle, Result, Shared};
 /// How Gargouille runs git, and where its clones and worktrees go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitOptions {
-    /// Where Gargouille's clones (`clones/`) and sessions' worktrees (`worktrees/`) go: the app's
-    /// data directory.
+    /// Where Gargouille's clones (`clones/`), its copies of the repositories of sandboxes
+    /// (`copies/`) and sessions' worktrees (`worktrees/`) go: the app's data directory.
     pub root: PathBuf,
     /// The git program; `None`: `git`, found on `PATH`.
     pub program: Option<PathBuf>,
@@ -344,19 +347,21 @@ async fn remove_empty_parents(path: &Path, root: &Path) {
 pub const REPOSITORIES_FRESH: std::time::Duration = std::time::Duration::from_hours(12);
 
 /// Where Gargouille clones `repository` of `connection`: `clones/<connection>/<repository>` under
-/// the root. [`Error::NotConnected`] for a connection id, [`Error::Config`] for a path, that would
-/// leave it.
+/// the root ([`repository_path`]).
 fn clone_path(shared: &Shared, connection: &str, repository: &str) -> Result<PathBuf> {
+    repository_path(&shared.git.root.join("clones"), connection, repository)
+}
+
+/// `<connection>/<repository>` under `folder`. [`Error::NotConnected`] for a connection id,
+/// [`Error::Config`] for a path, that would leave it.
+fn repository_path(folder: &Path, connection: &str, repository: &str) -> Result<PathBuf> {
     if !valid_repository(connection) || connection.contains('/') {
         return Err(Error::NotConnected(connection.to_owned()));
     }
     if !valid_repository(repository) {
         return Err(Error::Config(format!("{repository:?} is not a repository path")));
     }
-    Ok(repository_under(
-        &shared.git.root.join("clones").join(connection),
-        repository,
-    ))
+    Ok(repository_under(&folder.join(connection), repository))
 }
 
 /// `repository` (`acme/widget`, a forge's path: `/` between its parts) under `base`, a part per

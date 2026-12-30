@@ -1,7 +1,7 @@
 //! Where a session works, and the life of that place: the only way `agents` reaches it.
 //!
-//! A [`Workspace`] is a folder of the user's, a folder made for the session, or a worktree of a
-//! clone. It is prepared before the session's agent starts ([`Workspace::prepare`]), discarded
+//! A [`Workspace`] is a folder of the user's, a folder made for the session, a worktree of a
+//! clone, or a repository in a sandbox of its own. It is prepared before the session's agent starts ([`Workspace::prepare`]), discarded
 //! when it does not start, stored with the session, and removed with it, but for what is the
 //! user's.
 //!
@@ -10,6 +10,8 @@
 //! pushed on the user's click. What a session's agent worked on is offered for linking, in git or
 //! not.
 //!
+//! - `checkout`: a session's git, on this machine or in a sandbox: snapshotted, compared, pushed
+//!   from, the same way for what follows;
 //! - `turns`: a turn and a follow-up, from their start to their end, and what the agent tells
 //!   between ([`Watcher`]);
 //! - `background`: snapshots when an idle session's background work ends (ACP v2);
@@ -23,6 +25,7 @@
 //! Running git, the clones and the forge's tokens are `git`'s, which knows no session's life.
 
 mod background;
+mod checkout;
 mod links;
 mod push;
 mod turns;
@@ -36,8 +39,10 @@ use gargouille_model::agent::{SessionKey, Snapshot, SnapshotPoint, UnsavedWork, 
 use gargouille_sandbox::{Sandbox, SandboxSpec};
 use gargouille_source::TokenUse;
 
+use self::checkout::Checkout;
 pub(crate) use self::links::worked;
 pub(crate) use self::turns::{Watcher, follow_up_ended, turn_ended, turn_starts};
+use crate::git::sandboxed::Sandboxed;
 use crate::git::{self, repo, snapshot};
 use crate::{Engine, Error, Handle, Result, Shared};
 
@@ -46,6 +51,8 @@ use crate::{Engine, Error, Handle, Result, Shared};
 pub(crate) struct Workspaces {
     /// One work at a time per session.
     locks: Mutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>,
+    /// The sandboxes of the sessions started by this run (#1174: those of another found again).
+    sandboxed: Mutex<HashMap<SessionKey, Sandboxed>>,
     /// The sessions whose background work ending is snapshotted.
     background: Arc<background::Background>,
     /// Held by a test: what the ends of turns do in the background waits.
@@ -65,7 +72,23 @@ impl Workspaces {
         )
     }
 
+    /// `session` works in `sandboxed`.
+    fn keep(&self, session: SessionKey, sandboxed: Sandboxed) {
+        let mut kept = self.sandboxed.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.insert(session, sandboxed);
+    }
+
+    /// Where `session` works, when it is a sandbox this run knows.
+    pub(crate) fn sandboxed(&self, session: SessionKey) -> Option<Sandboxed> {
+        let sandboxed = self.sandboxed.lock().unwrap_or_else(PoisonError::into_inner);
+        sandboxed.get(&session).cloned()
+    }
+
     fn forget(&self, session: SessionKey) {
+        self.sandboxed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&session);
         self.locks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -118,8 +141,9 @@ enum Kind {
     Theirs,
     /// A folder made for the session: it goes while empty. What the agent wrote there stays.
     Made,
-    /// A clone, or a worktree of it: it goes when Gargouille created it, never the clone.
-    Git(Worktree),
+    /// A clone, or a worktree of it: it goes when Gargouille created it, never the clone. One in a
+    /// sandbox goes with it.
+    Git(Checkout),
 }
 
 impl Workspace {
@@ -136,10 +160,14 @@ impl Workspace {
                 kind: Kind::Made,
             },
             Workplace::Worktree { clone, request } => {
-                let worktree = git::prepare(shared, &absolute(clone)?, request).await?;
+                let checkout = if shared.host.capabilities().folders {
+                    Checkout::here(git::prepare(shared, &absolute(clone)?, request).await?)
+                } else {
+                    Checkout::in_new_sandbox(shared, request).await?
+                };
                 Self {
-                    folder: worktree.path.clone(),
-                    kind: Kind::Git(worktree),
+                    folder: checkout.worktree().path.clone(),
+                    kind: Kind::Git(checkout),
                 }
             }
         })
@@ -148,31 +176,33 @@ impl Workspace {
     /// Stored session `key`'s, in `folder`. What cannot be read is told as the user's own folder:
     /// it stays.
     pub(crate) async fn stored(shared: &Shared, key: SessionKey, folder: PathBuf) -> Self {
-        let kind = shared
-            .store(move |store| {
-                store.read(|r| {
-                    Ok(match r.session_worktree(key)? {
-                        Some(worktree) => Kind::Git(worktree),
-                        None if r.session_owns_folder(key)? => Kind::Made,
-                        None => Kind::Theirs,
-                    })
-                })
-            })
-            .await
-            .unwrap_or_else(|error| {
+        let read = shared
+            .store(move |store| store.read(|r| Ok((r.session_worktree(key)?, r.session_owns_folder(key)?))))
+            .await;
+        let kind = match read {
+            Ok((Some(worktree), _)) => Kind::Git(Checkout::stored(shared, key, worktree)),
+            Ok((None, true)) => Kind::Made,
+            Ok((None, false)) => Kind::Theirs,
+            Err(error) => {
                 tracing::warn!(%key, "cannot read where the session works, it stays: {error}");
                 Kind::Theirs
-            });
+            }
+        };
         Self { folder, kind }
     }
 
-    /// Its folder, absolute: the agent's working directory.
+    /// Its folder, absolute, in the sandbox its agent runs in: the agent's working directory.
     pub(crate) fn folder(&self) -> &Path {
         &self.folder
     }
 
-    /// Where its agent runs: its folder, as a sandbox of this machine.
+    /// Where its agent runs: the sandbox it is in, or its folder as one of this machine.
     pub(crate) async fn sandbox(&self, shared: &Shared) -> Result<Arc<dyn Sandbox>> {
+        if let Kind::Git(checkout) = &self.kind
+            && let Some(sandboxed) = checkout.sandboxed()?
+        {
+            return Ok(Arc::clone(sandboxed.sandbox()));
+        }
         let spec = SandboxSpec::in_folder(self.folder.clone());
         Ok(shared.host.create(&spec).await?)
     }
@@ -182,16 +212,19 @@ impl Workspace {
         match &self.kind {
             Kind::Theirs => Ok(()),
             Kind::Made => w.set_session_owns_folder(key),
-            Kind::Git(worktree) => w.set_session_worktree(key, worktree),
+            Kind::Git(checkout) => w.set_session_worktree(key, checkout.worktree()),
         }
     }
 
     /// Session `key` started here: in git, where it starts is marked, the base of its snapshots.
     pub(crate) async fn started(&self, shared: &Shared, key: SessionKey) {
-        let Kind::Git(worktree) = &self.kind else { return };
+        let Kind::Git(checkout) = &self.kind else { return };
+        if let Ok(Some(sandboxed)) = checkout.sandboxed() {
+            shared.workspaces.keep(key, sandboxed.clone());
+        }
         let lock = shared.workspaces.lock(key);
         let _held = lock.lock().await;
-        if let Err(error) = snapshot::mark_base(&shared.git.git, &worktree.path, key).await {
+        if let Err(error) = checkout.mark_base(shared, key).await {
             tracing::warn!(%key, "cannot mark where the session starts: {error}");
         }
     }
@@ -214,7 +247,7 @@ impl Workspace {
                     );
                 }
             }
-            Kind::Git(worktree) => git::discard(shared, worktree).await,
+            Kind::Git(checkout) => checkout.discard(shared).await,
         }
     }
 
@@ -232,11 +265,12 @@ impl Workspace {
                     tracing::debug!(%key, "the session's folder stays: {error}");
                 }
             }
-            Kind::Git(worktree) => {
-                if let Err(error) = repo::delete_refs(&shared.git.git, &worktree.clone, &snapshot::prefix(key)).await {
+            Kind::Git(checkout) => {
+                let clone = &checkout.worktree().clone;
+                if let Err(error) = repo::delete_refs(&shared.git.git, clone, &snapshot::prefix(key)).await {
                     tracing::warn!(%key, "cannot delete the session's snapshots: {error}");
                 }
-                git::discard(shared, worktree).await;
+                checkout.discard(shared).await;
             }
         }
         drop(held);
@@ -273,11 +307,11 @@ async fn new_folder(root: &Path) -> Result<PathBuf> {
     unreachable!("a free name comes before u32::MAX")
 }
 
-/// Snapshots `worktree`, session `key`'s, its lock held: one written is published
+/// Snapshots `checkout`, session `key`'s, its lock held: one written is published
 /// ([`Changed::Snapshot`](crate::Changed::Snapshot)), before its lock goes (whoever reads the
 /// snapshots after the change reads it).
-async fn snapshot_locked(shared: &Shared, key: SessionKey, worktree: &Worktree) -> Result<Option<Snapshot>> {
-    let taken = snapshot::take(&shared.git.git, &worktree.path, key).await?;
+async fn snapshot_locked(shared: &Shared, key: SessionKey, checkout: &Checkout) -> Result<Option<Snapshot>> {
+    let taken = checkout.snapshot(shared, key).await?;
     if taken.is_some() {
         snapshot_published(shared, key).await;
     }
@@ -292,47 +326,34 @@ async fn snapshot_published(shared: &Shared, key: SessionKey) {
         .await;
 }
 
-/// Session `key`'s worktree; `None` without one, or when it cannot be read, logged.
-async fn worktree_of(shared: &Shared, key: SessionKey) -> Option<Worktree> {
-    shared
-        .store(move |store| store.read(|r| r.session_worktree(key)))
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%key, "cannot read the session's worktree: {error}");
-            None
-        })
+/// Where session `key` works in git; `None` when it does not, or when it cannot be read, logged.
+async fn checkout_of(shared: &Shared, key: SessionKey) -> Option<Checkout> {
+    stored_checkout(shared, key).await.unwrap_or_else(|error| {
+        tracing::warn!(%key, "cannot read the session's worktree: {error}");
+        None
+    })
 }
 
-/// Session `key`'s worktree: [`Error::NoWorktree`] without one.
-async fn required(shared: &Shared, key: SessionKey) -> Result<Worktree> {
-    shared
-        .store(move |store| store.read(|r| r.session_worktree(key)))
-        .await?
-        .ok_or(Error::NoWorktree(key))
+/// Where session `key` works in git: [`Error::NoWorktree`] when it does not.
+async fn required(shared: &Shared, key: SessionKey) -> Result<Checkout> {
+    stored_checkout(shared, key).await?.ok_or(Error::NoWorktree(key))
 }
 
-/// What deleting session `key` would lose of its worktree, its lock held: `None` without a
-/// worktree Gargouille created (the clone itself stays), one already gone, or nothing to lose.
+async fn stored_checkout(shared: &Shared, key: SessionKey) -> Result<Option<Checkout>> {
+    let worktree = shared
+        .store(move |store| store.read(|r| r.session_worktree(key)))
+        .await?;
+    Ok(worktree.map(|worktree| Checkout::stored(shared, key, worktree)))
+}
+
+/// What deleting session `key` would lose of what it works on in git, its lock held.
 async fn unsaved_work(shared: &Shared, key: SessionKey) -> Result<Option<UnsavedWork>> {
     let lock = shared.workspaces.lock(key);
     let _held = lock.lock().await;
-    let Some(worktree) = shared
-        .store(move |store| store.read(|r| r.session_worktree(key)))
-        .await?
-    else {
-        return Ok(None);
-    };
-    if !worktree.created || !worktree.path.exists() {
-        return Ok(None);
+    match stored_checkout(shared, key).await? {
+        Some(checkout) => checkout.unsaved(shared, key).await,
+        None => Ok(None),
     }
-    let known = [snapshot::base_ref(key), snapshot::pushed_ref(key)];
-    let work = repo::unsaved(&shared.git.git, &worktree.path, &known).await?;
-    if work.is_empty() {
-        return Ok(None);
-    }
-    // The branch it is on now: the agent may have made another, or left it on none.
-    let branch = repo::current_branch(&shared.git.git, &worktree.path).await?;
-    Ok(Some(UnsavedWork { branch, ..work }))
 }
 
 impl Engine {
@@ -342,11 +363,13 @@ impl Engine {
     pub fn default_branch(&self, session: SessionKey) -> Handle<String> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                let worktree = required(&shared, session).await?;
-                let forge = git::forge(&shared, &worktree.connection, &worktree.repository, TokenUse::Read).await?;
-                let branch =
-                    repo::default_branch(&shared.git.git, &worktree.path, &forge.url, forge.credentials.as_ref())
-                        .await?;
+                let checkout = required(&shared, session).await?;
+                let Worktree {
+                    connection, repository, ..
+                } = checkout.worktree();
+                let forge = git::forge(&shared, connection, repository, TokenUse::Read).await?;
+                let (dir, credentials) = (checkout.repository(), forge.credentials.as_ref());
+                let branch = repo::default_branch(&shared.git.git, dir, &forge.url, credentials).await?;
                 Ok(branch.strip_prefix("refs/heads/").unwrap_or(&branch).to_owned())
             })
         })
@@ -355,7 +378,8 @@ impl Engine {
     /// What deleting `session` would lose of the worktree Gargouille created for it, to warn
     /// first: changes not committed, untracked files (ignored ones not), commits since it
     /// started that were never pushed (to a branch the clone tracks, or by Gargouille). `None`
-    /// when nothing would be: no worktree, the clone itself (it stays), or all saved.
+    /// when nothing would be: no worktree, the clone itself (it stays), or all saved. Of a sandbox,
+    /// it is known while it runs: [`Error::SandboxAway`] otherwise.
     pub fn unsaved_work(&self, session: SessionKey) -> Handle<Option<UnsavedWork>> {
         self.spawn(move |shared| Box::pin(async move { unsaved_work(&shared, session).await }))
     }
@@ -380,8 +404,8 @@ impl Engine {
             Box::pin(async move {
                 let lock = shared.workspaces.lock(session);
                 let _held = lock.lock().await;
-                let worktree = required(&shared, session).await?;
-                snapshot::list(&shared.git.git, &worktree.path, session).await
+                let checkout = required(&shared, session).await?;
+                snapshot::list(&shared.git.git, checkout.repository(), session).await
             })
         })
     }
@@ -393,8 +417,8 @@ impl Engine {
             Box::pin(async move {
                 let lock = shared.workspaces.lock(session);
                 let _held = lock.lock().await;
-                let worktree = required(&shared, session).await?;
-                snapshot_locked(&shared, session, &worktree).await
+                let checkout = required(&shared, session).await?;
+                snapshot_locked(&shared, session, &checkout).await
             })
         })
     }
@@ -402,13 +426,14 @@ impl Engine {
     /// The changes of `session`'s worktree from `from` to `to`, as a patch (32 MiB at most):
     /// between two snapshots, since the last one ([`SnapshotPoint::Now`]), from where the session
     /// started ([`SnapshotPoint::Base`]: its worktree's `HEAD` then, commits made since included).
+    /// [`Error::SandboxAway`] for [`SnapshotPoint::Now`] in a sandbox that does not run.
     pub fn snapshot_diff(&self, session: SessionKey, from: SnapshotPoint, to: SnapshotPoint) -> Handle<String> {
         self.spawn(move |shared| {
             Box::pin(async move {
                 let lock = shared.workspaces.lock(session);
                 let _held = lock.lock().await;
-                let worktree = required(&shared, session).await?;
-                snapshot::diff(&shared.git.git, &worktree.path, session, from, to).await
+                let checkout = required(&shared, session).await?;
+                checkout.diff(&shared, session, from, to).await
             })
         })
     }

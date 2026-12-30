@@ -3144,6 +3144,8 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
     futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
+#[cfg(unix)]
+mod apart;
 mod attachments;
 mod background;
 mod briefs;
@@ -3165,6 +3167,8 @@ mod providers;
 mod review;
 mod round;
 mod routed;
+#[cfg(unix)]
+mod sandboxed;
 mod sessions;
 mod shown;
 mod sign_in;

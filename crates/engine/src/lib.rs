@@ -164,8 +164,8 @@ pub struct EngineOptions {
     /// Where the images in the text shown (descriptions, comments, agents' messages) are kept
     /// (a directory of the cache directory): [`Engine::image`].
     pub images: PathBuf,
-    /// Where sessions run: folders of the engine's machine. The binary chooses the provider, the
-    /// engine knows none.
+    /// Where sessions run: folders of the engine's machine, or sandboxes each with a disk of its own,
+    /// as its capabilities say. The binary chooses the provider, the engine knows none.
     pub host: Arc<dyn SandboxProvider>,
 }
 
@@ -296,6 +296,10 @@ pub enum Error {
     /// Gargouille's git failed (what it said, any token redacted), or is not installed.
     #[error("git: {0}")]
     Git(String),
+    /// The session's sandbox is stopped, gone, or not known since Gargouille restarted: what is in it
+    /// can't be read now. What was copied out of it can.
+    #[error("the session's sandbox can't be read: {0}")]
+    SandboxAway(String),
     /// The session does not work in git: it was started without a worktree.
     #[error("{0} does not work in git")]
     NoWorktree(SessionKey),

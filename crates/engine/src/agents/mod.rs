@@ -649,10 +649,16 @@ impl Publish {
     }
 }
 
-/// Starts `command` in `sandbox`, what it streams published ([`Publish`]): its session is told
+/// Starts `command` in `folder` of `sandbox`, what it streams published ([`Publish`]): its session is told
 /// to the [`Publish`] once known.
-async fn spawn(shared: &Shared, command: Command, sandbox: &dyn Sandbox) -> Result<(Arc<Connection>, Arc<Publish>)> {
+async fn spawn(
+    shared: &Shared,
+    mut command: Command,
+    sandbox: &dyn Sandbox,
+    folder: &Path,
+) -> Result<(Arc<Connection>, Arc<Publish>)> {
     let program = command.program.clone();
+    command.dir = Some(folder.to_owned());
     let process = sandbox.exec(command).await?;
     let publish = Publish::new(shared);
     let connection = Connection::over(process, program, {
@@ -673,7 +679,7 @@ async fn started(shared: &Shared, id: &str) -> Result<Arc<Connection>> {
         .host
         .create(&SandboxSpec::in_folder(std::env::temp_dir()))
         .await?;
-    let (connection, _) = spawn(shared, command, &*sandbox).await?;
+    let (connection, _) = spawn(shared, command, &*sandbox, sandbox.workdir()).await?;
     Ok(connection)
 }
 
@@ -883,7 +889,13 @@ async fn open(
         .filter(|prompt| !prompt.trim().is_empty())
         .or_else(|| launch.config.system_prompt.clone());
     let agent = launch.config.id.clone();
-    let (connection, publish) = spawn(&shared, command, &*workspace.sandbox(&shared).await?).await?;
+    let (connection, publish) = spawn(
+        &shared,
+        command,
+        &*workspace.sandbox(&shared).await?,
+        workspace.folder(),
+    )
+    .await?;
     // Its provider, before any session: none set, no session.
     if let Err(error) = route::apply(&shared, &launch.config, &connection).await {
         end(connection).await;
@@ -1280,7 +1292,13 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     let system_prompt = shared.store(move |store| store.read(|r| r.system_prompt(key))).await?;
     let (command, launch) = command(&shared, &summary.agent).await?;
     let workspace = Workspace::stored(&shared, key, summary.folder.clone()).await;
-    let (connection, publish) = spawn(&shared, command, &*workspace.sandbox(&shared).await?).await?;
+    let (connection, publish) = spawn(
+        &shared,
+        command,
+        &*workspace.sandbox(&shared).await?,
+        workspace.folder(),
+    )
+    .await?;
     let work = work::Work::new(&shared, key);
     publish.own(
         &summary.agent_session,

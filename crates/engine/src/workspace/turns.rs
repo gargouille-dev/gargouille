@@ -7,9 +7,8 @@ use std::sync::{Arc, Weak};
 use gargouille_model::agent::{SessionKey, Update, Worktree};
 
 use super::links::{Worked, offer_stored, offer_unread, worked};
-use super::{background, snapshot_locked, worktree_of};
+use super::{background, checkout_of, snapshot_locked};
 use crate::Shared;
-use crate::git::snapshot;
 
 /// What a turn's end needs: the session's worktree when it started, if it had one.
 pub(crate) struct Turn {
@@ -25,14 +24,17 @@ pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
     let turning = shared.workspaces.background.turn_starts(key);
     let lock = shared.workspaces.lock(key);
     let _held = lock.lock().await;
-    let worktree = worktree_of(shared, key).await;
-    if let Some(worktree) = &worktree
-        && let Err(error) = snapshot::mark_base(&shared.git.git, &worktree.path, key).await
+    let checkout = checkout_of(shared, key).await;
+    if let Some(checkout) = &checkout
+        && let Err(error) = checkout.mark_base(shared, key).await
     {
         // Marked when it started; but for a start that could not.
         tracing::warn!(%key, "cannot mark where the session starts: {error}");
     }
-    Turn { worktree, turning }
+    Turn {
+        worktree: checkout.map(|checkout| checkout.worktree().clone()),
+        turning,
+    }
 }
 
 /// Session `key`'s follow-up ended (what it told written): the items it worked
@@ -71,13 +73,15 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
         // First: a snapshot may take long.
         let unread = offer_stored(&shared, key, &worked).await;
         // Still its worktree: a session deleted meanwhile is left alone (its clone too).
-        let worktree = match &turn.worktree {
-            Some(worktree) => worktree_of(&shared, key).await.filter(|stored| stored == worktree),
+        let checkout = match &turn.worktree {
+            Some(worktree) => checkout_of(&shared, key)
+                .await
+                .filter(|stored| stored.worktree() == worktree),
             None => None,
         };
-        if let Some(worktree) = &worktree {
+        if let Some(checkout) = &checkout {
             // Background work ending while idle is snapshotted the same way ([`Watcher`]).
-            if let Err(error) = snapshot_locked(&shared, key, worktree).await {
+            if let Err(error) = snapshot_locked(&shared, key, checkout).await {
                 tracing::warn!(%key, "cannot snapshot the worktree: {error}");
             }
         }
@@ -160,11 +164,11 @@ async fn background_ended(shared: Arc<Shared>, key: SessionKey, mut batch: backg
     if !shared.workspaces.background.due(key, batch.number()) {
         return;
     }
-    let Some(worktree) = worktree_of(shared, key).await else {
+    let Some(checkout) = checkout_of(shared, key).await else {
         return;
     };
     shared.workspaces.background.attempt();
-    if let Err(error) = snapshot_locked(shared, key, &worktree).await {
+    if let Err(error) = snapshot_locked(shared, key, &checkout).await {
         tracing::warn!(%key, "cannot snapshot the worktree after background work: {error}");
     }
 }

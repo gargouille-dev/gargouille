@@ -46,6 +46,8 @@ rustix = { workspace = true, features = ["fs"] }
 [dev-dependencies]
 # Sessions of the tests run on this machine.
 gargouille-sandbox-host.workspace = true
+# The conformance suite, for the provider of the tests whose sandboxes have a disk of their own.
+gargouille-sandbox = { workspace = true, features = ["test-support"] }
 # Recorded answers of LLM providers.
 gargouille-source = { workspace = true, features = ["test-support"] }
 # Storing what the store would refuse (a transcript entry that does not read), to test a read of it.

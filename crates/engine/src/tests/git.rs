@@ -25,8 +25,8 @@ use super::{TempDir, changes_from_now, fake_agent, options};
 use crate::git::tests::{Scratch, files_holding};
 use crate::{AgentsConfig, Changed, Engine, EngineOptions, GitOptions, SourcesConfig, TokenStore};
 
-const TOKEN: &str = "forge-read-token-81c2";
-const WRITE_TOKEN: &str = "forge-write-token-93d4";
+pub(super) const TOKEN: &str = "forge-read-token-81c2";
+pub(super) const WRITE_TOKEN: &str = "forge-write-token-93d4";
 
 /// Runs `future` on a runtime of its own.
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -197,17 +197,27 @@ impl TokenStore for ForgeTokens {
     }
 }
 
+/// One connection, authenticated by a token.
+const FORGE: &str = "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
+
+/// The engine of `options`, its connections tried.
+fn started(options: EngineOptions) -> Engine {
+    let engine = Engine::start(options).unwrap();
+    block_on(engine.ready()).unwrap();
+    engine
+}
+
 /// A forge, a clone of it, and an engine whose fake agent runs git with the scratch
 /// configuration.
-struct Setup {
-    scratch: Scratch,
+pub(super) struct Setup {
+    pub(super) scratch: Scratch,
     forge: Arc<Forge>,
-    clone: PathBuf,
-    dir: TempDir,
+    pub(super) clone: PathBuf,
+    pub(super) dir: TempDir,
 }
 
 impl Setup {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let scratch = Scratch::new();
         let base_url = scratch.forge();
         let clone = scratch.clone_of(&base_url);
@@ -222,17 +232,29 @@ impl Setup {
         }
     }
 
-    fn root(&self) -> PathBuf {
+    pub(super) fn root(&self) -> PathBuf {
         self.dir.0.join("data")
     }
 
     fn engine(&self) -> Engine {
-        let sources = "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
-        self.engine_with(sources, Arc::new(ForgeTokens), None)
+        self.engine_with(FORGE, Arc::new(ForgeTokens), None)
     }
 
     /// An engine with `sources`, its tokens from `tokens`, git as `program`.
     fn engine_with(&self, sources: &str, tokens: Arc<dyn TokenStore>, program: Option<PathBuf>) -> Engine {
+        started(self.options(sources, tokens, program))
+    }
+
+    /// An engine whose sessions run in the sandboxes of `provider`.
+    #[cfg(unix)]
+    pub(super) fn engine_in(&self, provider: Arc<dyn gargouille_sandbox::SandboxProvider>) -> Engine {
+        started(EngineOptions {
+            host: provider,
+            ..self.options(FORGE, Arc::new(ForgeTokens), None)
+        })
+    }
+
+    fn options(&self, sources: &str, tokens: Arc<dyn TokenStore>, program: Option<PathBuf>) -> EngineOptions {
         let path = self.dir.0.join("agents.toml");
         let mut file = crate::AgentsFile::open(&path).unwrap();
         file.set_agent(&crate::NewAgent {
@@ -260,7 +282,7 @@ impl Setup {
         })
         .unwrap();
         file.save().unwrap();
-        let engine = Engine::start(EngineOptions {
+        EngineOptions {
             sources: SourcesConfig::parse(sources).unwrap(),
             agents: AgentsConfig::load(&path).unwrap(),
             kinds: vec![Arc::new(ForgeKind(Arc::clone(&self.forge)))],
@@ -272,13 +294,10 @@ impl Setup {
                 clone_roots: vec![self.code(), self.scratch.path("nowhere")],
             },
             ..options(&self.dir)
-        })
-        .unwrap();
-        block_on(engine.ready()).unwrap();
-        engine
+        }
     }
 
-    fn start(&self, engine: &Engine, agent: &str, at: WorktreeAt) -> crate::Result<SessionKey> {
+    pub(super) fn start(&self, engine: &Engine, agent: &str, at: WorktreeAt) -> crate::Result<SessionKey> {
         block_on(engine.start_session(
             agent.into(),
             Workplace::Worktree {
@@ -293,11 +312,11 @@ impl Setup {
         ))
     }
 
-    fn git(&self, dir: &Path, args: &[&str]) -> String {
+    pub(super) fn git(&self, dir: &Path, args: &[&str]) -> String {
         self.scratch.run(dir, args)
     }
 
-    fn bare(&self) -> PathBuf {
+    pub(super) fn bare(&self) -> PathBuf {
         self.scratch.path("remote/acme/widget.git")
     }
 
@@ -319,7 +338,7 @@ impl Setup {
 }
 
 /// The agent's last message.
-fn said(engine: &Engine, key: SessionKey, prompt: &str) -> String {
+pub(super) fn said(engine: &Engine, key: SessionKey, prompt: &str) -> String {
     block_on(engine.prompt_text(key, prompt.into())).unwrap();
     block_on(engine.session(key))
         .unwrap()
@@ -338,7 +357,7 @@ fn said(engine: &Engine, key: SessionKey, prompt: &str) -> String {
         .unwrap_or_default()
 }
 
-fn basic(token: &str) -> String {
+pub(super) fn basic(token: &str) -> String {
     base64::Engine::encode(
         &base64::engine::general_purpose::STANDARD,
         format!("x-access-token:{token}"),
@@ -1134,10 +1153,6 @@ fn logging_git(scratch: &Scratch) -> (PathBuf, PathBuf) {
     (wrapper, log)
 }
 
-#[cfg(unix)]
-const TOKEN_CONNECTION: &str =
-    "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
-
 /// What a push marks pushed is what it pushed: a commit made while it runs (git wrapped to
 /// commit just before it pushes) is pushed by none, and still counted unpushed.
 #[cfg(unix)]
@@ -1209,7 +1224,7 @@ fn a_token_connection_without_its_token_reaches_nothing() {
     for (case, tokens) in cases {
         let setup = Setup::new();
         let (wrapper, log) = logging_git(&setup.scratch);
-        let engine = setup.engine_with(TOKEN_CONNECTION, tokens, Some(wrapper));
+        let engine = setup.engine_with(FORGE, tokens, Some(wrapper));
         for at in [WorktreeAt::Change(7), WorktreeAt::DefaultBranch, WorktreeAt::Clone] {
             let started = setup.start(&engine, "fake", at);
             assert!(
@@ -1238,7 +1253,7 @@ fn a_token_connection_without_its_token_reaches_nothing() {
 fn a_public_connection_reaches_its_forge_without_credentials() {
     let setup = Setup::new();
     let (wrapper, log) = logging_git(&setup.scratch);
-    let sources = format!("{TOKEN_CONNECTION}auth = \"none\"\n");
+    let sources = format!("{FORGE}auth = \"none\"\n");
     let engine = setup.engine_with(&sources, Arc::new(NoTokens), Some(wrapper));
     let key = setup.start(&engine, "fake", WorktreeAt::DefaultBranch).unwrap();
     let worktree = block_on(engine.worktree(key)).unwrap().unwrap();

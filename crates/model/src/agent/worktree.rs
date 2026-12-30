@@ -36,9 +36,11 @@ pub enum WorktreeAt {
 /// Where a session works, in git, as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {
-    /// Where the session works, absolute: its folder.
+    /// Where the session works, absolute: its folder, as seen from its sandbox when it has one of its
+    /// own.
     pub path: PathBuf,
-    /// The clone it is a worktree of, absolute: the same as `path` for the clone itself.
+    /// The clone it is a worktree of, absolute: the same as `path` for the clone itself; the
+    /// engine's copy of the repository for one in a sandbox.
     pub clone: PathBuf,
     /// The branch Gargouille created for it, checked out there.
     pub branch: Option<String>,
