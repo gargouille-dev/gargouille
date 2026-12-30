@@ -124,7 +124,8 @@ impl std::fmt::Debug for Checked<'_> {
 }
 
 impl Checked<'_> {
-    fn provider(&self) -> Arc<dyn SandboxProvider> {
+    /// The provider, connected to anew.
+    pub fn provider(&self) -> Arc<dyn SandboxProvider> {
         self.fixture.provider()
     }
 
@@ -138,8 +139,8 @@ impl Checked<'_> {
         sandbox
     }
 
-    /// One as the fixture says.
-    async fn made(&self) -> Arc<dyn Sandbox> {
+    /// One as the fixture says, destroyed with the check.
+    pub async fn made(&self) -> Arc<dyn Sandbox> {
         self.create(&self.fixture.spec()).await
     }
 }
@@ -264,15 +265,17 @@ pub async fn a_command_runs_in_the_workspace_with_its_variables(checked: &Checke
     }
 }
 
-/// [`Error::NoProgram`], and [`SandboxProvider::finds`] agrees when it can tell.
+/// [`Error::NoProgram`], and [`SandboxProvider::finds`] agrees when it can tell. A word a shell alone
+/// knows is no program.
 pub async fn a_program_not_there_is_said(checked: &Checked<'_>) {
     let sandbox = checked.made().await;
-    let missing = "gargouille-no-such-program";
-    let refused = sandbox.exec(Command::new(missing, [""; 0])).await;
-    assert!(
-        matches!(&refused, Err(Error::NoProgram(program)) if program == missing),
-        "{refused:?}"
-    );
+    for missing in ["gargouille-no-such-program", "export"] {
+        let refused = sandbox.exec(Command::new(missing, [""; 0])).await;
+        assert!(
+            matches!(&refused, Err(Error::NoProgram(program)) if program == missing),
+            "{refused:?}"
+        );
+    }
     assert!(checked.provider().finds("sh"), "`sh`, which the checks run");
 }
 

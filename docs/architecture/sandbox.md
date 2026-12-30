@@ -45,6 +45,6 @@ The app gives it to the engine (`EngineOptions::host`).
    ```
 
    `Here` is a `Fixture`: how to connect to the provider again, as another run would, and a spec for a new sandbox. The suite needs `sh`, `cat` and `sleep` in it. A capability that is off is checked to be refused. What a check makes is destroyed when it ends, failed or not. Where the real thing may be missing (a server), `Fixture::lacks` says what is: the checks are skipped, each saying so. Only that is a skip: once it is there, whatever else is missing fails.
-3. Only what the provider alone does is tested beside.
+3. Only what the provider alone does is tested beside, on the suite's own sandboxes where it needs one (`conformance::run`, which destroys them).
 
 `FakeProvider` (feature `test-support`) keeps its sandboxes in memory and runs programs written in Rust, for the tests of what uses a provider. It passes the suite too.
