@@ -3,6 +3,23 @@
 What changed in each release of Gargouille, from the titles of its pull requests
 ([releasing](docs/releasing.md)).
 
+## [0.3.0](https://github.com/gargouille-dev/gargouille/releases/tag/v0.3.0) - 2026-12-30
+
+### Added
+
+- **app:** the version is in the status bar, with its menu ([#1154](https://github.com/gargouille-dev/gargouille/pull/1154))
+- **update:** the app looks for newer versions and downloads them by itself ([#1155](https://github.com/gargouille-dev/gargouille/pull/1155))
+- **update:** on macOS the app says when it can't replace itself ([#1156](https://github.com/gargouille-dev/gargouille/pull/1156))
+- **app:** "Restart to update" in the title bar ([#1157](https://github.com/gargouille-dev/gargouille/pull/1157))
+- **update:** on Windows the new version is installed once the app has quit ([#1158](https://github.com/gargouille-dev/gargouille/pull/1158))
+- **sandbox:** the abstraction of where a session runs, its conformance suite and a fake provider ([#1193](https://github.com/gargouille-dev/gargouille/pull/1193))
+- **sandbox:** sessions run through a provider, this machine's folders the only one ([#1195](https://github.com/gargouille-dev/gargouille/pull/1195))
+- **engine:** changed connections are taken by the running engine ([#1201](https://github.com/gargouille-dev/gargouille/pull/1201))
+- **app:** a change of the connections no longer restarts the engine ([#1202](https://github.com/gargouille-dev/gargouille/pull/1202))
+
+### Fixed
+
+- **ui:** a head's longest parts give way first, so a short one stays readable ([#1205](https://github.com/gargouille-dev/gargouille/pull/1205))
 ## [0.2.0](https://github.com/gargouille-dev/gargouille/releases/tag/v0.2.0) - 2026-12-27
 
 ### Breaking changes
