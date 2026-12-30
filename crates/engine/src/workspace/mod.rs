@@ -143,7 +143,7 @@ enum Kind {
     Made,
     /// A clone, or a worktree of it: it goes when Gargouille created it, never the clone. One in a
     /// sandbox goes with it.
-    Git(Checkout),
+    Git(Box<Checkout>),
 }
 
 impl Workspace {
@@ -167,7 +167,7 @@ impl Workspace {
                 };
                 Self {
                     folder: checkout.worktree().path.clone(),
-                    kind: Kind::Git(checkout),
+                    kind: Kind::Git(Box::new(checkout)),
                 }
             }
         })
@@ -180,7 +180,7 @@ impl Workspace {
             .store(move |store| store.read(|r| Ok((r.session_worktree(key)?, r.session_owns_folder(key)?))))
             .await;
         let kind = match read {
-            Ok((Some(worktree), _)) => Kind::Git(Checkout::stored(shared, key, worktree)),
+            Ok((Some(worktree), _)) => Kind::Git(Box::new(Checkout::stored(shared, key, worktree))),
             Ok((None, true)) => Kind::Made,
             Ok((None, false)) => Kind::Theirs,
             Err(error) => {
