@@ -174,6 +174,7 @@ impl SandboxSpec {
 
 /// What a provider can do: the engine does without the rest, or says why it can't.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a question of its own")]
 pub struct Capabilities {
     /// Its sandboxes work in folders of this machine ([`SandboxSpec::folder`]). Otherwise each has
     /// a workspace of its own.
@@ -184,6 +185,9 @@ pub struct Capabilities {
     /// A sandbox may be stopped, its workspace kept, and started again
     /// ([`SandboxProvider::stop`]).
     pub stops: bool,
+    /// What a sandbox reaches is limited to what its session was given. Otherwise what runs in it
+    /// may send anything anywhere, and the user is told so.
+    pub egress_enforced: bool,
 }
 
 /// What can go wrong, in no provider's terms.

@@ -7,6 +7,7 @@
 
 #![expect(clippy::missing_panics_doc, reason = "every check panics when a provider fails it")]
 
+use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -26,6 +27,12 @@ pub trait Fixture {
 
     /// A new sandbox to make: in a folder of its own, for a provider that works in folders.
     fn spec(&self) -> SandboxSpec;
+
+    /// What the suite lacks to run here (a server to connect to, say): its checks are then skipped,
+    /// each saying so.
+    fn lacks(&self) -> Option<String> {
+        None
+    }
 }
 
 /// What the checks run in a sandbox.
@@ -41,6 +48,11 @@ pub enum Script {
     Linger,
     /// Starts another process, which writes `late` in this file a second later; and waits for it.
     WriteLater(String),
+    /// Starts the same process, and ends at once.
+    LeaveBehind(String),
+    /// Adds a line to this file every tenth of a second, whatever its input and whoever asks it to
+    /// end.
+    Refuse(String),
 }
 
 impl Script {
@@ -53,6 +65,8 @@ impl Script {
             Self::Where => "pwd; echo \"$GARGOUILLE_TEST\"".to_owned(),
             Self::Linger => "sleep 60".to_owned(),
             Self::WriteLater(file) => format!("(sleep 1; echo late > {file}) & wait"),
+            Self::LeaveBehind(file) => format!("(sleep 1; echo late > {file}) >/dev/null 2>&1 &"),
+            Self::Refuse(file) => format!("trap '' TERM; while :; do echo on >> {file}; sleep 0.1; done"),
         };
         Command::new("sh", ["-c".to_owned(), script])
     }
@@ -70,7 +84,9 @@ macro_rules! conformance {
             a_command_runs_in_the_workspace_with_its_variables
             a_program_not_there_is_said
             a_process_that_lingers_is_stopped
+            a_process_that_refuses_to_end_is_killed
             a_process_dropped_ends_with_those_it_started
+            what_a_process_leaves_behind_ends_with_it
             files_are_read_and_written
             a_file_too_large_is_not_read
             a_sandbox_is_found_again
@@ -124,8 +140,15 @@ impl Checked<'_> {
     }
 }
 
-/// Runs `check` on `fixture`, then destroys the sandboxes it made, whether it passed or not.
+/// Runs `check` on `fixture`, then destroys the sandboxes it made, whether it passed or not. Skipped
+/// when the fixture lacks something.
 pub async fn run(fixture: &dyn Fixture, check: impl AsyncFnOnce(&Checked<'_>)) {
+    if let Some(lacking) = fixture.lacks() {
+        // Written directly: `eprintln!` in a test that passes is not shown.
+        let said = format!("skipped: {lacking}\n");
+        std::io::stderr().write_all(said.as_bytes()).expect("it is said");
+        return;
+    }
     let checked = Checked {
         fixture,
         made: Mutex::default(),
@@ -261,15 +284,52 @@ pub async fn a_process_that_lingers_is_stopped(checked: &Checked<'_>) {
     assert!(took < GRACE * 4, "stopped after {took:?}");
 }
 
-/// Dropped, it is killed, and the processes it started too.
+/// Dropped, it is killed, and the processes it started too, its streams held or not.
 pub async fn a_process_dropped_ends_with_those_it_started(checked: &Checked<'_>) {
     let sandbox = checked.made().await;
     let process = started(&*sandbox, Script::WriteLater("late".to_owned()).command()).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    drop(process);
+    let _streams = (process.stdin, process.stdout, process.stderr);
+    drop(process.running);
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let late = sandbox.read(Path::new("late"), 16).await;
     assert!(matches!(late, Err(Error::File { .. })), "it went on: {late:?}");
+}
+
+/// Asked to end, it does not: it is killed after as long again.
+pub async fn a_process_that_refuses_to_end_is_killed(checked: &Checked<'_>) {
+    let sandbox = checked.made().await;
+    let file = "on";
+    let process = started(&*sandbox, Script::Refuse(file.to_owned()).command()).await;
+    let held = async || sandbox.read(Path::new(file), 1 << 20).await;
+    while held().await.is_err() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(process.stdin);
+    process.running.stop().await.expect("it is stopped");
+    let left = held().await.expect("it is read");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(held().await.expect("it is read") == left, "it goes on");
+}
+
+/// It ended by itself, and a process it started did not: stopped or dropped, that one ends too.
+pub async fn what_a_process_leaves_behind_ends_with_it(checked: &Checked<'_>) {
+    let sandbox = checked.made().await;
+    for stopped in [true, false] {
+        let mut process = started(&*sandbox, Script::LeaveBehind("late".to_owned()).command()).await;
+        process.running.ended().await.expect("its end is known");
+        if stopped {
+            process.running.stop().await.expect("it is stopped");
+        } else {
+            drop(process.running);
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let late = sandbox.read(Path::new("late"), 16).await;
+        assert!(
+            matches!(late, Err(Error::File { .. })),
+            "it went on (stopped: {stopped}): {late:?}"
+        );
+    }
 }
 
 /// In the workspace or by their whole path, whatever they hold, the folders above them made.

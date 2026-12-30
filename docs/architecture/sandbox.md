@@ -11,7 +11,7 @@ Read this to work on where a session runs, or to write a provider. The engine's 
 | `SandboxProvider` | A sandbox's life: `create`, `attach` (again, by its id), `list` (by its labels), `stop` and `start`, `destroy` |
 | `Sandbox` | What is done inside one: `exec`, `read`, `write`, and where its workspace is (`workdir`) |
 | `Process` | A command running there: its three streams, and its end (`Running`). An agent speaking ACP needs nothing more |
-| `Capabilities` | What it can do |
+| `Capabilities` | What it can do, and whether it limits what a sandbox reaches (`egress_enforced`) |
 
 - **Life and inside are apart.** A sandbox left by another run is destroyed by its id, without starting it to get at it.
 - **It knows neither git nor a token.** The engine puts a repository in the workspace and takes commits out with git, run there as any command.
@@ -43,7 +43,7 @@ The app gives it to the engine (`EngineOptions::host`).
    gargouille_sandbox::conformance!(Here);
    ```
 
-   `Here` is a `Fixture`: how to connect to the provider again, as another run would, and a spec for a new sandbox. The suite needs `sh`, `cat` and `sleep` in it. A capability that is off is checked to be refused. What a check makes is destroyed when it ends, failed or not.
+   `Here` is a `Fixture`: how to connect to the provider again, as another run would, and a spec for a new sandbox. The suite needs `sh`, `cat` and `sleep` in it. A capability that is off is checked to be refused. What a check makes is destroyed when it ends, failed or not. Where the real thing may be missing (a server), `Fixture::lacks` says what is: the checks are skipped, each saying so.
 3. Only what the provider alone does is tested beside.
 
 `FakeProvider` (feature `test-support`) keeps its sandboxes in memory and runs programs written in Rust, for the tests of what uses a provider. It passes the suite too.
