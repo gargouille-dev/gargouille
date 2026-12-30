@@ -1,5 +1,6 @@
 //! Running `git`, a subprocess: the program found on `PATH` (or the one configured), what it is
-//! given, what it answers, bounded.
+//! given, what it answers, bounded. What reads an answer asks for whatever [`Runs`] git, not for this
+//! machine's.
 //!
 //! **Credentials.** A process that talks to a forge gets the connection's token in its
 //! environment only, for that one process, scoped to the one repository URL it fetches from or
@@ -46,8 +47,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use base64::Engine as _;
+use futures::future::BoxFuture;
+use gargouille_sandbox::{Exit, Output, Process, Running};
 use gargouille_source::GitAccess;
-use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::io::AsyncReadExt as _;
 
 use crate::{Error, Result};
 
@@ -212,7 +215,7 @@ impl Git {
             .arg(hooks)
             .args(&run.args)
             .current_dir(run.dir)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -248,90 +251,152 @@ impl Git {
         command.envs(run.env.iter().map(|(name, value)| (name, value)));
         Ok(command)
     }
+}
 
-    /// Runs `run`: its standard output, trimmed of a final newline. A failure says what git said,
-    /// redacted.
-    pub(crate) async fn output(&self, run: Run<'_>) -> Result<String> {
-        let bytes = self.bytes(run).await?;
-        let mut text = String::from_utf8_lossy(&bytes).into_owned();
-        while text.ends_with(['\n', '\r']) {
-            text.pop();
-        }
-        Ok(text)
-    }
-
-    /// Runs `run`: whether it succeeded, and what it said on its standard error (redacted), for a
-    /// question git answers by its status.
-    pub(crate) async fn status(&self, run: Run<'_>) -> Result<bool> {
-        match self.bytes(run).await {
-            Ok(_) => Ok(true),
-            Err(Error::Git(_) | Error::GitTooLarge { .. }) => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Runs `run`: its standard output, whole up to its limit.
-    pub(crate) async fn bytes(&self, run: Run<'_>) -> Result<Vec<u8>> {
-        if !self.no_hooks.is_dir() {
-            tokio::fs::create_dir_all(&self.no_hooks)
-                .await
-                .map_err(|error| Error::Git(format!("cannot create {}: {error}", self.no_hooks.display())))?;
-        }
-        let redact = |text: &str| run.credentials.map_or(text.to_owned(), |c| c.redact(text));
-        let mut child = self
-            .command(&run)?
-            .spawn()
-            .map_err(|error| Error::Git(format!("cannot run {}: {error}", run.described())))?;
-        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-        let reading_out = bounded(stdout, run.limit, false);
-        let reading_err = bounded(stderr, STDERR_BYTES, true);
-        tokio::pin!(reading_out, reading_err);
-        // Too much on its standard output (or failing to read it) ends git at once, whatever it
-        // still does: its standard error is then not waited for.
-        let (out, err) = tokio::select! {
-            out = &mut reading_out => {
-                if out.as_ref().is_ok_and(|(_, whole)| *whole) {
-                    (out, Some(reading_err.await))
-                } else {
-                    let _ = child.start_kill();
-                    (out, None)
-                }
+impl Runs for Git {
+    fn start<'a>(&'a self, run: &'a Run<'_>) -> BoxFuture<'a, Result<Process>> {
+        Box::pin(async move {
+            if !self.no_hooks.is_dir() {
+                tokio::fs::create_dir_all(&self.no_hooks)
+                    .await
+                    .map_err(|error| Error::Git(format!("cannot create {}: {error}", self.no_hooks.display())))?;
             }
-            err = &mut reading_err => (reading_out.await, Some(err)),
-        };
-        let (out, out_whole) = out.map_err(|error| Error::Git(format!("{}: {error}", run.described())))?;
-        if !out_whole {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+            let mut child = self
+                .command(run)?
+                .spawn()
+                .map_err(|error| Error::Git(format!("cannot run {}: {error}", run.described())))?;
+            let (Some(stdin), Some(stdout), Some(stderr)) =
+                (child.stdin.take(), child.stdout.take(), child.stderr.take())
+            else {
+                unreachable!("the three streams are piped");
+            };
+            Ok(Process {
+                stdin: Box::new(stdin),
+                stdout: Box::new(stdout),
+                stderr: Box::new(stderr),
+                running: Box::new(Here(child)),
+            })
+        })
+    }
+}
+
+/// A git of this machine: it holds nothing to end well, so stopping it kills it.
+struct Here(tokio::process::Child);
+
+impl Running for Here {
+    fn ended(&mut self) -> BoxFuture<'_, gargouille_sandbox::Result<Exit>> {
+        Box::pin(async move {
+            let status = self.0.wait().await.map_err(failed)?;
+            Ok(Exit {
+                code: status.code(),
+                said: status.to_string(),
+            })
+        })
+    }
+
+    fn stop(mut self: Box<Self>) -> BoxFuture<'static, gargouille_sandbox::Result<()>> {
+        Box::pin(async move { self.0.kill().await.map_err(failed) })
+    }
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "for `map_err`")]
+fn failed(error: std::io::Error) -> gargouille_sandbox::Error {
+    gargouille_sandbox::Error::Failed(error.to_string())
+}
+
+/// What runs git, wherever that is: a process, whose answer is read the same way.
+pub(crate) trait Runs: Sync {
+    /// Starts the git `run` describes.
+    fn start<'a>(&'a self, run: &'a Run<'_>) -> BoxFuture<'a, Result<Process>>;
+
+    /// Runs `run`: its standard output, whole up to its limit. A failure says what git said,
+    /// redacted.
+    fn bytes<'a>(&'a self, run: Run<'a>) -> BoxFuture<'a, Result<Vec<u8>>> {
+        Box::pin(async move { answered(self.start(&run).await?, &run).await })
+    }
+
+    /// Runs `run`: its standard output as text, trimmed of a final newline.
+    fn output<'a>(&'a self, run: Run<'a>) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            let bytes = self.bytes(run).await?;
+            let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            while text.ends_with(['\n', '\r']) {
+                text.pop();
+            }
+            Ok(text)
+        })
+    }
+
+    /// Runs `run`: whether it succeeded, for a question git answers by its status.
+    fn status<'a>(&'a self, run: Run<'a>) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            match self.bytes(run).await {
+                Ok(_) => Ok(true),
+                Err(Error::Git(_) | Error::GitTooLarge { .. }) => Ok(false),
+                Err(error) => Err(error),
+            }
+        })
+    }
+}
+
+/// What `process`, started for `run`, answers once its input is closed.
+async fn answered(process: Process, run: &Run<'_>) -> Result<Vec<u8>> {
+    let Process {
+        stdin,
+        stdout,
+        stderr,
+        mut running,
+    } = process;
+    drop(stdin);
+    let failed = |error: &dyn std::fmt::Display| Error::Git(format!("{}: {error}", run.described()));
+    let reading_out = bounded(stdout, run.limit, false);
+    let reading_err = bounded(stderr, STDERR_BYTES, true);
+    tokio::pin!(reading_out, reading_err);
+    let mut said = None;
+    let out = loop {
+        tokio::select! {
+            out = &mut reading_out => break out,
+            err = &mut reading_err, if said.is_none() => said = Some(err),
+        }
+    };
+    // Too much on its standard output (or failing to read it) ends git at once, whatever it still
+    // does: its standard error is then not waited for.
+    let out = match out {
+        Ok((out, true)) => out,
+        Ok((_, false)) => {
+            let _ = running.stop().await;
             return Err(Error::GitTooLarge {
                 what: run.described(),
                 limit: run.limit,
             });
         }
-        let status = child
-            .wait()
-            .await
-            .map_err(|error| Error::Git(format!("{}: {error}", run.described())))?;
-        if status.success() {
-            return Ok(out);
+        Err(error) => {
+            let _ = running.stop().await;
+            return Err(failed(&error));
         }
-        let said = err
-            .and_then(std::result::Result::ok)
-            .map_or_else(String::new, |(err, _)| String::from_utf8_lossy(&err).trim().to_owned());
-        Err(Error::Git(format!(
-            "{} failed ({status}): {}",
-            run.described(),
-            redact(&said)
-        )))
+    };
+    let said = match said {
+        Some(said) => said,
+        None => reading_err.await,
+    };
+    let exit = running.ended().await.map_err(|error| failed(&error))?;
+    if exit.code == Some(0) {
+        return Ok(out);
     }
+    let said = said.map_or_else(
+        |_| String::new(),
+        |(said, _)| String::from_utf8_lossy(&said).trim().to_owned(),
+    );
+    Err(Error::Git(format!(
+        "{} failed ({exit}): {}",
+        run.described(),
+        run.credentials.map_or(said.clone(), |c| c.redact(&said))
+    )))
 }
 
 /// What `stream` says, `limit` bytes at most, and whether that was all. With `drain`, the rest is
 /// read and dropped, so the process never blocks writing it; without, the caller ends it.
-async fn bounded(stream: Option<impl AsyncRead + Unpin>, limit: u64, drain: bool) -> std::io::Result<(Vec<u8>, bool)> {
-    let Some(mut stream) = stream else {
-        return Ok((Vec::new(), true));
-    };
+async fn bounded(mut stream: Output, limit: u64, drain: bool) -> std::io::Result<(Vec<u8>, bool)> {
     let mut kept = Vec::new();
     (&mut stream).take(limit).read_to_end(&mut kept).await?;
     let mut probe = [0_u8; 1];

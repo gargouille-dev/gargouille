@@ -12,13 +12,14 @@
 //! `HEAD` when the session starts ([`mark_base`]). The first snapshot's parent, and what it is
 //! compared with: what the agent commits during its first turn is in it, though `HEAD` moved.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{SessionKey, Snapshot, SnapshotPoint};
 
-use super::process::{Git, Run};
+use super::process::{Git, Run, Runs};
 use crate::{Error, Result};
 
 /// How large a diff may be: a review reads it whole.
@@ -83,8 +84,14 @@ async fn base(git: &Git, dir: &Path, session: SessionKey) -> Option<String> {
 /// Snapshots the worktree at `dir` for `session`: the next one, unless nothing changed since the
 /// last (since the session's base, before the first).
 pub(crate) async fn take(git: &Git, dir: &Path, session: SessionKey) -> Result<Option<Snapshot>> {
-    let snapshots = list(git, dir, session).await?;
     let tree = tree_now(git, dir).await?;
+    record(git, dir, session, &tree).await
+}
+
+/// Records `tree`, of the repository at `dir`, as `session`'s next snapshot, unless it is what the
+/// last one holds.
+pub(crate) async fn record(git: &Git, dir: &Path, session: SessionKey, tree: &str) -> Result<Option<Snapshot>> {
+    let snapshots = list(git, dir, session).await?;
     let parent = match snapshots.last() {
         Some(last) => Some(last.commit.clone()),
         None => base(git, dir, session).await,
@@ -105,7 +112,7 @@ pub(crate) async fn take(git: &Git, dir: &Path, session: SessionKey) -> Result<O
     if let Some(parent) = &parent {
         args.extend(["-p", parent.as_str()]);
     }
-    args.push(tree.as_str());
+    args.push(tree);
     // Its time is the commit's, to the second, as listing reads it back.
     let seconds = Timestamp::now().0.div_euclid(1000);
     let date = format!("@{seconds} +0000");
@@ -219,7 +226,7 @@ async fn point(
 }
 
 /// `HEAD`'s commit; `None` before the first commit.
-async fn head(git: &Git, dir: &Path) -> Option<String> {
+async fn head(git: &dyn Runs, dir: &Path) -> Option<String> {
     verified(git, dir, "HEAD^{commit}").await
 }
 
@@ -228,7 +235,7 @@ async fn parent(git: &Git, dir: &Path, commit: &str) -> Option<String> {
     verified(git, dir, &format!("{commit}^")).await
 }
 
-async fn verified(git: &Git, dir: &Path, name: &str) -> Option<String> {
+async fn verified(git: &dyn Runs, dir: &Path, name: &str) -> Option<String> {
     git.output(Run::new(dir, ["rev-parse", "--verify", "--quiet", name]))
         .await
         .ok()
@@ -258,9 +265,14 @@ async fn tree_now(git: &Git, dir: &Path) -> Result<String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(Error::Git(format!("cannot copy the index {index}: {error}"))),
     }
-    git.output(Run::new(dir, ["add", "--all", "--", "."]).env("GIT_INDEX_FILE", temporary.0.as_os_str()))
+    tree_through(git, dir, temporary.0.as_os_str()).await
+}
+
+/// The tree of the working tree at `dir` now, read into `index`, a copy of its own.
+pub(crate) async fn tree_through(git: &dyn Runs, dir: &Path, index: &OsStr) -> Result<String> {
+    git.output(Run::new(dir, ["add", "--all", "--", "."]).env("GIT_INDEX_FILE", index))
         .await?;
-    git.output(Run::new(dir, ["write-tree"]).env("GIT_INDEX_FILE", temporary.0.as_os_str()))
+    git.output(Run::new(dir, ["write-tree"]).env("GIT_INDEX_FILE", index))
         .await
 }
 

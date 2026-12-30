@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use gargouille_model::agent::{SessionKey, SnapshotPoint};
 use gargouille_source::GitAccess;
 
-use super::process::{Credentials, Git, Run};
+use super::process::{Credentials, Git, Run, Runs as _};
 use super::{repo, snapshot};
 use crate::tests::TempDir;
 
