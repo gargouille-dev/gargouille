@@ -2591,7 +2591,9 @@ dependencies = [
 name = "gargouille-sandbox-openshell"
 version = "0.2.0"
 dependencies = [
+ "futures",
  "gargouille-sandbox",
+ "getrandom 0.4.4",
  "prost",
  "prost-types",
  "protox",
@@ -2599,6 +2601,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",

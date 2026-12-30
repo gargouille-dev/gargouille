@@ -27,7 +27,7 @@ Read this index, then only the topic file your task touches (each is a few KB).
 | `gargouille-agent` | Coding agents over the [Agent Client Protocol](https://agentclientprotocol.com), the only crate that depends on its SDK. [Details](architecture/acp.md). |
 | `gargouille-sandbox` | What the engine asks of any place a session runs: the traits `SandboxProvider` and `Sandbox`, a process and its streams, what a provider can do; no provider. Feature `test-support`: the conformance suite every provider passes, and a fake provider that passes it. [Details](architecture/sandbox.md). |
 | `gargouille-sandbox-host` | Sessions on this machine: a sandbox is a folder of the user's or the engine's, its programs are processes of this machine, found on the login shell's `PATH`. [Details](architecture/sandbox.md). |
-| `gargouille-sandbox-openshell` | Sessions in sandboxes of an OpenShell gateway, on a computer or in a cluster: for now, a client of its gRPC protocol. [Details](architecture/sandbox.md#openshell-gargouille-sandbox-openshell). |
+| `gargouille-sandbox-openshell` | Sessions in sandboxes of an OpenShell gateway, on a computer or in a cluster: a client of its gRPC protocol, and the provider. Not used by the app yet. [Details](architecture/sandbox.md#openshell-gargouille-sandbox-openshell). |
 | `gargouille-llm` | LLM providers: [`providers.toml`](configuration.md#providerstoml), provider tests and Gargouille's own model calls. [Details](architecture/llm-and-brief.md). |
 | `gargouille-brief` | Briefs, without I/O: rules, prompt, schema, guard, fingerprint. [Details](architecture/llm-and-brief.md). |
 | `gargouille-store` | The local database (SQLite, WAL): a rebuildable cache and authoritative user data. [Details](architecture/store.md). |
