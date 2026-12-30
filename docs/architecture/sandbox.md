@@ -20,7 +20,8 @@ Read this to work on where a session runs, or to write a provider. The engine's 
 - **A relative path is the workspace's**, a file's as a command's `dir`; a relative program is from that `dir`.
 - **Labels** keep to what every provider takes: 63 ASCII letters, digits, `-`, `_` and `.` at most.
 - **An id is the provider's**: the engine keeps it and never reads it.
-- **A process ends with every process it started**, when it is stopped (two seconds to end by itself once its input is closed, then asked, then killed) and when it is dropped (killed at once).
+- **A process stopped or dropped ends**: stopped, it has two seconds to end by itself once its input is closed, then is killed; dropped, it is killed at once.
+- **Nothing outlives its sandbox.** What a process left running may stay until the sandbox is stopped. Where sandboxes can't be stopped (`Capabilities::stops` is off: this machine), it ends with the process, for nothing else would end it.
 - **A `Command` is no shell's**: arguments go as they are. Its variables may be secrets: `Debug` never prints their values.
 - Errors say what failed in no provider's terms (`NoProgram`, `Gone`, `TooLarge`…); `Failed` is what the provider said, for the user.
 
