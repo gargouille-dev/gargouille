@@ -1,0 +1,33 @@
+[package]
+name = "gargouille-sandbox-openshell"
+description = "Sessions in sandboxes an OpenShell gateway runs, on a computer or in a cluster."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gargouille-sandbox.workspace = true
+# The gateway's protocol, gRPC: `src/protocol`, generated and committed.
+prost.workspace = true
+prost-types.workspace = true
+# The gateway's version against the oldest one spoken to.
+semver.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[dev-dependencies]
+# Generating `src/protocol` again, to compare (`tests/protocol.rs`).
+protox.workspace = true
+tempfile.workspace = true
+tonic-prost-build.workspace = true
+# A gateway in the tests' own process.
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio-stream = { workspace = true, features = ["net"] }
+tonic = { workspace = true, features = ["router", "server"] }
+
+[lints]
+workspace = true

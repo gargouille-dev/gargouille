@@ -26,4 +26,4 @@ disallowed-methods = [
 ]
 
 # Names of products, not code: written as their makers do, without backticks.
-doc-valid-idents = ["OpenAI", "OpenRouter", "LiteLLM", "vLLM", ".."]
+doc-valid-idents = ["OpenAI", "OpenRouter", "OpenShell", "LiteLLM", "vLLM", ".."]
