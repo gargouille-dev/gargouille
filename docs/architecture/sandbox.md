@@ -39,7 +39,7 @@ The app gives it to the engine (`EngineOptions::host`).
 
 Sandboxes of an [OpenShell](https://github.com/ai-openshell/openshell) gateway, which runs them with Podman on a computer or in a Kubernetes cluster. The gateway is there already: it is neither installed nor started. For now this crate only connects to one.
 
-- **Connecting** happens at the first call, and again by itself once lost. A gateway out of reach, one that refuses the sign-in and one older than 0.1.15 are each said in words. Signing in is with a certificate (a local gateway's way) or a token, which is sent over `https` only, or to this computer. A call has a minute to be answered, but for those that last (creating a sandbox may fetch its image, stopping one ends what runs there).
+- **Connecting** happens at the first call, and again by itself once lost. A gateway out of reach, one that refuses the sign-in and one older than 0.1.15 are each said in words. Signing in is with a certificate (a local gateway's way) or a token. It is spoken to over `https` only, or on this computer. A call has a minute to be answered, but for those that last (creating a sandbox may fetch its image, stopping one ends what runs there).
 
 ### Its protocol
 

@@ -109,8 +109,9 @@ impl Gateway {
         let endpoint = self
             .endpoint()
             .map_err(|error| self.failed(&format!("can't be connected to: {}", cause(&error))))?;
-        if token.is_some() && !is_private(endpoint.uri()) {
-            return Err(self.failed("is not given the token, which anyone on the way could read: it needs https"));
+        // However the user signs in: what a session does goes there, and its secrets.
+        if !is_private(endpoint.uri()) {
+            return Err(self.failed("is not spoken to in the clear, for anyone on the way to read: it needs https"));
         }
         let caller = Caller {
             token,
@@ -189,7 +190,9 @@ fn cause(error: &dyn std::error::Error) -> String {
 fn is_private(address: &Uri) -> bool {
     let host = address.host().unwrap_or_default();
     let number = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>();
-    address.scheme_str() == Some("https") || host == "localhost" || number.is_ok_and(|number| number.is_loopback())
+    address.scheme_str() == Some("https")
+        || host.eq_ignore_ascii_case("localhost")
+        || number.is_ok_and(|number| number.is_loopback())
 }
 
 /// The token of `sign_in`, if that is how, as a call brings it.
@@ -304,16 +307,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_token_is_not_sent_for_others_to_read() {
-        let options = |address: &str| GatewayOptions {
-            address: address.to_owned(),
-            authority: None,
-            sign_in: SignIn::Token("hidden".to_owned()),
+    async fn nothing_is_sent_for_others_to_read() {
+        let certificate = SignIn::Certificate {
+            certificate: String::new(),
+            key: String::new(),
         };
-        let said = said(options("http://gateway.example.com:17670")).await;
-        assert!(said.ends_with("it needs https"), "{said}");
+        for sign_in in [SignIn::Token("hidden".to_owned()), certificate, SignIn::Anonymous] {
+            let options = GatewayOptions {
+                address: "http://gateway.example.com:17670".to_owned(),
+                authority: None,
+                sign_in,
+            };
+            let said = said(options).await;
+            assert!(said.ends_with("it needs https"), "{said}");
+        }
         for (address, private) in [
             ("https://gateway.example.com", true),
+            ("HTTPS://Gateway.Example.com", true),
+            ("HTTP://LocalHost:1", true),
+            ("HTTP://Gateway.Example.com", false),
             ("http://127.0.0.1:1", true),
             ("http://[::1]:1", true),
             ("http://localhost:1", true),
@@ -336,6 +348,27 @@ mod tests {
         let refused = connected.expect("it is given up").map(drop);
         let said = refused.expect_err("it says nothing").to_string();
         assert!(said.ends_with(" does not answer"), "{said}");
+    }
+
+    /// It is given up here: nothing there reads how long it had.
+    #[tokio::test]
+    async fn a_server_that_ignores_how_long_it_has_is_given_up() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let address = format!("http://{}", listener.local_addr().expect("its own"));
+        let held = tokio::spawn(async move { listener.accept().await.map(|(stream, _)| stream) });
+        let gateway = Gateway {
+            patience: Duration::from_millis(50),
+            ..Gateway::new(GatewayOptions {
+                address,
+                authority: None,
+                sign_in: SignIn::Anonymous,
+            })
+        };
+        let connected = tokio::time::timeout(Duration::from_secs(5), gateway.calls()).await;
+        let refused = connected.expect("it is given up").map(drop);
+        let said = refused.expect_err("it says nothing").to_string();
+        assert!(said.ends_with(" does not answer"), "{said}");
+        assert!(held.await.expect("it took the connection").is_ok());
     }
 
     #[test]
