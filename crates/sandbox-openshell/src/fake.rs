@@ -46,6 +46,8 @@ struct State {
     coming: HashMap<String, Vec<SandboxStatus>>,
     /// What every command run says.
     says: Vec<Result<ExecSandboxEvent, Status>>,
+    /// A command goes on once it said that.
+    never_ends: bool,
     /// The last command run.
     ran: Option<ExecSandboxRequest>,
     /// A command reads all it is given before it says anything.
@@ -130,6 +132,11 @@ impl FakeGateway {
     pub(crate) fn says(&self, events: Vec<Result<Payload, Status>>) {
         let event = |payload| ExecSandboxEvent { payload: Some(payload) };
         lock(&self.state).says = events.into_iter().map(|said| said.map(event)).collect();
+    }
+
+    /// From now on, a command goes on once it said what it says.
+    pub(crate) fn never_ends(&self) {
+        lock(&self.state).never_ends = true;
     }
 
     /// The last command run, as asked for.
@@ -361,7 +368,14 @@ impl OpenShell for Service {
         state.ran = Some(start.clone());
         let sandbox = state.sandboxes.get(&start.sandbox);
         match sandbox.map(Sandbox::phase) {
-            Some(SandboxPhase::Ready) => Ok(Response::new(Box::pin(tokio_stream::iter(state.says.clone())))),
+            Some(SandboxPhase::Ready) => {
+                let says = tokio_stream::iter(state.says.clone());
+                Ok(Response::new(if state.never_ends {
+                    Box::pin(futures::StreamExt::chain(says, futures::stream::pending()))
+                } else {
+                    Box::pin(says)
+                }))
+            }
             Some(_) => Err(Status::failed_precondition("sandbox is not ready")),
             None => Err(Status::not_found("sandbox not found")),
         }

@@ -19,14 +19,15 @@ pub(crate) const WORKDIR: &str = "/sandbox";
 
 /// Runs the program after `$1`, its directory, once it said with an empty line that it is there: the
 /// gateway tells one that is not only by 127, which a program may end with too. It is looked for as
-/// `exec` does, which knows no word of the shell's own (`export`), as `command -v` would.
+/// `exec` does, which knows no word of the shell's own (`export`), as `command -v` would: in `PATH`'s
+/// folders as they are written, an empty one being the current one.
 const LAUNCH: &str = r#"cd -- "$1" || exit 126
 shift
 program() { [ -f "$1" ] && [ -x "$1" ]; }
 found() {
     case $1 in */*) program "$1"; return ;; esac
-    IFS=:
-    for folder in $PATH; do program "$folder/$1" && return; done
+    IFS=: && set -f && folders=$PATH:
+    for folder in $folders; do program "${folder:-.}/$1" && return; done
     return 1
 }
 (found "$1") || exit 127
@@ -189,7 +190,7 @@ impl Sandbox for OpenShellSandbox {
             let parts = std::iter::once((WRITE, first)).chain(rest.chunks(PART).map(|part| (APPEND, part)));
             for (script, part) in parts {
                 let part = io::Cursor::new(part.to_vec());
-                match self.run(script, &[&path], part).await?.finished(0).await? {
+                match self.run(script, &[&path], part).await?.finished(1).await? {
                     Finished { code: Some(0), .. } => {}
                     Finished { stderr, .. } => return Err(failed(&path, io::Error::other(said(&stderr)))),
                 }
@@ -376,6 +377,45 @@ mod tests {
             assert_eq!(ended, Some(code), "{program}");
             assert_eq!(said == "\n", code == 0, "{program}: {said:?}");
         }
+    }
+
+    /// A folder named as a pattern is no other folder, and an empty one is the current one.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_is_looked_for_as_it_is_run() {
+        let folder = tempfile::tempdir().expect("a folder");
+        std::fs::create_dir(folder.path().join("tools")).expect("it is made");
+        let tool = folder.path().join("tools/tool");
+        std::fs::write(&tool, "#!/bin/sh\n").expect("it is made");
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&tool, executable).expect("it may run");
+        let root = folder.path().to_str().expect("it is text");
+        let tools = format!("{root}/tools");
+        for (path, dir, code) in [
+            (format!("{root}/t*"), "/", 127),
+            (format!("/none:{tools}"), "/", 0),
+            (":/none".to_owned(), tools.as_str(), 0),
+            ("/none::/none".to_owned(), &tools, 0),
+            ("/none:".to_owned(), &tools, 0),
+            ("/none".to_owned(), &tools, 127),
+        ] {
+            let script = format!("PATH='{path}'\n{LAUNCH}");
+            let (ended, said) = run_here(&script, &[dir, "tool"]);
+            assert_eq!((ended, said == "\n"), (Some(code), code == 0), "{path} in {dir}");
+        }
+    }
+
+    /// As a device, or a file that grows, whose size tells nothing.
+    #[tokio::test]
+    async fn a_file_that_never_ends_is_not_read_to_its_end() {
+        let gateway = FakeGateway::start().await;
+        let sandbox = made(&gateway).await;
+        gateway.says(vec![out("12345")]);
+        gateway.never_ends();
+        let read = sandbox.read(Path::new("file"), 4);
+        let read = tokio::time::timeout(Duration::from_secs(5), read).await;
+        let read = read.expect("it is not waited for");
+        assert!(matches!(read, Err(Error::TooLarge { limit: 4, .. })), "{read:?}");
     }
 
     #[cfg(unix)]

@@ -145,8 +145,9 @@ impl SandboxProvider for OpenShellProvider {
             let template = self.templates.get(name);
             let template = template.ok_or_else(|| Error::Failed(format!("there is no sandbox template {name}")))?;
             let id = new_id()?;
+            // Before anything is made: a gateway that is away has nothing to be tidied up.
+            let mut calls = self.workspace.gateway.calls().await?;
             let made = async {
-                let mut calls = self.workspace.gateway.calls().await?;
                 let request = self.request(&id, template, &spec.labels);
                 let asked = calls.create_sandbox(request).await;
                 asked.map_err(|status| self.workspace.failed(&id, &status))?;
@@ -484,6 +485,17 @@ mod tests {
         );
         let id = SandboxId::new(gateway.created().remove(0).name);
         assert!(matches!(provider.attach(&id).await, Err(Error::Gone(_))), "it is left");
+    }
+
+    #[tokio::test]
+    async fn a_gateway_that_refuses_us_is_asked_once() {
+        let gateway = FakeGateway::start().await;
+        gateway.set_version("0.1.12");
+        assert!(
+            provider(&gateway).create(&from("small")).await.is_err(),
+            "it is too old"
+        );
+        assert_eq!(gateway.asked_for_health(), 1);
     }
 
     #[tokio::test]

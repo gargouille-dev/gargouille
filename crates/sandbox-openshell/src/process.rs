@@ -96,18 +96,30 @@ pub(crate) struct Finished {
 }
 
 impl Received {
-    /// Waits for a command of ours to end, keeping `limit` bytes of its output and what a pipe holds
-    /// of its errors. Both are read together, and beyond that dropped: neither holds it back.
+    /// Waits for a command of ours to end, keeping its output, and what a pipe holds of its errors.
+    /// Both are read together: neither holds it back. One that says `limit` bytes is ended there, its
+    /// code not known.
     pub(crate) async fn finished(mut self, limit: u64) -> Result<Finished> {
-        let (stdout, stderr, exit) = tokio::join!(
-            kept(self.stdout, limit),
-            kept(self.stderr, PIPE as u64),
-            self.end.wait()
-        );
-        Ok(Finished {
-            code: exit?.code,
-            stdout,
-            stderr,
+        let output = async {
+            let stdout = kept(self.stdout, limit).await;
+            if stdout.len() as u64 == limit {
+                Err(stdout)
+            } else {
+                Ok(stdout)
+            }
+        };
+        let end = async { Ok(tokio::join!(kept(self.stderr, PIPE as u64), self.end.wait())) };
+        Ok(match tokio::try_join!(output, end) {
+            Ok((stdout, (stderr, exit))) => Finished {
+                code: exit?.code,
+                stdout,
+                stderr,
+            },
+            Err(stdout) => Finished {
+                code: None,
+                stdout,
+                stderr: Vec::new(),
+            },
         })
     }
 }
