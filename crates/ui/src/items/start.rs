@@ -283,6 +283,7 @@ pub struct ConversationStart {
     id: ElementId,
     label: SharedString,
     composer: Composer,
+    above: Option<AnyElement>,
     context_label: Option<SharedString>,
     context: Vec<AnyElement>,
     settings_label: Option<SharedString>,
@@ -298,12 +299,21 @@ impl ConversationStart {
             id: id.into(),
             label: label.into(),
             composer,
+            above: None,
             context_label: None,
             context: Vec::new(),
             settings_label: None,
             settings: Vec::new(),
             suggestions: Vec::new(),
         }
+    }
+
+    /// Something above it all, at the composer's width: how the last start ended
+    /// ([`StepsCard`](crate::StepsCard)).
+    #[must_use]
+    pub fn above(mut self, element: impl IntoElement) -> Self {
+        self.above = Some(element.into_any_element());
+        self
     }
 
     /// What says the chips are what the agent reads ("Claude reads"), before them.
@@ -396,6 +406,7 @@ impl RenderOnce for ConversationStart {
                     .flex()
                     .flex_col()
                     .gap(Space::Sm)
+                    .children(self.above)
                     .children(context)
                     .child(self.composer.min_lines_or(3))
                     .children(settings)

@@ -86,6 +86,15 @@ pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode)
         }
         cx.run_until_parked();
     }
+    for _ in 0..crate::stories::tabs(story.name) {
+        // Drawn since the focus last moved, as for a hand.
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.dispatch_keystroke(gpui_kit::Keystroke::parse("tab")?, cx);
+            anyhow::Ok(())
+        })??;
+        cx.run_until_parked();
+    }
     if moving {
         cx.advance_clock(crate::stories::MOVING_FOR);
         cx.run_until_parked();

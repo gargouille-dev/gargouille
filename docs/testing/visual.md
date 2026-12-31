@@ -14,7 +14,8 @@ What makes an image reproducible:
 - **The rest:** the versions in `Cargo.lock`, no motion (but for the `-moving` stories
   `stories::moving` names: motion on, captured `stories::MOVING_FOR` after they open, on the
   test's clock), the story's fixed size, and the pointer outside the window, unless `stories::pointer` rests it on an element of the story (by
-  its id) to show what hover shows.
+  its id) to show what hover shows; Tab pressed first for the stories `stories::tabs` names, to show
+  what the keyboard focuses.
 
 The comparison allows a difference of 2 per colour channel, and up to 16 pixels beyond it
 (`TOLERANCE` in `visual.rs`). On a mismatch, the rendered image goes to

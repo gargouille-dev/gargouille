@@ -23,6 +23,7 @@ mod settings;
 mod source;
 mod stack;
 mod start;
+mod steps_card;
 mod subagents;
 mod trace;
 mod turn;
@@ -55,6 +56,7 @@ pub use stack::{
     StackBar, StackBody, StackEntry, StackStrip, StackStripLabels, StackTarget, StackedProgress, StackedStatus,
 };
 pub use start::{ConversationStart, SessionSetting};
+pub use steps_card::{CardStep, StepsCard};
 pub use subagents::{PlanBar, SubagentList, SubagentRow};
 pub use trace::{LineStatus, Marker, Questionnaire, Trace, TraceLine};
 pub use turn::{Confirmation, Plan, tool_icon};
