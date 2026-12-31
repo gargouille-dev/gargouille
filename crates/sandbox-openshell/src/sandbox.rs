@@ -45,6 +45,12 @@ const TOO_LARGE: i32 = 102;
 
 /// Writes what it is given as file `$1`.
 const WRITE: &str = r#"mkdir -p -- "${1%/*}/" && exec cat > "$1""#;
+/// Adds what it is given to file `$1`.
+const APPEND: &str = r#"exec cat >> "$1""#;
+
+/// The most a command of ours is given. The gateway holds nobody back: a command that has not read
+/// some 4 MiB (0.1.15) of what it was sent is ended, with 74 and no word.
+const PART: usize = 2 * 1024 * 1024;
 
 /// A sandbox of a gateway.
 #[derive(Debug)]
@@ -175,14 +181,20 @@ impl Sandbox for OpenShellSandbox {
         })
     }
 
+    /// Part after part, each once the one before is there.
     fn write<'a>(&'a self, path: &'a Path, content: &'a [u8]) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let path = Self::inside(path)?;
-            let content = io::Cursor::new(content.to_vec());
-            match self.run(WRITE, &[&path], content).await?.finished(0).await? {
-                Finished { code: Some(0), .. } => Ok(()),
-                Finished { stderr, .. } => Err(failed(&path, io::Error::other(said(&stderr)))),
+            let (first, rest) = content.split_at(content.len().min(PART));
+            let parts = std::iter::once((WRITE, first)).chain(rest.chunks(PART).map(|part| (APPEND, part)));
+            for (script, part) in parts {
+                let part = io::Cursor::new(part.to_vec());
+                match self.run(script, &[&path], part).await?.finished(0).await? {
+                    Finished { code: Some(0), .. } => {}
+                    Finished { stderr, .. } => return Err(failed(&path, io::Error::other(said(&stderr)))),
+                }
             }
+            Ok(())
         })
     }
 }
@@ -316,6 +328,26 @@ mod tests {
         assert!(matches!(read, Ok(Err(Error::File { .. }))), "it waits forever");
         let written = tokio::time::timeout(patience, sandbox.write(path, b"")).await;
         assert!(matches!(written, Ok(Err(Error::File { .. }))), "it waits forever");
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_by_parts_the_gateway_can_hold() {
+        let gateway = FakeGateway::start().await;
+        let sandbox = made(&gateway).await;
+        gateway.says(vec![exit(0)]);
+        gateway.reads_first();
+        for size in [0, 5, PART, 2 * PART + 5] {
+            let content: Vec<u8> = (0..=250).cycle().take(size).collect();
+            let written = sandbox.write(Path::new("file"), &content).await;
+            written.expect("it is written");
+            let given = gateway.given();
+            assert!(given.iter().all(|(_, part)| part.len() <= PART));
+            let scripts: Vec<&str> = given.iter().map(|(ran, _)| ran.command[2].as_str()).collect();
+            assert_eq!(scripts[0], WRITE);
+            assert!(scripts[1..].iter().all(|&script| script == APPEND), "{scripts:?}");
+            let parts: Vec<u8> = given.into_iter().flat_map(|(_, part)| part).collect();
+            assert!(parts == content, "{} bytes of {size}", parts.len());
+        }
     }
 
     /// Runs `script` on this machine, as a sandbox would: its exit code, and what it says.

@@ -48,6 +48,10 @@ struct State {
     says: Vec<Result<ExecSandboxEvent, Status>>,
     /// The last command run.
     ran: Option<ExecSandboxRequest>,
+    /// A command reads all it is given before it says anything.
+    reads_first: bool,
+    /// The commands that did, with what they read.
+    given: Vec<(ExecSandboxRequest, Vec<u8>)>,
 }
 
 impl State {
@@ -131,6 +135,16 @@ impl FakeGateway {
     /// The last command run, as asked for.
     pub(crate) fn ran(&self) -> Option<ExecSandboxRequest> {
         lock(&self.state).ran.clone()
+    }
+
+    /// Every command reads all it is given from now on, before it says anything.
+    pub(crate) fn reads_first(&self) {
+        lock(&self.state).reads_first = true;
+    }
+
+    /// The commands that read all they were given since last asked, with what that was.
+    pub(crate) fn given(&self) -> Vec<(ExecSandboxRequest, Vec<u8>)> {
+        std::mem::take(&mut lock(&self.state).given)
     }
 
     /// The sandboxes asked for, those destroyed since too.
@@ -334,6 +348,15 @@ impl OpenShell for Service {
         let Some(input::Payload::Start(start)) = input.message().await?.and_then(|input| input.payload) else {
             return Err(Status::invalid_argument("first message must be a start payload"));
         };
+        if lock(&self.0).reads_first {
+            let mut read = Vec::new();
+            while let Some(input) = input.message().await? {
+                if let Some(input::Payload::Stdin(stdin)) = input.payload {
+                    read.extend_from_slice(&stdin);
+                }
+            }
+            lock(&self.0).given.push((start.clone(), read));
+        }
         let mut state = lock(&self.0);
         state.ran = Some(start.clone());
         let sandbox = state.sandboxes.get(&start.sandbox);
