@@ -9,17 +9,23 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+futures.workspace = true
 gargouille-sandbox.workspace = true
+# The names of new sandboxes.
+getrandom.workspace = true
 # The gateway's protocol, gRPC: `src/protocol`, generated and committed.
 prost.workspace = true
 prost-types.workspace = true
 # The gateway's version against the oldest one spoken to.
 semver.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["io-util", "rt", "sync", "time"] }
+# What a command is given, as the stream of messages of a call.
+tokio-util = { workspace = true, features = ["io"] }
 tonic.workspace = true
 tonic-prost.workspace = true
 
 [dev-dependencies]
+gargouille-sandbox = { workspace = true, features = ["test-support"] }
 # Generating `src/protocol` again, to compare (`tests/protocol.rs`).
 protox.workspace = true
 tempfile.workspace = true

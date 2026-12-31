@@ -37,9 +37,44 @@ The app gives it to the engine (`EngineOptions::host`).
 
 ## OpenShell (`gargouille-sandbox-openshell`)
 
-Sandboxes of an [OpenShell](https://github.com/ai-openshell/openshell) gateway, which runs them with Podman on a computer or in a Kubernetes cluster. The gateway is there already: it is neither installed nor started. For now this crate only connects to one.
+Sandboxes of an [OpenShell](https://github.com/ai-openshell/openshell) gateway, which runs them with Podman on a computer or in a Kubernetes cluster. The gateway is there already: it is neither installed nor started. The app does not use this crate yet.
 
 - **Connecting** happens at the first call, and again by itself once lost. A gateway out of reach, one that refuses the sign-in and one older than 0.1.15 are each said in words. Signing in is with a certificate (a local gateway's way) or a token. It is spoken to over `https` only, or on this computer. A call has a minute to be answered, but for those that last (creating a sandbox may fetch its image, stopping one ends what runs there).
+- **One provider is one gateway**, with its templates by name: an image, CPUs and memory (4 and 8 GiB unless said). `SandboxSpec::template` chooses one.
+- **A sandbox is asked for whole**, its policy too: without one, the gateway would take the image's own. It carries the label `made-by=gargouille`, so that the user's other sandboxes at the same gateway are never listed.
+- **An image** needs `/bin/sh`, `cat`, `mkdir`, `sleep`, `wc`, and the folder `/sandbox`, of a user that is not root. One that declares a volume (`VOLUME`) is refused, unless it is `/sandbox` itself (0.1.15-pre.5, Podman). `bash` is not needed.
+- **`HOME` is `/sandbox`** for every program, whatever the image says, unless the command says otherwise: only `/sandbox`, `/tmp` and `/dev/shm` can be written to, and only `/sandbox` is kept when the sandbox is stopped, so an agent finds its sessions again.
+- **Everything inside is a command**, over one call each (`ExecSandboxInteractive`), files too. A small script says that the program is there before it becomes the program, so that one that is not is told apart from one that ends with 127.
+- **A program is ended by cutting its call**: the gateway kills it, with the processes of its group, even one that ignores `SIGTERM`. A process it put in a group of its own, or left behind when it ended, stays until the sandbox is stopped, which ends everything.
+- **Its limits**: a variable's value holds no line break and 32 KiB at most. A command's end is known once its outputs are closed: what it left running with them holds its end back. A file written is not replaced at once: given up midway, it may hold a part, as on this machine.
+- **It holds nobody back**: a program that leaves some 4 MiB of its input unread is ended, with 74 and no word (0.1.15). So a file is written by parts, each once the one before is there. What is large goes as a file, never to a program that may read it slowly.
+- **Starting and stopping** work from whatever state a sandbox is in: one that is on its way is waited for first. A gateway that restarts ends what runs and may leave its sandboxes failed; `start` brings them back, their files kept. Nothing here suspends a sandbox. One suspended by someone else is started afresh: its files are kept, what it held in memory is not.
+
+### Its network is open
+
+`Capabilities::egress_enforced` is off. OpenShell refuses all that no rule allows, and has no rule for "everything"; the widest one it takes leaves closed:
+
+| Closed | Why |
+|---|---|
+| Names of one or two labels (`pypi.org`, `github.com`), unless in `OpenShellOptions::names` | It resolves only the names its rules hold, and refuses `*.org` |
+| Ports but 22, 80, 443, 3000, 4000, 5000, 8000, 8080, 8443, 9000, 9418 and 11434 | A rule lists its ports, and each connection takes about 8 ms more for a thousand |
+| UDP | It carries TCP only |
+| The gateway's loopback, link-local addresses, ports 2379, 2380, 6443, 10250 and 10255 | No rule can open them |
+
+Private addresses are open, by number or by name. TLS is not read on the way: a server whose certificate comes from a private authority needs it in the gateway's `additional_ca_bundle`, which sandboxes then trust.
+
+### Its tests
+
+The conformance suite needs a real gateway, and says so where there is none, as in CI. With `openshelld` running on this computer, signed in to as OpenShell's own command line is:
+
+```sh
+export GARGOUILLE_OPENSHELL_GATEWAY=https://127.0.0.1:17670
+export GARGOUILLE_OPENSHELL_CERTIFICATES=~/.config/openshell/gateways/openshell/mtls
+export GARGOUILLE_OPENSHELL_IMAGE=an/image:1
+cargo test -p gargouille-sandbox-openshell --test gateway -- --test-threads 2
+```
+
+What needs no gateway (what is asked of it, its refusals, the streams) is tested against a fake one, in the tests' own process.
 
 ### Its protocol
 
