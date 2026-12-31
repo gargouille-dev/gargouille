@@ -56,14 +56,14 @@ pub use gpui_kit::component::select::{SelectEvent, SelectGroup, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
     AgentState, AgentStatus, Attached, AttachmentChip, Author, BackgroundTask, BackgroundTasks, Brief, BriefFailed,
-    BriefOff, CheckRow, CheckState, ChecksStatus, ChipFoldLabels, Comment, CommentCount, CommentEditor,
+    BriefOff, CardStep, CheckRow, CheckState, ChecksStatus, ChipFoldLabels, Comment, CommentCount, CommentEditor,
     CommentEditorEvent, CommentEditorState, Composer, ComposerChip, ComposerEvent, ComposerState, ComposerStatus,
     ConfigMenu, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, ConversationStart, ItemCard,
     ItemChip, ItemHeader, ItemIcon, ItemMark, ItemRow, LabelTag, LineStatus, LinkedItem, LinkedItems, Marker, MergeBox,
     Message, PendingBrief, Person, Plan, PlanBar, PlanCard, Prompt, QuestionEvent, QuestionForm, QuestionFormState,
     QuestionLabels, Questionnaire, RelativeTime, ReviewState, Reviewer, Segment, SessionRow, SessionSetting,
     SourceMark, StackBar, StackBody, StackEntry, StackStrip, StackStripLabels, StackTarget, StackedProgress,
-    StackedStatus, StateTag, SubagentList, SubagentRow, TimelineEvent, Trace, TraceLine, WhatWasWrong,
+    StackedStatus, StateTag, StepsCard, SubagentList, SubagentRow, TimelineEvent, Trace, TraceLine, WhatWasWrong,
     WhatWasWrongLabels, tool_icon,
 };
 pub use navigation::{

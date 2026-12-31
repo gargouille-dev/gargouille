@@ -44,7 +44,7 @@ mod search_list;
 mod session_setting;
 mod settings;
 mod stack;
-mod start_steps;
+mod steps_card;
 mod subagents;
 mod tokio_8870;
 mod tree;
@@ -243,6 +243,18 @@ pub fn pointer(name: &str) -> Option<Pointer> {
         .find_map(|(story, pointer)| (*story == name).then_some(*pointer))
 }
 
+/// The stories drawn after Tab was pressed, and how many times: what the keyboard focuses shows
+/// as it does for a user.
+const TABS: &[(&str, usize)] = &[("steps-card-focused", 1), ("steps-card-action-focused", 2)];
+
+/// How many times Tab is pressed before the story `name` is captured.
+#[must_use]
+pub fn tabs(name: &str) -> usize {
+    TABS.iter()
+        .find_map(|(story, times)| (*story == name).then_some(*times))
+        .unwrap_or(0)
+}
+
 /// The stories drawn with motion on ([`App::reduce_motion`] off), [`MOVING_FOR`] after they
 /// open: a spinner turned. Every other story is drawn with reduced motion: what moves holds still,
 /// a transition at its end. Each draws what the story named without `-moving` does, so the two
@@ -362,7 +374,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(search_list::stories());
     stories.extend(command_palette::stories());
     stories.extend(session_setting::stories());
-    stories.extend(start_steps::stories());
+    stories.extend(steps_card::stories());
     stories.extend(commit_picker::stories());
     stories.extend(finish_review::stories());
     stories.extend(review_diff::stories());
@@ -551,9 +563,13 @@ mod tests {
     }
 
     #[test]
-    fn every_pointer_is_on_a_story() {
+    fn every_pointer_and_key_is_on_a_story() {
         let names: Vec<&str> = stories().iter().map(|story| story.name).collect();
-        for (story, _) in POINTERS {
+        for story in POINTERS
+            .iter()
+            .map(|(story, _)| story)
+            .chain(TABS.iter().map(|(story, _)| story))
+        {
             assert!(names.contains(story), "no story {story}");
         }
     }
