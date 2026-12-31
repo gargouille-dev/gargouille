@@ -223,6 +223,19 @@ pub struct ListSandboxesRequest {
     pub parent: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DetachSandboxProviderRequest {
+    #[prost(message, optional, tag = "4")]
+    pub workspace_scope: ::core::option::Option<super::datamodel::v1::WorkspaceSelector>,
+    #[prost(string, tag = "1")]
+    pub sandbox: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub provider: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "3")]
+    pub expected_resource_version: u64,
+    #[prost(string, tag = "5")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeleteSandboxRequest {
     #[prost(message, optional, tag = "2")]
     pub workspace_scope: ::core::option::Option<super::datamodel::v1::WorkspaceSelector>,
@@ -279,6 +292,51 @@ pub struct ListSandboxesResponse {
     pub next_page_token: ::prost::alloc::string::String,
     #[prost(message, optional, tag = "3")]
     pub parent: ::core::option::Option<SandboxParent>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct DetachSandboxProviderResponse {
+    #[prost(message, optional, tag = "1")]
+    pub sandbox: ::core::option::Option<Sandbox>,
+    #[prost(bool, tag = "2")]
+    pub detached: bool,
+    #[prost(message, optional, tag = "3")]
+    pub receipt: ::core::option::Option<ProviderMutationReceipt>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProviderDesiredIdentity {
+    #[prost(string, tag = "1")]
+    pub sandbox_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub sandbox: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub attachment_epoch: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub provider_id: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "5")]
+    pub provider_resource_version: u64,
+    #[prost(uint64, tag = "6")]
+    pub provider_env_revision: u64,
+    #[prost(uint64, tag = "7")]
+    pub config_revision: u64,
+    #[prost(string, tag = "8")]
+    pub policy_hash: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProviderMutationReceipt {
+    #[prost(string, tag = "1")]
+    pub receipt_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub mutation_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub provider: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub workspace: ::prost::alloc::string::String,
+    #[prost(enumeration = "ProviderMutationKind", tag = "5")]
+    pub kind: i32,
+    #[prost(message, optional, tag = "6")]
+    pub desired: ::core::option::Option<ProviderDesiredIdentity>,
+    #[prost(message, optional, tag = "107")]
+    pub persisted_time: ::core::option::Option<::prost_types::Timestamp>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeleteSandboxResponse {
@@ -451,6 +509,307 @@ pub struct SandboxLogLine {
 pub struct SandboxStreamWarning {
     #[prost(string, tag = "1")]
     pub message: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CreateProviderRequest {
+    #[prost(message, optional, tag = "2")]
+    pub workspace_scope: ::core::option::Option<super::datamodel::v1::WorkspaceSelector>,
+    #[prost(message, optional, tag = "1")]
+    pub provider: ::core::option::Option<super::datamodel::v1::Provider>,
+    #[prost(string, tag = "3")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListProvidersRequest {
+    #[prost(message, optional, tag = "3")]
+    pub workspace_scope: ::core::option::Option<super::datamodel::v1::WorkspaceSelector>,
+    #[prost(int32, tag = "1")]
+    pub page_size: i32,
+    #[prost(string, tag = "2")]
+    pub page_token: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub label_selector: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct UpdateProviderRequest {
+    #[prost(message, optional, tag = "3")]
+    pub workspace_scope: ::core::option::Option<super::datamodel::v1::WorkspaceSelector>,
+    #[prost(message, optional, tag = "1")]
+    pub provider: ::core::option::Option<super::datamodel::v1::Provider>,
+    #[prost(map = "string, message", tag = "102")]
+    pub credential_expiration_times: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        ::prost_types::Timestamp,
+    >,
+    #[prost(string, repeated, tag = "103")]
+    pub clear_credential_expiration_keys: ::prost::alloc::vec::Vec<
+        ::prost::alloc::string::String,
+    >,
+    #[prost(string, tag = "4")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeleteProviderRequest {
+    #[prost(message, optional, tag = "3")]
+    pub workspace_scope: ::core::option::Option<super::datamodel::v1::WorkspaceSelector>,
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(bool, tag = "4")]
+    pub allow_missing: bool,
+    #[prost(string, tag = "5")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ProviderResponse {
+    #[prost(message, optional, tag = "1")]
+    pub provider: ::core::option::Option<super::datamodel::v1::Provider>,
+    #[prost(message, repeated, tag = "2")]
+    pub target_receipts: ::prost::alloc::vec::Vec<ProviderMutationReceipt>,
+    #[prost(string, tag = "3")]
+    pub mutation_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListProvidersResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub providers: ::prost::alloc::vec::Vec<super::datamodel::v1::Provider>,
+    #[prost(string, tag = "2")]
+    pub next_page_token: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListProviderProfilesRequest {
+    #[prost(message, optional, tag = "3")]
+    pub workspace_scope: ::core::option::Option<super::datamodel::v1::WorkspaceSelector>,
+    #[prost(int32, tag = "1")]
+    pub page_size: i32,
+    #[prost(string, tag = "2")]
+    pub page_token: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ProviderProfileImportItem {
+    #[prost(message, optional, tag = "1")]
+    pub profile: ::core::option::Option<ProviderProfile>,
+    #[prost(string, tag = "2")]
+    pub source: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProviderProfileDiagnostic {
+    #[prost(string, tag = "1")]
+    pub source: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub profile_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub field: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub message: ::prost::alloc::string::String,
+    #[prost(string, tag = "5")]
+    pub severity: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProviderCredentialTokenGrantAudienceOverride {
+    #[prost(string, tag = "1")]
+    pub host: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "2")]
+    pub port: u32,
+    #[prost(string, tag = "3")]
+    pub path: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub audience: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "5")]
+    pub scopes: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProviderCredentialTokenGrantSubjectToken {
+    #[prost(string, tag = "1")]
+    pub source: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub credential: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub subject_token_type: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ProviderCredentialTokenGrant {
+    #[prost(string, tag = "1")]
+    pub token_endpoint: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub audience: ::prost::alloc::string::String,
+    #[prost(string, tag = "6")]
+    pub jwt_svid_audience: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "3")]
+    pub scopes: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(message, optional, tag = "104")]
+    pub cache_ttl: ::core::option::Option<::prost_types::Duration>,
+    #[prost(message, repeated, tag = "5")]
+    pub audience_overrides: ::prost::alloc::vec::Vec<
+        ProviderCredentialTokenGrantAudienceOverride,
+    >,
+    #[prost(string, tag = "7")]
+    pub client_assertion_type: ::prost::alloc::string::String,
+    #[prost(enumeration = "ProviderCredentialTokenGrantType", tag = "8")]
+    pub grant_type: i32,
+    #[prost(message, optional, tag = "9")]
+    pub subject_token: ::core::option::Option<ProviderCredentialTokenGrantSubjectToken>,
+    #[prost(string, tag = "10")]
+    pub requested_token_type: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ProviderProfileCredential {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub description: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "3")]
+    pub env_vars: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(bool, tag = "4")]
+    pub required: bool,
+    #[prost(string, tag = "5")]
+    pub auth_style: ::prost::alloc::string::String,
+    #[prost(string, tag = "6")]
+    pub header_name: ::prost::alloc::string::String,
+    #[prost(string, tag = "7")]
+    pub query_param: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "8")]
+    pub refresh: ::core::option::Option<ProviderCredentialRefresh>,
+    #[prost(string, tag = "9")]
+    pub path_template: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "10")]
+    pub token_grant: ::core::option::Option<ProviderCredentialTokenGrant>,
+    #[prost(string, repeated, tag = "11")]
+    pub token_grant_owners: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(bool, tag = "12")]
+    pub stable_placeholder: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProviderCredentialRefreshMaterial {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub description: ::prost::alloc::string::String,
+    #[prost(bool, tag = "3")]
+    pub required: bool,
+    #[prost(bool, tag = "4")]
+    pub secret: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProviderCredentialRefreshOutput {
+    #[prost(string, tag = "1")]
+    pub output: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub credential: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ProviderCredentialRefresh {
+    #[prost(enumeration = "ProviderCredentialRefreshStrategy", tag = "1")]
+    pub strategy: i32,
+    #[prost(string, tag = "2")]
+    pub token_url: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "3")]
+    pub scopes: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(message, optional, tag = "104")]
+    pub refresh_before: ::core::option::Option<::prost_types::Duration>,
+    #[prost(message, optional, tag = "105")]
+    pub max_lifetime: ::core::option::Option<::prost_types::Duration>,
+    #[prost(message, repeated, tag = "6")]
+    pub material: ::prost::alloc::vec::Vec<ProviderCredentialRefreshMaterial>,
+    #[prost(message, repeated, tag = "7")]
+    pub additional_outputs: ::prost::alloc::vec::Vec<ProviderCredentialRefreshOutput>,
+    #[prost(string, tag = "8")]
+    pub audience: ::prost::alloc::string::String,
+    #[prost(enumeration = "JwtBearerScopePlacement", tag = "9")]
+    pub scope_placement: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProviderProfileDiscovery {
+    #[prost(string, repeated, tag = "1")]
+    pub credentials: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ProviderProfile {
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub display_name: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub description: ::prost::alloc::string::String,
+    #[prost(enumeration = "ProviderProfileCategory", tag = "4")]
+    pub category: i32,
+    #[prost(message, repeated, tag = "5")]
+    pub credentials: ::prost::alloc::vec::Vec<ProviderProfileCredential>,
+    #[prost(message, repeated, tag = "6")]
+    pub endpoints: ::prost::alloc::vec::Vec<super::sandbox::v1::NetworkEndpoint>,
+    #[prost(message, repeated, tag = "7")]
+    pub binaries: ::prost::alloc::vec::Vec<super::sandbox::v1::NetworkBinary>,
+    #[prost(bool, tag = "8")]
+    pub inference_capable: bool,
+    #[prost(message, optional, tag = "9")]
+    pub discovery: ::core::option::Option<ProviderProfileDiscovery>,
+    #[prost(uint64, tag = "10")]
+    pub resource_version: u64,
+    #[prost(map = "string, string", tag = "11")]
+    pub annotations: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::string::String,
+    >,
+    #[prost(string, tag = "12")]
+    pub source: ::prost::alloc::string::String,
+    #[prost(string, tag = "13")]
+    pub scope: ::prost::alloc::string::String,
+    #[prost(message, repeated, tag = "14")]
+    pub files: ::prost::alloc::vec::Vec<ProviderProfileFile>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProviderProfileFile {
+    #[prost(string, tag = "1")]
+    pub path: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub content: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub env_var: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListProviderProfilesResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub profiles: ::prost::alloc::vec::Vec<ProviderProfile>,
+    #[prost(string, tag = "2")]
+    pub next_page_token: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ImportProviderProfilesRequest {
+    #[prost(message, optional, tag = "2")]
+    pub workspace_scope: ::core::option::Option<super::datamodel::v1::WorkspaceSelector>,
+    #[prost(message, repeated, tag = "1")]
+    pub profiles: ::prost::alloc::vec::Vec<ProviderProfileImportItem>,
+    #[prost(string, tag = "3")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ImportProviderProfilesResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub diagnostics: ::prost::alloc::vec::Vec<ProviderProfileDiagnostic>,
+    #[prost(message, repeated, tag = "2")]
+    pub profiles: ::prost::alloc::vec::Vec<ProviderProfile>,
+    #[prost(bool, tag = "3")]
+    pub imported: bool,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeleteProviderResponse {
+    #[prost(enumeration = "DeletionOutcome", tag = "2")]
+    pub outcome: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeleteProviderProfileRequest {
+    #[prost(message, optional, tag = "2")]
+    pub workspace_scope: ::core::option::Option<super::datamodel::v1::WorkspaceSelector>,
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    #[prost(bool, tag = "3")]
+    pub allow_missing: bool,
+    #[prost(string, tag = "4")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeleteProviderProfileResponse {
+    #[prost(enumeration = "DeletionOutcome", tag = "2")]
+    pub outcome: i32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SandboxConfigurationAdmission {
@@ -625,6 +984,41 @@ impl SandboxPhase {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
+pub enum ProviderMutationKind {
+    Unspecified = 0,
+    Attach = 1,
+    Detach = 2,
+    Update = 3,
+    Observe = 4,
+}
+impl ProviderMutationKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "PROVIDER_MUTATION_KIND_UNSPECIFIED",
+            Self::Attach => "PROVIDER_MUTATION_KIND_ATTACH",
+            Self::Detach => "PROVIDER_MUTATION_KIND_DETACH",
+            Self::Update => "PROVIDER_MUTATION_KIND_UPDATE",
+            Self::Observe => "PROVIDER_MUTATION_KIND_OBSERVE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PROVIDER_MUTATION_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "PROVIDER_MUTATION_KIND_ATTACH" => Some(Self::Attach),
+            "PROVIDER_MUTATION_KIND_DETACH" => Some(Self::Detach),
+            "PROVIDER_MUTATION_KIND_UPDATE" => Some(Self::Update),
+            "PROVIDER_MUTATION_KIND_OBSERVE" => Some(Self::Observe),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
 pub enum SandboxLogProvenance {
     Unspecified = 0,
     Live = 1,
@@ -650,6 +1044,185 @@ impl SandboxLogProvenance {
             "SANDBOX_LOG_PROVENANCE_RECOVERED_UNVERIFIED" => {
                 Some(Self::RecoveredUnverified)
             }
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ProviderCredentialTokenGrantType {
+    Unspecified = 0,
+    ClientCredentials = 1,
+    TokenExchange = 2,
+}
+impl ProviderCredentialTokenGrantType {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "PROVIDER_CREDENTIAL_TOKEN_GRANT_TYPE_UNSPECIFIED",
+            Self::ClientCredentials => {
+                "PROVIDER_CREDENTIAL_TOKEN_GRANT_TYPE_CLIENT_CREDENTIALS"
+            }
+            Self::TokenExchange => "PROVIDER_CREDENTIAL_TOKEN_GRANT_TYPE_TOKEN_EXCHANGE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PROVIDER_CREDENTIAL_TOKEN_GRANT_TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "PROVIDER_CREDENTIAL_TOKEN_GRANT_TYPE_CLIENT_CREDENTIALS" => {
+                Some(Self::ClientCredentials)
+            }
+            "PROVIDER_CREDENTIAL_TOKEN_GRANT_TYPE_TOKEN_EXCHANGE" => {
+                Some(Self::TokenExchange)
+            }
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ProviderCredentialRefreshStrategy {
+    Unspecified = 0,
+    Static = 1,
+    External = 2,
+    Oauth2RefreshToken = 3,
+    Oauth2ClientCredentials = 4,
+    GoogleServiceAccountJwt = 5,
+    AwsStsAssumeRole = 6,
+    GithubAppInstallation = 7,
+    Oauth2JwtBearer = 8,
+}
+impl ProviderCredentialRefreshStrategy {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_UNSPECIFIED",
+            Self::Static => "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_STATIC",
+            Self::External => "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_EXTERNAL",
+            Self::Oauth2RefreshToken => {
+                "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN"
+            }
+            Self::Oauth2ClientCredentials => {
+                "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_CLIENT_CREDENTIALS"
+            }
+            Self::GoogleServiceAccountJwt => {
+                "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GOOGLE_SERVICE_ACCOUNT_JWT"
+            }
+            Self::AwsStsAssumeRole => {
+                "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_AWS_STS_ASSUME_ROLE"
+            }
+            Self::GithubAppInstallation => {
+                "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION"
+            }
+            Self::Oauth2JwtBearer => {
+                "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_JWT_BEARER"
+            }
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_UNSPECIFIED" => Some(Self::Unspecified),
+            "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_STATIC" => Some(Self::Static),
+            "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_EXTERNAL" => Some(Self::External),
+            "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN" => {
+                Some(Self::Oauth2RefreshToken)
+            }
+            "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_CLIENT_CREDENTIALS" => {
+                Some(Self::Oauth2ClientCredentials)
+            }
+            "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GOOGLE_SERVICE_ACCOUNT_JWT" => {
+                Some(Self::GoogleServiceAccountJwt)
+            }
+            "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_AWS_STS_ASSUME_ROLE" => {
+                Some(Self::AwsStsAssumeRole)
+            }
+            "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION" => {
+                Some(Self::GithubAppInstallation)
+            }
+            "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_JWT_BEARER" => {
+                Some(Self::Oauth2JwtBearer)
+            }
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum JwtBearerScopePlacement {
+    Unspecified = 0,
+    Form = 1,
+    Jwt = 2,
+}
+impl JwtBearerScopePlacement {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "JWT_BEARER_SCOPE_PLACEMENT_UNSPECIFIED",
+            Self::Form => "JWT_BEARER_SCOPE_PLACEMENT_FORM",
+            Self::Jwt => "JWT_BEARER_SCOPE_PLACEMENT_JWT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "JWT_BEARER_SCOPE_PLACEMENT_UNSPECIFIED" => Some(Self::Unspecified),
+            "JWT_BEARER_SCOPE_PLACEMENT_FORM" => Some(Self::Form),
+            "JWT_BEARER_SCOPE_PLACEMENT_JWT" => Some(Self::Jwt),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ProviderProfileCategory {
+    Unspecified = 0,
+    Other = 1,
+    Inference = 2,
+    Agent = 3,
+    SourceControl = 4,
+    Messaging = 5,
+    Data = 6,
+    Knowledge = 7,
+}
+impl ProviderProfileCategory {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "PROVIDER_PROFILE_CATEGORY_UNSPECIFIED",
+            Self::Other => "PROVIDER_PROFILE_CATEGORY_OTHER",
+            Self::Inference => "PROVIDER_PROFILE_CATEGORY_INFERENCE",
+            Self::Agent => "PROVIDER_PROFILE_CATEGORY_AGENT",
+            Self::SourceControl => "PROVIDER_PROFILE_CATEGORY_SOURCE_CONTROL",
+            Self::Messaging => "PROVIDER_PROFILE_CATEGORY_MESSAGING",
+            Self::Data => "PROVIDER_PROFILE_CATEGORY_DATA",
+            Self::Knowledge => "PROVIDER_PROFILE_CATEGORY_KNOWLEDGE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PROVIDER_PROFILE_CATEGORY_UNSPECIFIED" => Some(Self::Unspecified),
+            "PROVIDER_PROFILE_CATEGORY_OTHER" => Some(Self::Other),
+            "PROVIDER_PROFILE_CATEGORY_INFERENCE" => Some(Self::Inference),
+            "PROVIDER_PROFILE_CATEGORY_AGENT" => Some(Self::Agent),
+            "PROVIDER_PROFILE_CATEGORY_SOURCE_CONTROL" => Some(Self::SourceControl),
+            "PROVIDER_PROFILE_CATEGORY_MESSAGING" => Some(Self::Messaging),
+            "PROVIDER_PROFILE_CATEGORY_DATA" => Some(Self::Data),
+            "PROVIDER_PROFILE_CATEGORY_KNOWLEDGE" => Some(Self::Knowledge),
             _ => None,
         }
     }
@@ -1119,6 +1692,32 @@ pub mod open_shell_client {
                 .insert(GrpcMethod::new("openshell.v1.OpenShell", "ListSandboxes"));
             self.inner.unary(req, path, codec).await
         }
+        pub async fn detach_sandbox_provider(
+            &mut self,
+            request: impl tonic::IntoRequest<super::DetachSandboxProviderRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DetachSandboxProviderResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/openshell.v1.OpenShell/DetachSandboxProvider",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("openshell.v1.OpenShell", "DetachSandboxProvider"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         pub async fn delete_sandbox(
             &mut self,
             request: impl tonic::IntoRequest<super::DeleteSandboxRequest>,
@@ -1217,6 +1816,180 @@ pub mod open_shell_client {
                 );
             self.inner.streaming(req, path, codec).await
         }
+        pub async fn create_provider(
+            &mut self,
+            request: impl tonic::IntoRequest<super::CreateProviderRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ProviderResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/openshell.v1.OpenShell/CreateProvider",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("openshell.v1.OpenShell", "CreateProvider"));
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn list_providers(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListProvidersRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListProvidersResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/openshell.v1.OpenShell/ListProviders",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("openshell.v1.OpenShell", "ListProviders"));
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn list_provider_profiles(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListProviderProfilesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListProviderProfilesResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/openshell.v1.OpenShell/ListProviderProfiles",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("openshell.v1.OpenShell", "ListProviderProfiles"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn import_provider_profiles(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ImportProviderProfilesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ImportProviderProfilesResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/openshell.v1.OpenShell/ImportProviderProfiles",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("openshell.v1.OpenShell", "ImportProviderProfiles"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn update_provider(
+            &mut self,
+            request: impl tonic::IntoRequest<super::UpdateProviderRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ProviderResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/openshell.v1.OpenShell/UpdateProvider",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("openshell.v1.OpenShell", "UpdateProvider"));
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn delete_provider(
+            &mut self,
+            request: impl tonic::IntoRequest<super::DeleteProviderRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteProviderResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/openshell.v1.OpenShell/DeleteProvider",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("openshell.v1.OpenShell", "DeleteProvider"));
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn delete_provider_profile(
+            &mut self,
+            request: impl tonic::IntoRequest<super::DeleteProviderProfileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteProviderProfileResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/openshell.v1.OpenShell/DeleteProviderProfile",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("openshell.v1.OpenShell", "DeleteProviderProfile"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         pub async fn watch_sandbox(
             &mut self,
             request: impl tonic::IntoRequest<super::WatchSandboxRequest>,
@@ -1277,6 +2050,13 @@ pub mod open_shell_server {
             tonic::Response<super::ListSandboxesResponse>,
             tonic::Status,
         >;
+        async fn detach_sandbox_provider(
+            &self,
+            request: tonic::Request<super::DetachSandboxProviderRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DetachSandboxProviderResponse>,
+            tonic::Status,
+        >;
         async fn delete_sandbox(
             &self,
             request: tonic::Request<super::DeleteSandboxRequest>,
@@ -1303,6 +2083,55 @@ pub mod open_shell_server {
             request: tonic::Request<tonic::Streaming<super::ExecSandboxInput>>,
         ) -> std::result::Result<
             tonic::Response<Self::ExecSandboxInteractiveStream>,
+            tonic::Status,
+        >;
+        async fn create_provider(
+            &self,
+            request: tonic::Request<super::CreateProviderRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ProviderResponse>,
+            tonic::Status,
+        >;
+        async fn list_providers(
+            &self,
+            request: tonic::Request<super::ListProvidersRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListProvidersResponse>,
+            tonic::Status,
+        >;
+        async fn list_provider_profiles(
+            &self,
+            request: tonic::Request<super::ListProviderProfilesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListProviderProfilesResponse>,
+            tonic::Status,
+        >;
+        async fn import_provider_profiles(
+            &self,
+            request: tonic::Request<super::ImportProviderProfilesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ImportProviderProfilesResponse>,
+            tonic::Status,
+        >;
+        async fn update_provider(
+            &self,
+            request: tonic::Request<super::UpdateProviderRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ProviderResponse>,
+            tonic::Status,
+        >;
+        async fn delete_provider(
+            &self,
+            request: tonic::Request<super::DeleteProviderRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteProviderResponse>,
+            tonic::Status,
+        >;
+        async fn delete_provider_profile(
+            &self,
+            request: tonic::Request<super::DeleteProviderProfileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteProviderProfileResponse>,
             tonic::Status,
         >;
         /// Server streaming response type for the WatchSandbox method.
@@ -1573,6 +2402,52 @@ pub mod open_shell_server {
                     };
                     Box::pin(fut)
                 }
+                "/openshell.v1.OpenShell/DetachSandboxProvider" => {
+                    #[allow(non_camel_case_types)]
+                    struct DetachSandboxProviderSvc<T: OpenShell>(pub Arc<T>);
+                    impl<
+                        T: OpenShell,
+                    > tonic::server::UnaryService<super::DetachSandboxProviderRequest>
+                    for DetachSandboxProviderSvc<T> {
+                        type Response = super::DetachSandboxProviderResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::DetachSandboxProviderRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OpenShell>::detach_sandbox_provider(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DetachSandboxProviderSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
                 "/openshell.v1.OpenShell/DeleteSandbox" => {
                     #[allow(non_camel_case_types)]
                     struct DeleteSandboxSvc<T: OpenShell>(pub Arc<T>);
@@ -1753,6 +2628,324 @@ pub mod open_shell_server {
                                 max_encoding_message_size,
                             );
                         let res = grpc.streaming(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/openshell.v1.OpenShell/CreateProvider" => {
+                    #[allow(non_camel_case_types)]
+                    struct CreateProviderSvc<T: OpenShell>(pub Arc<T>);
+                    impl<
+                        T: OpenShell,
+                    > tonic::server::UnaryService<super::CreateProviderRequest>
+                    for CreateProviderSvc<T> {
+                        type Response = super::ProviderResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::CreateProviderRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OpenShell>::create_provider(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = CreateProviderSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/openshell.v1.OpenShell/ListProviders" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListProvidersSvc<T: OpenShell>(pub Arc<T>);
+                    impl<
+                        T: OpenShell,
+                    > tonic::server::UnaryService<super::ListProvidersRequest>
+                    for ListProvidersSvc<T> {
+                        type Response = super::ListProvidersResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListProvidersRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OpenShell>::list_providers(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListProvidersSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/openshell.v1.OpenShell/ListProviderProfiles" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListProviderProfilesSvc<T: OpenShell>(pub Arc<T>);
+                    impl<
+                        T: OpenShell,
+                    > tonic::server::UnaryService<super::ListProviderProfilesRequest>
+                    for ListProviderProfilesSvc<T> {
+                        type Response = super::ListProviderProfilesResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListProviderProfilesRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OpenShell>::list_provider_profiles(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListProviderProfilesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/openshell.v1.OpenShell/ImportProviderProfiles" => {
+                    #[allow(non_camel_case_types)]
+                    struct ImportProviderProfilesSvc<T: OpenShell>(pub Arc<T>);
+                    impl<
+                        T: OpenShell,
+                    > tonic::server::UnaryService<super::ImportProviderProfilesRequest>
+                    for ImportProviderProfilesSvc<T> {
+                        type Response = super::ImportProviderProfilesResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ImportProviderProfilesRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OpenShell>::import_provider_profiles(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ImportProviderProfilesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/openshell.v1.OpenShell/UpdateProvider" => {
+                    #[allow(non_camel_case_types)]
+                    struct UpdateProviderSvc<T: OpenShell>(pub Arc<T>);
+                    impl<
+                        T: OpenShell,
+                    > tonic::server::UnaryService<super::UpdateProviderRequest>
+                    for UpdateProviderSvc<T> {
+                        type Response = super::ProviderResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::UpdateProviderRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OpenShell>::update_provider(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = UpdateProviderSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/openshell.v1.OpenShell/DeleteProvider" => {
+                    #[allow(non_camel_case_types)]
+                    struct DeleteProviderSvc<T: OpenShell>(pub Arc<T>);
+                    impl<
+                        T: OpenShell,
+                    > tonic::server::UnaryService<super::DeleteProviderRequest>
+                    for DeleteProviderSvc<T> {
+                        type Response = super::DeleteProviderResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::DeleteProviderRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OpenShell>::delete_provider(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DeleteProviderSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/openshell.v1.OpenShell/DeleteProviderProfile" => {
+                    #[allow(non_camel_case_types)]
+                    struct DeleteProviderProfileSvc<T: OpenShell>(pub Arc<T>);
+                    impl<
+                        T: OpenShell,
+                    > tonic::server::UnaryService<super::DeleteProviderProfileRequest>
+                    for DeleteProviderProfileSvc<T> {
+                        type Response = super::DeleteProviderProfileResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::DeleteProviderProfileRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OpenShell>::delete_provider_profile(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DeleteProviderProfileSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
                         Ok(res)
                     };
                     Box::pin(fut)

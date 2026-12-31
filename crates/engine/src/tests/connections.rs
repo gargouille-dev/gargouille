@@ -10,6 +10,8 @@ use futures::channel::oneshot;
 use futures::executor::block_on;
 use futures::future::BoxFuture;
 use gargouille_model::{Check, CheckStatus, FeedEntry, ItemKey, Reason, Section, Timestamp};
+use gargouille_sandbox::fake::FakeProvider;
+use gargouille_sandbox::{Forge, ForgeKind, SandboxProvider as _, SandboxSpec, Secret};
 use gargouille_source::{Error as SourceError, Poll, Scopes};
 
 use super::{
@@ -223,6 +225,58 @@ fn a_token_changed_is_the_one_used_from_then_on() {
 
     // Nothing to connect again: nothing happens.
     block_on(engine.token_changed("nowhere".into())).unwrap();
+}
+
+/// Each by its account: the token to write is the one to read until there is one.
+#[test]
+fn a_token_changed_or_removed_is_so_for_the_sandboxes_that_use_it() {
+    let dir = TempDir::new();
+    let provider = FakeProvider::default();
+    let keychain = Keychain::with("fake", "first");
+    let engine = Engine::start(EngineOptions {
+        sources: sources(&[FAKE]),
+        tokens: Arc::clone(&keychain) as Arc<dyn TokenStore>,
+        host: Arc::new(provider.clone()),
+        ..scripted_options(&dir, &Arc::default())
+    })
+    .unwrap();
+    let using = |name: &str| {
+        let forge = Forge {
+            kind: ForgeKind::GitHub,
+            git: "https://example.com".to_owned(),
+            api: "https://example.com/api/v3".to_owned(),
+            repositories: Vec::new(),
+            graphql: false,
+            token: Secret {
+                name: name.to_owned(),
+                value: "first".to_owned(),
+            },
+        };
+        let spec = SandboxSpec {
+            forges: vec![forge],
+            ..SandboxSpec::default()
+        };
+        block_on(provider.create(&spec)).unwrap().id().clone()
+    };
+    let names = ["fake", "fake:write", "other"];
+    let sandboxes = names.map(using);
+    let kept = || {
+        let kept = sandboxes.iter().zip(names).map(|(id, name)| provider.secret(id, name));
+        kept.collect::<Vec<_>>()
+    };
+    let is = |tokens: [Option<&str>; 3]| kept() == tokens.map(|token| token.map(str::to_owned));
+
+    keychain.write("fake", "second");
+    block_on(engine.token_changed("fake".into())).unwrap();
+    assert!(is([Some("second"), Some("second"), Some("first")]));
+
+    keychain.write("fake:write", "third");
+    block_on(engine.token_changed("fake".into())).unwrap();
+    assert!(is([Some("second"), Some("third"), Some("first")]));
+
+    keychain.0.lock().unwrap().clear();
+    block_on(engine.token_changed("fake".into())).unwrap();
+    assert!(is([None, None, Some("first")]));
 }
 
 /// A feed whose reads fail waits longer and longer: corrected, it is not left waiting.

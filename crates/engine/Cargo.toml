@@ -44,6 +44,8 @@ tracing.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+# A provider in memory that keeps tokens: this machine keeps none.
+gargouille-sandbox = { workspace = true, features = ["test-support"] }
 # Sessions of the tests run on this machine.
 gargouille-sandbox-host.workspace = true
 # Recorded answers of LLM providers.

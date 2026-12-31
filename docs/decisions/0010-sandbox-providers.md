@@ -33,11 +33,16 @@ Two facts make this possible:
     for them; no GraphQL; the model provider's endpoint.
   - Each provider translates that into its own terms, or says through its capabilities that it
     can't, and the engine degrades or refuses with a reason.
-- **Forge tokens never reach the agent.**
-  - Where the provider mediates credentials (OpenShell swaps a placeholder only on allowed
-    requests), git runs in the sandbox, scoped to the repository.
-  - Otherwise the engine moves commits in and out of the sandbox and pushes from its own copy,
-    as it pushes today.
+- **The agent uses git and the forge itself, within a policy** (changed on 2026-12-31).
+  - It clones, pushes, opens pull or merge requests and reviews them. The user chooses the
+    repositories, each to read or to write, and the provider holds the agent to them.
+  - Forge tokens never reach it: the sandbox has a placeholder, which the provider swaps for the
+    token only on allowed requests. A provider that can't do that is given no token.
+  - GraphQL is denied unless allowed, as a policy can't tell which repository a query is about.
+  - The first design had the engine keep a copy of each repository and move commits in and out of
+    the sandbox. It did by hand what git does, kept the agent from the forge's own tools, and
+    failed on a large repository
+    ([#1171](https://github.com/gargouille-dev/gargouille/issues/1171)).
 - **Agents in a sandbox reach their model through an LLM provider configured in Gargouille**
   (ACP `providers/*`). A subscription's own sign-in is not offered there.
 - **Providers outside the binary come later, if wanted**, as programs speaking a small JSON-RPC

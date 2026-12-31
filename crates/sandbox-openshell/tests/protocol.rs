@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use prost_types::{DescriptorProto, FileDescriptorSet};
 
 /// The calls of the gateway the client makes.
-const CALLS: [&str; 9] = [
+const CALLS: [&str; 17] = [
     "Health",
     "CreateSandbox",
     "GetSandbox",
@@ -22,6 +22,14 @@ const CALLS: [&str; 9] = [
     "StartSandbox",
     "DeleteSandbox",
     "ExecSandboxInteractive",
+    "ImportProviderProfiles",
+    "ListProviderProfiles",
+    "DeleteProviderProfile",
+    "CreateProvider",
+    "ListProviders",
+    "UpdateProvider",
+    "DeleteProvider",
+    "DetachSandboxProvider",
 ];
 
 #[test]
@@ -76,6 +84,8 @@ fn generated() -> BTreeMap<String, String> {
         .server_mod_attribute(".", "#[cfg(test)]")
         // What a command reads and writes: not copied once more.
         .bytes(".openshell.v1")
+        // It holds tokens: `forge` says what is printed of it.
+        .skip_debug([".openshell.datamodel.v1.Provider"])
         .out_dir(out.path())
         .include_file("mod.rs")
         .compile_fds(files)

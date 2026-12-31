@@ -7,9 +7,9 @@
 //! - A [`Process`] is a command running there: its three streams and its end. An agent speaking ACP
 //!   on its standard streams needs nothing more, wherever it runs.
 //!
-//! **A provider knows neither git nor a token.** The engine puts a repository in the workspace and
-//! takes commits out of it with git, run there as any command. What a session may reach is said
-//! as intent, which each provider translates.
+//! **What a session may use is said as intent** ([`Forge`]): these repositories, to read or to write.
+//! Each provider translates it into its own rules. A token is given to a provider that keeps it from
+//! what runs in the sandbox ([`Capabilities::keeps_secrets`]), and to no other.
 //!
 //! **What a provider can't do is said** ([`Capabilities`]), never pretended: asked for it all the
 //! same, it answers [`Error::Unsupported`]. The engine reads the capabilities, never a provider's
@@ -22,6 +22,7 @@
 pub mod conformance;
 #[cfg(feature = "test-support")]
 pub mod fake;
+mod forge;
 mod process;
 
 use std::collections::BTreeMap;
@@ -30,6 +31,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 
+pub use forge::{Access, Forge, ForgeKind, Repository, Secret};
 pub use process::{Command, Exit, GRACE, Input, Output, Process, Running};
 
 /// Makes sandboxes of one kind, and looks after them. Its methods may be called at once, from any
@@ -83,6 +85,11 @@ pub trait SandboxProvider: Send + Sync + std::fmt::Debug {
     /// given ([`SandboxSpec::folder`]). Gone already: nothing to do. The caller ended what it ran
     /// there.
     fn destroy<'a>(&'a self, id: &'a SandboxId) -> BoxFuture<'a, Result<()>>;
+
+    /// Gives the sandboxes made with the secret `name` ([`Secret::name`]) its new `value`, or takes it
+    /// from them: `None`. What runs there goes on with the placeholder it has. Nothing to do when none
+    /// was.
+    fn renew<'a>(&'a self, name: &'a str, value: Option<&'a str>) -> BoxFuture<'a, Result<()>>;
 }
 
 /// One session's place. Stopped ([`SandboxProvider::stop`]), it runs nothing, and its files are not
@@ -159,6 +166,9 @@ pub struct SandboxSpec {
     pub folder: Option<PathBuf>,
     /// What finds it again among the provider's ([`SandboxProvider::list`]).
     pub labels: Labels,
+    /// The repositories it may use, by forge, for a provider that keeps their tokens
+    /// ([`Capabilities::keeps_secrets`]).
+    pub forges: Vec<Forge>,
 }
 
 impl SandboxSpec {
@@ -188,6 +198,9 @@ pub struct Capabilities {
     /// What a sandbox reaches is limited to what its session was given. Otherwise what runs in it
     /// may send anything anywhere, and the user is told so.
     pub egress_enforced: bool,
+    /// It keeps the secrets a sandbox uses ([`SandboxSpec::forges`]) from what runs there, which sees
+    /// placeholders. Otherwise it is given none: it refuses a sandbox that needs one.
+    pub keeps_secrets: bool,
 }
 
 /// What can go wrong, in no provider's terms.

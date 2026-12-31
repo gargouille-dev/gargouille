@@ -11,6 +11,7 @@ use prost_types::{Struct, Value};
 use tonic::{Code, Status};
 
 use crate::GatewayOptions;
+use crate::forge::{self, Bundle};
 use crate::gateway::Gateway;
 use crate::policy::{open, policy};
 use crate::protocol::openshell::datamodel::v1::{WorkspaceSelector, workspace_selector};
@@ -22,7 +23,7 @@ use crate::protocol::openshell::v1::{
 use crate::sandbox::OpenShellSandbox;
 
 /// On every sandbox made here, so that none of the user's own, at the same gateway, is ever listed.
-const OURS: (&str, &str) = ("made-by", "gargouille");
+pub(crate) const OURS: (&str, &str) = ("made-by", "gargouille");
 
 /// What a sandbox lives as long as: what a session runs comes beside. Alone, `sleep` would not end
 /// when asked, being the first of its processes, and the gateway waits two seconds before it kills.
@@ -97,7 +98,17 @@ impl OpenShellProvider {
     }
 
     /// The sandbox asked for, whole: nothing is left to the gateway's defaults nor to the image's.
-    fn request(&self, id: &SandboxId, template: &Template, labels: &Labels) -> CreateSandboxRequest {
+    fn request(
+        &self,
+        id: &SandboxId,
+        template: &Template,
+        labels: &Labels,
+        bundles: &[Bundle],
+    ) -> CreateSandboxRequest {
+        let endpoints: Vec<_> = bundles
+            .iter()
+            .flat_map(|bundle| bundle.profile.endpoints.clone())
+            .collect();
         CreateSandboxRequest {
             workspace_scope: Some(self.workspace.scope()),
             name: id.as_str().to_owned(),
@@ -108,8 +119,10 @@ impl OpenShellProvider {
                     resources: Some(limits(template)),
                     ..SandboxTemplate::default()
                 }),
-                policy: Some(policy(open(&self.names))),
+                policy: Some(policy(open(&self.names, &endpoints))),
                 command: IDLE.map(str::to_owned).to_vec(),
+                environment: forge::environment(bundles),
+                providers: bundles.iter().map(|bundle| bundle.profile.id.clone()).collect(),
                 ..api::SandboxSpec::default()
             }),
             ..CreateSandboxRequest::default()
@@ -125,6 +138,7 @@ impl SandboxProvider for OpenShellProvider {
             stops: true,
             // Its network is open for now (`policy`).
             egress_enforced: false,
+            keeps_secrets: true,
         }
     }
 
@@ -145,10 +159,14 @@ impl SandboxProvider for OpenShellProvider {
             let template = self.templates.get(name);
             let template = template.ok_or_else(|| Error::Failed(format!("there is no sandbox template {name}")))?;
             let id = new_id()?;
+            let bundles = forge::bundles(id.as_str(), &spec.forges)?;
             // Before anything is made: a gateway that is away has nothing to be tidied up.
             let mut calls = self.workspace.gateway.calls().await?;
             let made = async {
-                let request = self.request(&id, template, &spec.labels);
+                for (bundle, forge) in bundles.iter().zip(&spec.forges) {
+                    self.workspace.keep(&mut calls, bundle, &forge.token).await?;
+                }
+                let request = self.request(&id, template, &spec.labels, &bundles);
                 let asked = calls.create_sandbox(request).await;
                 asked.map_err(|status| self.workspace.failed(&id, &status))?;
                 self.workspace.ready(&id).await
@@ -242,6 +260,7 @@ impl SandboxProvider for OpenShellProvider {
     fn destroy<'a>(&'a self, id: &'a SandboxId) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let mut calls = self.workspace.gateway.calls().await?;
+            self.workspace.forget(&mut calls, id).await?;
             let request = DeleteSandboxRequest {
                 workspace_scope: Some(self.workspace.scope()),
                 name: id.as_str().to_owned(),
@@ -252,13 +271,17 @@ impl SandboxProvider for OpenShellProvider {
             asked.map(drop).map_err(|status| self.workspace.failed(id, &status))
         })
     }
+
+    fn renew<'a>(&'a self, name: &'a str, value: Option<&'a str>) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.workspace.renew(name, value))
+    }
 }
 
 /// Where a gateway keeps the sandboxes.
 #[derive(Debug)]
 pub(crate) struct Workspace {
     pub(crate) gateway: Gateway,
-    name: String,
+    pub(crate) name: String,
 }
 
 impl Workspace {
@@ -363,7 +386,7 @@ pub(crate) fn why(sandbox: &api::Sandbox) -> String {
 }
 
 /// `labels`, and the one of every sandbox made here.
-fn ours(labels: &Labels) -> impl Iterator<Item = (String, String)> {
+pub(crate) fn ours(labels: &Labels) -> impl Iterator<Item = (String, String)> {
     let ours = (OURS.0.to_owned(), OURS.1.to_owned());
     labels.clone().into_iter().chain([ours])
 }
@@ -398,7 +421,9 @@ fn new_id() -> Result<SandboxId> {
 
 #[cfg(test)]
 mod tests {
-    use gargouille_sandbox::Command;
+    use std::collections::HashMap;
+
+    use gargouille_sandbox::{Access, Command, Forge, ForgeKind, Repository, Secret};
 
     use super::*;
     use crate::fake::FakeGateway;
@@ -515,6 +540,96 @@ mod tests {
         let refused = provider.create(&SandboxSpec::default()).await;
         assert!(matches!(refused, Err(Error::Unsupported(_))), "{refused:?}");
         assert_eq!(gateway.created().len(), 1);
+    }
+
+    /// One that uses a repository of github.com, by a token named `name`.
+    fn using(name: &str) -> SandboxSpec {
+        SandboxSpec {
+            forges: vec![Forge {
+                kind: ForgeKind::GitHub,
+                git: "https://github.com".to_owned(),
+                api: "https://api.github.com".to_owned(),
+                repositories: vec![Repository {
+                    path: "acme/widget".to_owned(),
+                    number: 7,
+                    access: Access::Read,
+                }],
+                graphql: false,
+                token: Secret {
+                    name: name.to_owned(),
+                    value: "hidden".to_owned(),
+                },
+            }],
+            ..from("small")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_goes_to_the_gateway_beside_the_sandbox_and_goes_with_it() {
+        let gateway = FakeGateway::start().await;
+        gateway.put_provider("the-user-s-own", HashMap::new());
+        let provider = provider(&gateway);
+        let sandbox = provider.create(&using("a")).await.expect("it is made");
+        let other = provider.create(&using("a")).await.expect("it is made");
+        let asked = gateway.created().remove(0);
+        assert!(
+            !format!("{asked:?}").contains("hidden"),
+            "the sandbox is told the token"
+        );
+        let name = format!("{}-github", sandbox.id());
+        assert_eq!(
+            asked.spec.expect("what it is made of").providers,
+            std::slice::from_ref(&name)
+        );
+        let profiles = |gateway: &FakeGateway| gateway.profiles().into_iter().map(|it| it.id).collect::<Vec<_>>();
+        assert_eq!(profiles(&gateway).len(), 3);
+        for _ in 0..2 {
+            provider.destroy(sandbox.id()).await.expect("it is destroyed, or was");
+        }
+        let left = profiles(&gateway);
+        assert_eq!(left.len(), 2, "the user's and the other sandbox's are left");
+        assert!(!left.contains(&name));
+        assert_eq!(gateway.secrets().len(), 2);
+        provider.destroy(other.id()).await.expect("it is destroyed");
+        assert_eq!(profiles(&gateway), ["the-user-s-own"]);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_left_of_a_sandbox_that_is_not_made() {
+        let gateway = FakeGateway::start().await;
+        let provider = provider(&gateway);
+        gateway.makes_through(&[(SandboxPhase::Error, "no such image")]);
+        assert!(provider.create(&using("a")).await.is_err(), "it does not start");
+        assert_eq!((gateway.profiles().len(), gateway.secrets().len()), (0, 0));
+        gateway.refuses_profiles("a rule is wrong");
+        let refused = provider.create(&using("a")).await.map(drop);
+        assert_eq!(
+            refused.expect_err("it can't be held").to_string(),
+            "the gateway refused the rules of the repositories: a rule is wrong"
+        );
+        assert_eq!(gateway.created().len(), 1, "a sandbox is made without them");
+    }
+
+    #[tokio::test]
+    async fn a_token_is_renewed_and_taken_by_its_name_whatever_the_pages() {
+        let gateway = FakeGateway::start().await;
+        // Not made here, though it says the same.
+        gateway.put_provider("the-user-s-own", [("GH_TOKEN".to_owned(), "a:write".to_owned())].into());
+        let provider = provider(&gateway);
+        for name in ["a:write", "b", "a:write"] {
+            provider.create(&using(name)).await.expect("it is made");
+        }
+        let kept = |value: &str| gateway.secrets().iter().filter(|(_, it)| it == value).count();
+        provider.renew("a:write", Some("new")).await.expect("it is renewed");
+        assert_eq!((kept("new"), kept("hidden"), kept("theirs")), (2, 1, 1));
+        provider.renew("a:write", None).await.expect("it is taken");
+        assert_eq!((kept("new"), kept("hidden"), kept("theirs")), (0, 1, 1));
+        provider
+            .renew("a:write", Some("again"))
+            .await
+            .expect("it is given back");
+        assert_eq!((kept("again"), kept("hidden"), kept("theirs")), (2, 1, 1));
+        provider.renew("nobody-s", Some("new")).await.expect("nothing to do");
     }
 
     /// Every phase a sandbox may be found in, and those it goes through from there by itself.

@@ -91,6 +91,8 @@ sha2 = "0.11"
 tempfile = "3"
 thiserror = "2"
 tokio = "1"
+# TLS for a forge in the tests. Already in the graph (tonic).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # The tray icon and its native menu; on Linux over D-Bus (ksni), without GTK.
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 # Bridging tokio's pipes to the futures I/O traits the ACP SDK reads and writes.

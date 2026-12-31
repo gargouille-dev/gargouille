@@ -12,14 +12,19 @@ use tonic::codegen::BoxStream;
 use tonic::transport::Server;
 use tonic::{Request, Response, Status, Streaming, async_trait};
 
-use crate::protocol::openshell::datamodel::v1::ObjectMeta;
+use crate::protocol::openshell::datamodel::v1::{ObjectMeta, Provider};
 use crate::protocol::openshell::v1::exec_sandbox_event::Payload;
 use crate::protocol::openshell::v1::open_shell_server::{OpenShell, OpenShellServer};
 use crate::protocol::openshell::v1::{
-    CreateSandboxRequest, DeleteSandboxRequest, DeleteSandboxResponse, ExecSandboxEvent, ExecSandboxInput,
-    ExecSandboxRequest, GetSandboxRequest, HealthRequest, HealthResponse, ListSandboxesRequest, ListSandboxesResponse,
-    Sandbox, SandboxCondition, SandboxPhase, SandboxResponse, SandboxStatus, SandboxStreamEvent, StartSandboxRequest,
-    StopSandboxRequest, WatchSandboxRequest, exec_sandbox_input as input, sandbox_stream_event,
+    CreateProviderRequest, CreateSandboxRequest, DeleteProviderProfileRequest, DeleteProviderProfileResponse,
+    DeleteProviderRequest, DeleteProviderResponse, DeleteSandboxRequest, DeleteSandboxResponse,
+    DetachSandboxProviderRequest, DetachSandboxProviderResponse, ExecSandboxEvent, ExecSandboxInput,
+    ExecSandboxRequest, GetSandboxRequest, HealthRequest, HealthResponse, ImportProviderProfilesRequest,
+    ImportProviderProfilesResponse, ListProviderProfilesRequest, ListProviderProfilesResponse, ListProvidersRequest,
+    ListProvidersResponse, ListSandboxesRequest, ListSandboxesResponse, ProviderProfile, ProviderProfileDiagnostic,
+    ProviderResponse, Sandbox, SandboxCondition, SandboxPhase, SandboxResponse, SandboxStatus, SandboxStreamEvent,
+    StartSandboxRequest, StopSandboxRequest, UpdateProviderRequest, WatchSandboxRequest, exec_sandbox_input as input,
+    sandbox_stream_event,
 };
 use crate::{GatewayOptions, SignIn};
 
@@ -42,6 +47,12 @@ struct State {
     /// The phases a new sandbox goes through.
     phases: Vec<SandboxStatus>,
     sandboxes: BTreeMap<String, Sandbox>,
+    profiles: BTreeMap<String, ProviderProfile>,
+    providers: BTreeMap<String, Provider>,
+    /// By sandbox, the providers it uses.
+    uses: HashMap<String, Vec<String>>,
+    /// Why no profile is taken.
+    refuses_profiles: Option<String>,
     /// By sandbox, the phases it is still to go through: it does while it is watched.
     coming: HashMap<String, Vec<SandboxStatus>>,
     /// What every command run says.
@@ -154,6 +165,47 @@ impl FakeGateway {
         std::mem::take(&mut lock(&self.state).given)
     }
 
+    /// From now on, it takes no profile, and says why.
+    pub(crate) fn refuses_profiles(&self, why: &str) {
+        lock(&self.state).refuses_profiles = Some(why.to_owned());
+    }
+
+    /// The profiles it has.
+    pub(crate) fn profiles(&self) -> Vec<ProviderProfile> {
+        lock(&self.state).profiles.values().cloned().collect()
+    }
+
+    /// The secrets it keeps, by the variable each is seen in.
+    pub(crate) fn secrets(&self) -> Vec<(String, String)> {
+        let state = lock(&self.state);
+        let secrets = state
+            .providers
+            .values()
+            .flat_map(|provider| provider.credentials.clone());
+        secrets.collect()
+    }
+
+    /// Makes a provider `name` and its profile, not asked for by this crate.
+    pub(crate) fn put_provider(&self, name: &str, annotations: HashMap<String, String>) {
+        let mut state = lock(&self.state);
+        let profile = ProviderProfile {
+            id: name.to_owned(),
+            ..ProviderProfile::default()
+        };
+        state.profiles.insert(name.to_owned(), profile);
+        let provider = Provider {
+            metadata: Some(ObjectMeta {
+                name: name.to_owned(),
+                annotations,
+                ..ObjectMeta::default()
+            }),
+            r#type: name.to_owned(),
+            credentials: [("GH_TOKEN".to_owned(), "theirs".to_owned())].into(),
+            ..Provider::default()
+        };
+        state.providers.insert(name.to_owned(), provider);
+    }
+
     /// The sandboxes asked for, those destroyed since too.
     pub(crate) fn created(&self) -> Vec<CreateSandboxRequest> {
         lock(&self.state).created.clone()
@@ -206,6 +258,19 @@ fn status(phase: SandboxPhase, said: &str) -> SandboxStatus {
     }
 }
 
+fn name(provider: &Provider) -> String {
+    provider.metadata.as_ref().map_or_default(|it| it.name.clone())
+}
+
+/// The token of the page after `page`, of `count` that hold one each.
+fn next(page: usize, count: usize) -> String {
+    if page + 1 < count {
+        (page + 1).to_string()
+    } else {
+        String::new()
+    }
+}
+
 struct Service(Arc<Mutex<State>>);
 
 impl Service {
@@ -245,6 +310,11 @@ impl OpenShell for Service {
     ) -> Result<Response<SandboxResponse>, Status> {
         let mut state = self.signed_in(&request)?;
         let request = request.into_inner();
+        let uses = request.spec.as_ref().map_or_default(|spec| spec.providers.clone());
+        if uses.iter().any(|name| !state.providers.contains_key(name)) {
+            return Err(Status::failed_precondition("provider not found"));
+        }
+        state.uses.insert(request.name.clone(), uses);
         let sandbox = sandbox(&request.name, request.labels.clone());
         state.sandboxes.insert(request.name.clone(), sandbox);
         let phases = state.phases.clone();
@@ -345,6 +415,135 @@ impl OpenShell for Service {
             })
             .collect();
         Ok(Response::new(Box::pin(tokio_stream::iter(events))))
+    }
+
+    async fn import_provider_profiles(
+        &self,
+        request: Request<ImportProviderProfilesRequest>,
+    ) -> Result<Response<ImportProviderProfilesResponse>, Status> {
+        let mut state = self.signed_in(&request)?;
+        if let Some(why) = &state.refuses_profiles {
+            return Ok(Response::new(ImportProviderProfilesResponse {
+                diagnostics: vec![ProviderProfileDiagnostic {
+                    message: why.clone(),
+                    ..ProviderProfileDiagnostic::default()
+                }],
+                ..ImportProviderProfilesResponse::default()
+            }));
+        }
+        for profile in request
+            .into_inner()
+            .profiles
+            .into_iter()
+            .filter_map(|item| item.profile)
+        {
+            state.profiles.insert(profile.id.clone(), profile);
+        }
+        Ok(Response::new(ImportProviderProfilesResponse {
+            imported: true,
+            ..ImportProviderProfilesResponse::default()
+        }))
+    }
+
+    /// One a page.
+    async fn list_provider_profiles(
+        &self,
+        request: Request<ListProviderProfilesRequest>,
+    ) -> Result<Response<ListProviderProfilesResponse>, Status> {
+        let state = self.signed_in(&request)?;
+        let page = request.get_ref().page_token.parse().unwrap_or(0);
+        Ok(Response::new(ListProviderProfilesResponse {
+            profiles: state.profiles.values().nth(page).cloned().into_iter().collect(),
+            next_page_token: next(page, state.profiles.len()),
+        }))
+    }
+
+    async fn delete_provider_profile(
+        &self,
+        request: Request<DeleteProviderProfileRequest>,
+    ) -> Result<Response<DeleteProviderProfileResponse>, Status> {
+        let mut state = self.signed_in(&request)?;
+        let id = &request.get_ref().id;
+        if state.providers.values().any(|provider| provider.r#type == *id) {
+            return Err(Status::failed_precondition("provider profile is in use"));
+        }
+        state.profiles.remove(id);
+        Ok(Response::new(DeleteProviderProfileResponse::default()))
+    }
+
+    async fn create_provider(
+        &self,
+        request: Request<CreateProviderRequest>,
+    ) -> Result<Response<ProviderResponse>, Status> {
+        let mut state = self.signed_in(&request)?;
+        let provider = request.into_inner().provider.unwrap_or_default();
+        if !state.profiles.contains_key(&provider.r#type) {
+            return Err(Status::invalid_argument("provider profile was not found"));
+        }
+        state.providers.insert(name(&provider), provider);
+        Ok(Response::new(ProviderResponse::default()))
+    }
+
+    /// One a page, its secrets not said.
+    async fn list_providers(
+        &self,
+        request: Request<ListProvidersRequest>,
+    ) -> Result<Response<ListProvidersResponse>, Status> {
+        let state = self.signed_in(&request)?;
+        let request = request.get_ref();
+        let page = request.page_token.parse().unwrap_or(0);
+        let chosen = |provider: &&Provider| {
+            let labels = provider.metadata.iter().flat_map(|it| &it.labels);
+            let mut labels = labels.map(|(name, value)| format!("{name}={value}"));
+            labels.any(|label| label == request.label_selector)
+        };
+        let found: Vec<_> = state.providers.values().filter(chosen).collect();
+        let shown = found.get(page).map(|provider| Provider {
+            credentials: HashMap::new(),
+            ..(*provider).clone()
+        });
+        Ok(Response::new(ListProvidersResponse {
+            providers: shown.into_iter().collect(),
+            next_page_token: next(page, found.len()),
+        }))
+    }
+
+    async fn update_provider(
+        &self,
+        request: Request<UpdateProviderRequest>,
+    ) -> Result<Response<ProviderResponse>, Status> {
+        let mut state = self.signed_in(&request)?;
+        let changed = request.into_inner().provider.unwrap_or_default();
+        let provider = state.providers.get_mut(&name(&changed));
+        let provider = provider.ok_or_else(|| Status::not_found("provider not found"))?;
+        provider.credentials.extend(changed.credentials);
+        provider.credentials.retain(|_, value| !value.is_empty());
+        Ok(Response::new(ProviderResponse::default()))
+    }
+
+    async fn delete_provider(
+        &self,
+        request: Request<DeleteProviderRequest>,
+    ) -> Result<Response<DeleteProviderResponse>, Status> {
+        let mut state = self.signed_in(&request)?;
+        let name = &request.get_ref().name;
+        if state.uses.values().flatten().any(|used| used == name) {
+            return Err(Status::failed_precondition("provider is attached to sandbox(es)"));
+        }
+        state.providers.remove(name);
+        Ok(Response::new(DeleteProviderResponse::default()))
+    }
+
+    async fn detach_sandbox_provider(
+        &self,
+        request: Request<DetachSandboxProviderRequest>,
+    ) -> Result<Response<DetachSandboxProviderResponse>, Status> {
+        let mut state = self.signed_in(&request)?;
+        let request = request.get_ref();
+        let uses = state.uses.get_mut(&request.sandbox);
+        let uses = uses.ok_or_else(|| Status::not_found("sandbox not found"))?;
+        uses.retain(|used| *used != request.provider);
+        Ok(Response::new(DetachSandboxProviderResponse::default()))
     }
 
     async fn exec_sandbox_interactive(

@@ -2591,15 +2591,18 @@ dependencies = [
 name = "gargouille-sandbox-openshell"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "futures",
  "gargouille-sandbox",
  "getrandom 0.4.4",
  "prost",
  "prost-types",
  "protox",
+ "rustls",
  "semver",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tokio-util",
  "tonic",

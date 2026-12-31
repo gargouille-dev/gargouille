@@ -41,3 +41,45 @@ pub struct ObjectMeta {
     #[prost(message, optional, tag = "108")]
     pub deletion_time: ::core::option::Option<::prost_types::Timestamp>,
 }
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CredentialHandle {
+    #[prost(string, tag = "1")]
+    pub driver: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub handle: ::prost::alloc::string::String,
+    #[prost(map = "string, string", tag = "3")]
+    pub metadata: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::string::String,
+    >,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct Provider {
+    #[prost(message, optional, tag = "1")]
+    pub metadata: ::core::option::Option<ObjectMeta>,
+    #[prost(string, tag = "2")]
+    pub r#type: ::prost::alloc::string::String,
+    #[prost(map = "string, string", tag = "3")]
+    pub credentials: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::string::String,
+    >,
+    #[prost(map = "string, string", tag = "4")]
+    pub config: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::string::String,
+    >,
+    #[prost(map = "string, message", tag = "105")]
+    pub credential_expiration_times: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        ::prost_types::Timestamp,
+    >,
+    #[prost(string, tag = "6")]
+    pub profile_workspace: ::prost::alloc::string::String,
+    #[prost(map = "string, message", tag = "7")]
+    pub credential_handles: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        CredentialHandle,
+    >,
+}
