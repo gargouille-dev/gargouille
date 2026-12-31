@@ -44,6 +44,7 @@ mod search_list;
 mod session_setting;
 mod settings;
 mod stack;
+mod start_steps;
 mod subagents;
 mod tokio_8870;
 mod tree;
@@ -361,6 +362,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(search_list::stories());
     stories.extend(command_palette::stories());
     stories.extend(session_setting::stories());
+    stories.extend(start_steps::stories());
     stories.extend(commit_picker::stories());
     stories.extend(finish_review::stories());
     stories.extend(review_diff::stories());
