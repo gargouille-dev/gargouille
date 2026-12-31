@@ -42,6 +42,7 @@ mod review;
 mod review_diff;
 mod search_list;
 mod session_setting;
+mod session_start;
 mod settings;
 mod stack;
 mod subagents;
@@ -91,11 +92,53 @@ pub enum Rest {
     Hover,
     /// Past the tooltip delay: the tooltip shows.
     PastTooltipDelay,
+    /// Until it clicked, then left: what the element opens (a menu) shows, as it opens for a user.
+    Click,
 }
 
-/// The stories drawn with the pointer resting on an element, over what shows on hover or past
-/// the tooltip delay. Every other story has the pointer outside.
+/// The stories drawn with the pointer resting on an element, over what shows on hover, past
+/// the tooltip delay, or after a click. Every other story has the pointer outside.
 const POINTERS: &[(&str, Pointer)] = &[
+    (
+        "session-start-first-time",
+        Pointer {
+            id: "start-where",
+            parts: &[],
+            rest: Rest::Click,
+        },
+    ),
+    (
+        "session-start-where",
+        Pointer {
+            id: "start-where",
+            parts: &[],
+            rest: Rest::Click,
+        },
+    ),
+    (
+        "session-start-access",
+        Pointer {
+            id: "start-access",
+            parts: &[],
+            rest: Rest::Click,
+        },
+    ),
+    (
+        "session-start-agents",
+        Pointer {
+            id: "start-agent",
+            parts: &[],
+            rest: Rest::Click,
+        },
+    ),
+    (
+        "session-start-gateway-menu",
+        Pointer {
+            id: "start-where",
+            parts: &[],
+            rest: Rest::Click,
+        },
+    ),
     (
         "subagent-list-long-plan",
         Pointer {
@@ -361,6 +404,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(search_list::stories());
     stories.extend(command_palette::stories());
     stories.extend(session_setting::stories());
+    stories.extend(session_start::stories());
     stories.extend(commit_picker::stories());
     stories.extend(finish_review::stories());
     stories.extend(review_diff::stories());
