@@ -1,12 +1,12 @@
 use std::rc::Rc;
 
-use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
 
 use crate::display::CutText;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
-use crate::{Button, Collapsible, IconName, Label, LineStatus, Spinner};
+use crate::{Button, Collapsible, Label, LineStatus};
 
 use super::work_card::{ToggleHandler, card, line, mark_slot};
 
@@ -121,7 +121,7 @@ impl RenderOnce for CardStep {
 
 /// What is done before something can go on, step by step, on a card: every step from the first
 /// moment, those to come too, each with its mark and its time; the one that failed says why. Its
-/// header says what it is all for, how it stands (a mark, not a colour alone) and how long it
+/// header says what it is all for, how it stands (a mark once it is over, not a colour alone) and how long it
 /// took, and holds its action (Stop). Over, its owner folds it to that line
 /// ([`open`](Self::open)).
 ///
@@ -146,7 +146,7 @@ pub struct StepsCard {
 
 impl StepsCard {
     /// The card titled `title`, which says how it all stands ("Starting the session", "The
-    /// session didn't start"), its mark `status`; open.
+    /// session didn't start"), its mark `status` once it is over; open.
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, status: LineStatus) -> Self {
         Self {
             style: StyleRefinement::default(),
@@ -203,18 +203,14 @@ impl RenderOnce for StepsCard {
         let style = std::mem::take(&mut self.style);
         let id = self.id.clone();
         let mark = match self.status {
-            LineStatus::Running => Spinner::new((id.clone(), "mark"), self.title.clone())
-                .size(ControlSize::Sm)
-                .into_any_element(),
-            LineStatus::Done => Icon::new(IconName::CircleCheck)
-                .text_color(cx.theme().success)
-                .into_any_element(),
-            status => status.mark((id.clone(), "mark"), self.title.clone(), cx.theme().success, cx),
+            // The step it is on says so: a second spinner would only take the time's room.
+            LineStatus::Running => None,
+            status => Some(status.mark((id.clone(), "mark"), self.title.clone(), cx.theme().success, cx)),
         };
         let strip = Collapsible::new((id.clone(), "strip"), self.title.clone())
             .columns()
             .open(self.open)
-            .status(mark)
+            .when_some(mark, Collapsible::status)
             .when_some(self.time, Collapsible::description)
             .when_some(self.action, Collapsible::trailing)
             .content(

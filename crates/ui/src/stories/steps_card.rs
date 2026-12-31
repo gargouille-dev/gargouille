@@ -186,7 +186,6 @@ fn steps_card(id: &'static str, at: At) -> StepsCard {
     if at == At::Starting {
         card.action(
             Button::new((gpui_kit::ElementId::from(id), "stop"), "Stop")
-                .leading_icon(IconName::Square)
                 .accessible_name("Stop starting")
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Sm)
