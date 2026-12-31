@@ -68,7 +68,7 @@ use gargouille_model::agent::{
     SessionDraft, SessionEvent, SessionId, SessionKey, SessionStatus, SessionSummary, StartOptions, StopReason,
     SystemPromptSent, Update, Workplace,
 };
-use gargouille_sandbox::{Command, SandboxSpec};
+use gargouille_sandbox::{Command, Sandbox, SandboxSpec};
 use gargouille_store::NewSession;
 use tokio::sync::broadcast;
 
@@ -649,10 +649,9 @@ impl Publish {
     }
 }
 
-/// Starts `command` in `folder`, what it streams published ([`Publish`]): its session is told
+/// Starts `command` in `sandbox`, what it streams published ([`Publish`]): its session is told
 /// to the [`Publish`] once known.
-async fn spawn(shared: &Shared, command: Command, folder: &Path) -> Result<(Arc<Connection>, Arc<Publish>)> {
-    let sandbox = shared.host.create(&SandboxSpec::in_folder(folder.to_owned())).await?;
+async fn spawn(shared: &Shared, command: Command, sandbox: &dyn Sandbox) -> Result<(Arc<Connection>, Arc<Publish>)> {
     let program = command.program.clone();
     let process = sandbox.exec(command).await?;
     let publish = Publish::new(shared);
@@ -670,7 +669,11 @@ async fn spawn(shared: &Shared, command: Command, folder: &Path) -> Result<(Arc<
 /// it asks meanwhile (signing in, say) is published.
 async fn started(shared: &Shared, id: &str) -> Result<Arc<Connection>> {
     let (command, _) = command(shared, id).await?;
-    let (connection, _) = spawn(shared, command, &std::env::temp_dir()).await?;
+    let sandbox = shared
+        .host
+        .create(&SandboxSpec::in_folder(std::env::temp_dir()))
+        .await?;
+    let (connection, _) = spawn(shared, command, &*sandbox).await?;
     Ok(connection)
 }
 
@@ -880,7 +883,7 @@ async fn open(
         .filter(|prompt| !prompt.trim().is_empty())
         .or_else(|| launch.config.system_prompt.clone());
     let agent = launch.config.id.clone();
-    let (connection, publish) = spawn(&shared, command, workspace.folder()).await?;
+    let (connection, publish) = spawn(&shared, command, &*workspace.sandbox(&shared).await?).await?;
     // Its provider, before any session: none set, no session.
     if let Err(error) = route::apply(&shared, &launch.config, &connection).await {
         end(connection).await;
@@ -1277,7 +1280,7 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     let system_prompt = shared.store(move |store| store.read(|r| r.system_prompt(key))).await?;
     let (command, launch) = command(&shared, &summary.agent).await?;
     let workspace = Workspace::stored(&shared, key, summary.folder.clone()).await;
-    let (connection, publish) = spawn(&shared, command, workspace.folder()).await?;
+    let (connection, publish) = spawn(&shared, command, &*workspace.sandbox(&shared).await?).await?;
     let work = work::Work::new(&shared, key);
     publish.own(
         &summary.agent_session,

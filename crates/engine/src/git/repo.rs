@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use gargouille_model::agent::UnsavedWork;
 
-use super::process::{Credentials, Git, Run};
+use super::process::{Credentials, Git, Run, Runs};
 use crate::{Error, Result};
 
 /// The top of the repository `dir` is in, absolute.
@@ -281,7 +281,7 @@ pub(crate) async fn clone(git: &Git, url: &str, path: &Path, credentials: Option
 /// committed, its untracked files (each, ignored ones not), and the commits of its `HEAD` on no
 /// remote-tracking branch nor under `known` (refs whose commits are saved; one not there is
 /// skipped). Its branch is not said.
-pub(crate) async fn unsaved(git: &Git, dir: &Path, known: &[String]) -> Result<UnsavedWork> {
+pub(crate) async fn unsaved(git: &dyn Runs, dir: &Path, known: &[String]) -> Result<UnsavedWork> {
     let status = git
         .output(Run::new(
             dir,
@@ -337,13 +337,13 @@ pub(crate) async fn unsaved(git: &Git, dir: &Path, known: &[String]) -> Result<U
 }
 
 /// The commit `HEAD` of `dir` is at, by its id.
-pub(crate) async fn head(git: &Git, dir: &Path) -> Result<String> {
+pub(crate) async fn head(git: &dyn Runs, dir: &Path) -> Result<String> {
     git.output(Run::new(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]))
         .await
 }
 
 /// The branch checked out in `dir` now (`fix`), `None` when it is on none (detached).
-pub(crate) async fn current_branch(git: &Git, dir: &Path) -> Result<Option<String>> {
+pub(crate) async fn current_branch(git: &dyn Runs, dir: &Path) -> Result<Option<String>> {
     let run = Run::new(dir, ["symbolic-ref", "--short", "-q", "HEAD"]);
     match git.output(run).await {
         Ok(branch) if !branch.is_empty() => Ok(Some(branch)),

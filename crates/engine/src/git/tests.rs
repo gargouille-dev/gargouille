@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use futures::future::BoxFuture;
 use gargouille_model::agent::{SessionKey, SnapshotPoint};
+use gargouille_sandbox::{Exit, Process, Running};
 use gargouille_source::GitAccess;
 
-use super::process::{Credentials, Git, Run};
+use super::process::{Credentials, Git, Run, Runs};
 use super::{repo, snapshot};
 use crate::tests::TempDir;
 
@@ -730,7 +732,49 @@ fn a_git_answering_too_much_is_ended_at_once() {
     assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
     let pid = std::fs::read_to_string(&pid).unwrap();
     let pid = pid.trim();
-    assert!(!Path::new(&format!("/proc/{pid}")).exists(), "git {pid} still runs");
+    // Killed, it may still be to be reaped: it then has no command line any more.
+    let runs = || std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| !line.is_empty());
+    while runs() && started.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!runs(), "git {pid} still runs");
+}
+
+/// A git that says more than it is asked for, and ends only when it is dropped.
+struct Endless;
+
+impl Runs for Endless {
+    fn start<'a>(&'a self, _run: &'a Run<'_>) -> BoxFuture<'a, crate::Result<Process>> {
+        Box::pin(async {
+            Ok(Process {
+                stdin: Box::new(tokio::io::sink()),
+                stdout: Box::new(tokio::io::repeat(b'x')),
+                stderr: Box::new(tokio::io::empty()),
+                running: Box::new(Self),
+            })
+        })
+    }
+}
+
+impl Running for Endless {
+    fn ended(&mut self) -> BoxFuture<'_, gargouille_sandbox::Result<Exit>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn stop(self: Box<Self>) -> BoxFuture<'static, gargouille_sandbox::Result<()>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn a_git_that_says_too_much_is_not_waited_for() {
+    let answered = Endless.bytes(Run::new(Path::new("."), ["log"]).limit(1000));
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(5), answered).await;
+    let error = answered.expect("it is not waited for").unwrap_err();
+    assert!(
+        matches!(error, crate::Error::GitTooLarge { limit: 1000, .. }),
+        "{error}"
+    );
 }
 
 /// A request a [`Forge`] received: its path, and its `Authorization` header if any.
