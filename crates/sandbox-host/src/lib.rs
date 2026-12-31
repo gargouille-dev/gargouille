@@ -58,6 +58,7 @@ impl SandboxProvider for HostProvider {
             listed: false,
             stops: false,
             egress_enforced: false,
+            keeps_secrets: false,
         }
     }
 
@@ -70,6 +71,9 @@ impl SandboxProvider for HostProvider {
         Box::pin(async move {
             if spec.template.is_some() {
                 return Err(Error::Unsupported("be made from a template"));
+            }
+            if !spec.forges.is_empty() {
+                return Err(Error::Unsupported("keep a token from what runs in it"));
             }
             let folder = spec
                 .folder
@@ -104,6 +108,11 @@ impl SandboxProvider for HostProvider {
 
     /// Nothing was made: the folder was there before.
     fn destroy<'a>(&'a self, _id: &'a SandboxId) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// None was given.
+    fn renew<'a>(&'a self, _name: &'a str, _value: Option<&'a str>) -> BoxFuture<'a, Result<()>> {
         Box::pin(async { Ok(()) })
     }
 }

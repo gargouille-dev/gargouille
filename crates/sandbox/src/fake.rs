@@ -110,6 +110,8 @@ struct Kept {
 #[derive(Default)]
 struct State {
     labels: Labels,
+    /// Its secrets, by their names.
+    secrets: BTreeMap<String, String>,
     stopped: bool,
     files: Files,
     processes: Processes,
@@ -146,6 +148,12 @@ impl FakeProvider {
             programs: Arc::new([("sh".to_owned(), shell)].into_iter().chain(programs).collect()),
             sandboxes: Arc::default(),
         }
+    }
+
+    /// The secret `name` of sandbox `id`, as the provider keeps it.
+    #[must_use]
+    pub fn secret(&self, id: &SandboxId, name: &str) -> Option<String> {
+        self.with(id, |state| state.secrets.get(name).cloned()).ok().flatten()
     }
 
     fn with<T>(&self, id: &SandboxId, with: impl FnOnce(&mut State) -> T) -> Result<T> {
@@ -188,6 +196,7 @@ async fn shell(command: Command, mut streams: Streams) -> i32 {
             Script::Say(0),
             Script::Say(3),
             Script::Where,
+            Script::Variables,
             Script::Linger,
             Script::WriteLater("late".to_owned()),
             Script::LeaveBehind("on".to_owned()),
@@ -210,6 +219,7 @@ async fn shell(command: Command, mut streams: Streams) -> i32 {
                 let said = format!("{}\n{value}\n", dir.display());
                 streams.stdout.write_all(said.as_bytes()).await?;
             }
+            Some(Script::Variables) => streams.stdout.write_all(b"GH_TOKEN=placeholder\n").await?,
             Some(Script::Linger) => tokio::time::sleep(std::time::Duration::from_mins(1)).await,
             Some(Script::WriteLater(file)) => {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -237,6 +247,7 @@ impl SandboxProvider for FakeProvider {
             listed: true,
             stops: true,
             egress_enforced: false,
+            keeps_secrets: true,
         }
     }
 
@@ -254,6 +265,11 @@ impl SandboxProvider for FakeProvider {
             let id = SandboxId::new(format!("fake-{}", kept.made));
             let state = State {
                 labels: spec.labels.clone(),
+                secrets: spec
+                    .forges
+                    .iter()
+                    .map(|forge| (forge.token.name.clone(), forge.token.value.clone()))
+                    .collect(),
                 ..State::default()
             };
             kept.by_id.insert(id.clone(), state);
@@ -297,6 +313,24 @@ impl SandboxProvider for FakeProvider {
         Box::pin(async move {
             if let Some(state) = lock(&self.sandboxes).by_id.remove(id) {
                 state.end_all();
+            }
+            Ok(())
+        })
+    }
+
+    fn renew<'a>(&'a self, name: &'a str, value: Option<&'a str>) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            for state in lock(&self.sandboxes).by_id.values_mut() {
+                match value {
+                    Some(value) => {
+                        if let Some(kept) = state.secrets.get_mut(name) {
+                            value.clone_into(kept);
+                        }
+                    }
+                    None => {
+                        state.secrets.remove(name);
+                    }
+                }
             }
             Ok(())
         })

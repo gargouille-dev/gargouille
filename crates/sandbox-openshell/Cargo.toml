@@ -25,13 +25,17 @@ tonic.workspace = true
 tonic-prost.workspace = true
 
 [dev-dependencies]
+# A forge for the tests by hand, over TLS.
+base64.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
 gargouille-sandbox = { workspace = true, features = ["test-support"] }
 # Generating `src/protocol` again, to compare (`tests/protocol.rs`).
 protox.workspace = true
 tempfile.workspace = true
 tonic-prost-build.workspace = true
 # A gateway in the tests' own process.
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "process", "rt-multi-thread"] }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router", "server"] }
 

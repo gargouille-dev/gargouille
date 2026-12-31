@@ -81,7 +81,9 @@ use gargouille_model::agent::{
 use gargouille_model::{
     Action, Care, ChangeRange, Changes, Item, ItemKey, ItemLink, NewReviewDraft, ReviewDraft, Timestamp, Verdict,
 };
-use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Quota, Receipt, SourceKind};
+use gargouille_source::{
+    Account, Auth, ConnectionConfig, Connector, Quota, Receipt, Secrets as _, SourceKind, TokenUse,
+};
 use gargouille_store::Store;
 use serde_json::Value;
 use tokio::sync::{broadcast, watch};
@@ -605,6 +607,22 @@ impl Shared {
         }
     }
 
+    /// The sandboxes are given `connection`'s tokens as the keychain has them now, each known there by
+    /// its [`account`].
+    async fn renew_tokens(&self, connection: &str) {
+        let renewed = async {
+            let tokens = tokens::Tokens::load(&*self.tokens, connection).await?;
+            for usage in [TokenUse::Read, TokenUse::Write] {
+                let token = tokens.token(connection, usage);
+                self.host.renew(&account(connection, usage), token.as_deref()).await?;
+            }
+            Ok::<_, Error>(())
+        };
+        if let Err(error) = renewed.await {
+            tracing::warn!(connection, %error, "a sandbox may still use the token this connection had");
+        }
+    }
+
     /// The images of a connection removed go with it.
     async fn tidy_images(&self) {
         let now = self.connections.now();
@@ -949,12 +967,13 @@ impl Engine {
 
     /// A token of `connection` was written to the keychain, or removed from it: the connection
     /// connects again with what is there now, as [`Engine::set_sources`] has one that changed do.
-    /// Nothing for one that is not configured.
+    /// Nothing for one that is not configured. The sandboxes given one of its tokens have the new one,
+    /// or none any more: one that can't be told is logged.
     pub fn token_changed(&self, connection: String) -> Handle<()> {
-        let asked = self.shared.connections.token_changed(connection);
+        let asked = self.shared.connections.token_changed(connection.clone());
         self.spawn(|shared| {
             Box::pin(async move {
-                shared.connections.settle(asked).await;
+                tokio::join!(shared.connections.settle(asked), shared.renew_tokens(&connection));
                 Ok(())
             })
         })
@@ -2151,11 +2170,7 @@ impl ConnectionCheck {
 async fn check_write_token(shared: &Shared, connection: &str) -> Option<Result<Account>> {
     let now = shared.connections.now();
     let config = now.configured(connection).filter(|config| config.auth == Auth::Token)?;
-    let token = match shared
-        .tokens
-        .get(&account(connection, gargouille_source::TokenUse::Write))
-        .await
-    {
+    let token = match shared.tokens.get(&account(connection, TokenUse::Write)).await {
         Ok(token) => token?,
         Err(error) => return Some(Err(error)),
     };

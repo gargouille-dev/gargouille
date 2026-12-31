@@ -8,10 +8,11 @@
 //!   rule holds, and refuses `*.org` in one. Three labels or more are all resolved;
 //! - ports other than [`PORTS`]: a rule lists its ports, and each new connection takes longer the
 //!   more it lists;
+//! - the forges a sandbox uses (`forge`), of which only their own rules say what may be done;
 //! - UDP, and what no rule can open: the gateway's own loopback, link-local addresses (a cloud's
 //!   metadata), the ports of Kubernetes and etcd.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::protocol::openshell::sandbox::v1::{
     FilesystemPolicy, LandlockPolicy, NetworkBinary, NetworkEndpoint, NetworkPolicyRule, NetworkTlsMode, SandboxPolicy,
@@ -21,9 +22,12 @@ use crate::sandbox::WORKDIR;
 /// The ports open: SSH, the web, git's, and those development servers and model servers take.
 const PORTS: [u32; 12] = [22, 80, 443, 3000, 4000, 5000, 8000, 8080, 8443, 9000, 9418, 11434];
 
+/// Every name of three labels or more.
+const NAMES: &str = "**.*.*";
+
 /// Every address but this network's own (`0.0.0.0/8`), the loopback and the link-local ones, which
 /// OpenShell refuses a rule for: a range that holds one of them closes the whole rule.
-const ADDRESSES: [&str; 29] = [
+pub(crate) const ADDRESSES: [&str; 29] = [
     "1.0.0.0/8",
     "2.0.0.0/7",
     "4.0.0.0/6",
@@ -88,23 +92,36 @@ pub(crate) fn policy(rules: HashMap<String, NetworkPolicyRule>) -> SandboxPolicy
     }
 }
 
-/// Every address, by any name of three labels or more, and by `names`.
-pub(crate) fn open(names: &[String]) -> HashMap<String, NetworkPolicyRule> {
+/// Every address, by any name of three labels or more, and by `names`; but for what the rules of
+/// `forges` say of their own hosts.
+///
+/// OpenShell refuses two rules that match one host and port and don't agree on whether TLS is read
+/// on the way. A forge's is, so names of three labels or more have theirs read too on a forge's port:
+/// most often 443, where it is the client that speaks first.
+pub(crate) fn open(names: &[String], forges: &[NetworkEndpoint]) -> HashMap<String, NetworkPolicyRule> {
+    let read: BTreeSet<u32> = forges.iter().flat_map(|forge| forge.ports.clone()).collect();
+    let (read, whole): (Vec<u32>, Vec<u32>) = PORTS.iter().partition(|port| read.contains(port));
+    let is_forge = |name: &String| forges.iter().any(|forge| forge.host.eq_ignore_ascii_case(name));
+    let endpoint = |host: &str, ports: &[u32], tls: NetworkTlsMode| NetworkEndpoint {
+        host: host.to_owned(),
+        ports: ports.to_vec(),
+        allowed_ips: ADDRESSES.map(str::to_owned).to_vec(),
+        tls: tls.into(),
+        ..NetworkEndpoint::default()
+    };
+    // As it comes: read by the gateway, a protocol where the server speaks first (SSH) would wait
+    // forever.
+    let skip = NetworkTlsMode::Skip;
     // No name: the addresses reached as such.
-    let hosts = ["", "**.*.*"].into_iter().chain(names.iter().map(String::as_str));
+    let mut endpoints = vec![endpoint("", &PORTS, skip), endpoint(NAMES, &whole, skip)];
+    if !read.is_empty() {
+        endpoints.push(endpoint(NAMES, &read, NetworkTlsMode::Unspecified));
+    }
+    let others = names.iter().filter(|name| !is_forge(name));
+    endpoints.extend(others.map(|name| endpoint(name, &PORTS, skip)));
     let rule = NetworkPolicyRule {
         name: "open".to_owned(),
-        endpoints: hosts
-            .map(|host| NetworkEndpoint {
-                host: host.to_owned(),
-                ports: PORTS.to_vec(),
-                allowed_ips: ADDRESSES.map(str::to_owned).to_vec(),
-                // As it comes: read by the gateway, a protocol where the server speaks first (SSH)
-                // would wait forever.
-                tls: NetworkTlsMode::Skip.into(),
-                ..NetworkEndpoint::default()
-            })
-            .collect(),
+        endpoints,
         binaries: vec![NetworkBinary { path: "/**".to_owned() }],
     };
     HashMap::from([(rule.name.clone(), rule)])
@@ -140,8 +157,41 @@ mod tests {
 
     #[test]
     fn a_short_name_is_open_when_given() {
-        let rules = open(&["pypi.org".to_owned()]);
+        let rules = open(&["pypi.org".to_owned()], &[]);
         let hosts: Vec<_> = rules["open"].endpoints.iter().map(|open| open.host.as_str()).collect();
         assert_eq!(hosts, ["", "**.*.*", "pypi.org"]);
+    }
+
+    /// Two that match the same host and port are refused by the gateway when they differ on TLS, and
+    /// one that names the forge would open it whole.
+    #[test]
+    fn a_forge_s_host_is_left_to_its_own_rules() {
+        let forge = |host: &str, port| NetworkEndpoint {
+            host: host.to_owned(),
+            ports: vec![port],
+            ..NetworkEndpoint::default()
+        };
+        let forges = [
+            forge("github.com", 443),
+            forge("git.example.com", 8443),
+            forge("git.example.com", 7990),
+        ];
+        let rules = open(&["GitHub.com".to_owned(), "pypi.org".to_owned()], &forges);
+        let opened: Vec<_> = rules["open"]
+            .endpoints
+            .iter()
+            .map(|open| (open.host.as_str(), open.ports.len(), open.tls()))
+            .collect();
+        let (skip, read) = (NetworkTlsMode::Skip, NetworkTlsMode::Unspecified);
+        assert_eq!(
+            opened,
+            [
+                ("", 12, skip),
+                (NAMES, 10, skip),
+                (NAMES, 2, read),
+                ("pypi.org", 12, skip)
+            ]
+        );
+        assert_eq!(rules["open"].endpoints[2].ports, [443, 8443], "no port more is open");
     }
 }

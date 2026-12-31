@@ -17,7 +17,10 @@ use std::time::{Duration, Instant, SystemTime};
 use futures::FutureExt as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use crate::{Command, Error, GRACE, Labels, Output, Process, Sandbox, SandboxId, SandboxProvider, SandboxSpec};
+use crate::{
+    Access, Command, Error, Forge, ForgeKind, GRACE, Labels, Output, Process, Repository, Sandbox, SandboxId,
+    SandboxProvider, SandboxSpec, Secret,
+};
 
 /// What the suite is run on.
 pub trait Fixture {
@@ -44,6 +47,8 @@ pub enum Script {
     Say(i32),
     /// Says its working directory, then what its variable `GARGOUILLE_TEST` holds.
     Where,
+    /// Says every variable it has.
+    Variables,
     /// Runs for a minute, whatever its input.
     Linger,
     /// Starts another process, which writes `late` in this file a second later; and waits for it.
@@ -63,6 +68,7 @@ impl Script {
             Self::Echo => "exec cat".to_owned(),
             Self::Say(code) => format!("echo out; echo err >&2; exit {code}"),
             Self::Where => "pwd; echo \"$GARGOUILLE_TEST\"".to_owned(),
+            Self::Variables => "export -p".to_owned(),
             Self::Linger => "sleep 60".to_owned(),
             Self::WriteLater(file) => format!("(sleep 1; echo late > {file}) & wait"),
             Self::Refuse(file) => refuse(file),
@@ -97,7 +103,8 @@ macro_rules! conformance {
             sandboxes_are_listed_by_their_labels
             a_sandbox_stopped_keeps_its_workspace
             a_sandbox_destroyed_is_gone_but_for_a_folder_given
-            a_workspace_it_can_t_make_is_refused);
+            a_workspace_it_can_t_make_is_refused
+            a_token_is_kept_from_what_runs_there);
     };
     ($fixture:expr; $($check:ident)+) => {
         $(
@@ -548,5 +555,56 @@ pub async fn a_workspace_it_can_t_make_is_refused(checked: &Checked<'_>) {
         let missing = SandboxSpec::in_folder(std::env::temp_dir().join("gargouille-no-such-folder"));
         let refused = provider.create(&missing).await;
         assert!(matches!(refused, Err(Error::File { .. })), "{refused:?}");
+    }
+}
+
+/// What runs in a sandbox sees a placeholder where its tools look for the token, the same once the
+/// token was renewed or taken. A provider that would show the token is not given it.
+pub async fn a_token_is_kept_from_what_runs_there(checked: &Checked<'_>) {
+    let provider = checked.provider();
+    let token = Secret {
+        name: unique(),
+        value: "the-first-token".to_owned(),
+    };
+    let spec = SandboxSpec {
+        forges: vec![Forge {
+            kind: ForgeKind::GitHub,
+            git: "https://github.com".to_owned(),
+            api: "https://api.github.com".to_owned(),
+            repositories: vec![Repository {
+                path: "acme/widget".to_owned(),
+                number: 1,
+                access: Access::Read,
+            }],
+            graphql: false,
+            token: token.clone(),
+        }],
+        ..checked.fixture.spec()
+    };
+    if !provider.capabilities().keeps_secrets {
+        let refused = provider.create(&spec).await;
+        assert!(matches!(refused, Err(Error::Unsupported(_))), "{refused:?}");
+        return;
+    }
+    let sandbox = checked.create(&spec).await;
+    let seen = async || {
+        let process = started(&*sandbox, Script::Variables.command()).await;
+        let said = text(process.stdout).await;
+        for value in ["the-first-token", "the-second-token"] {
+            assert!(!said.contains(value), "the token is there");
+        }
+        let mut lines = said.lines();
+        let line = lines.find(|line| line.contains("GH_TOKEN="));
+        line.expect("the tools find a placeholder").to_owned()
+    };
+    let placeholder = seen().await;
+    for value in [Some("the-second-token"), None] {
+        provider.renew(&token.name, value).await.expect("it is renewed");
+        if value.is_some() {
+            assert!(
+                seen().await == placeholder,
+                "what runs already would not have the new one"
+            );
+        }
     }
 }
