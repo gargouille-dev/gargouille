@@ -8,8 +8,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::Result;
 
-/// How long a process has to end by itself once its input is closed, then once it is asked to
-/// ([`Running::stop`]).
+/// How long a process has to end by itself once its input is closed ([`Running::stop`]).
 pub const GRACE: Duration = Duration::from_secs(2);
 
 /// What to run in a sandbox. Its `Debug` names its variables, never their values: one may be a
@@ -73,8 +72,15 @@ impl std::fmt::Debug for Process {
     }
 }
 
-/// A process that was started, and every process it started: they end together. Dropped, they are
-/// killed at once.
+/// A process that was started. Dropped, it is killed at once, its streams held or not.
+///
+/// **Nothing it starts outlives its sandbox.** That is the promise, whatever the provider:
+///
+/// - A sandbox that can be stopped ([`Capabilities::stops`](crate::Capabilities::stops)) keeps it by
+///   being stopped. Until then, what a process left running may stay: who wants a clean start stops
+///   the sandbox. A provider may end it earlier, and nobody is to count on it.
+/// - One that can't be stopped has no other way to keep it than the process itself: all it started
+///   ends once it is stopped or dropped.
 pub trait Running: Send {
     /// How it ended, once it did. Given up and asked again, it answers all the same.
     ///
@@ -83,8 +89,9 @@ pub trait Running: Send {
     /// When how it ended can't be known (the provider is out of reach, say).
     fn ended(&mut self) -> BoxFuture<'_, Result<Exit>>;
 
-    /// Ends it, its input closed by the caller: it has [`GRACE`] to end by itself; then what is
-    /// left of it is asked to end, and killed after as long. Resolves once all of it ended.
+    /// Ends it, its input closed by the caller: it has [`GRACE`] to end by itself, and is
+    /// killed otherwise, asked first where the provider can. Resolves once it ended, or once the
+    /// provider was told to kill it.
     ///
     /// # Errors
     ///

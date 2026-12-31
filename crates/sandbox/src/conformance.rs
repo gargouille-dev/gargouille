@@ -7,6 +7,7 @@
 
 #![expect(clippy::missing_panics_doc, reason = "every check panics when a provider fails it")]
 
+use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -26,6 +27,12 @@ pub trait Fixture {
 
     /// A new sandbox to make: in a folder of its own, for a provider that works in folders.
     fn spec(&self) -> SandboxSpec;
+
+    /// What the suite lacks to run here (a server to connect to, say): its checks are then skipped,
+    /// each saying so.
+    fn lacks(&self) -> Option<String> {
+        None
+    }
 }
 
 /// What the checks run in a sandbox.
@@ -41,6 +48,11 @@ pub enum Script {
     Linger,
     /// Starts another process, which writes `late` in this file a second later; and waits for it.
     WriteLater(String),
+    /// Adds a line to this file every tenth of a second, whatever its input and whoever asks it to
+    /// end.
+    Refuse(String),
+    /// Starts another process that does as [`Refuse`](Self::Refuse), and ends at once.
+    LeaveBehind(String),
 }
 
 impl Script {
@@ -53,9 +65,15 @@ impl Script {
             Self::Where => "pwd; echo \"$GARGOUILLE_TEST\"".to_owned(),
             Self::Linger => "sleep 60".to_owned(),
             Self::WriteLater(file) => format!("(sleep 1; echo late > {file}) & wait"),
+            Self::Refuse(file) => refuse(file),
+            Self::LeaveBehind(file) => format!("({}) >/dev/null 2>&1 &", refuse(file)),
         };
         Command::new("sh", ["-c".to_owned(), script])
     }
+}
+
+fn refuse(file: &str) -> String {
+    format!("trap '' TERM; while :; do echo on >> {file}; sleep 0.1; done")
 }
 
 /// Makes a `#[tokio::test]` of each check of the suite, on the [`Fixture`] `$fixture` makes; of those
@@ -70,7 +88,9 @@ macro_rules! conformance {
             a_command_runs_in_the_workspace_with_its_variables
             a_program_not_there_is_said
             a_process_that_lingers_is_stopped
-            a_process_dropped_ends_with_those_it_started
+            a_process_that_refuses_to_end_is_killed
+            a_process_dropped_is_killed
+            what_a_process_starts_ends_with_it_or_with_its_sandbox
             files_are_read_and_written
             a_file_too_large_is_not_read
             a_sandbox_is_found_again
@@ -104,7 +124,8 @@ impl std::fmt::Debug for Checked<'_> {
 }
 
 impl Checked<'_> {
-    fn provider(&self) -> Arc<dyn SandboxProvider> {
+    /// The provider, connected to anew.
+    pub fn provider(&self) -> Arc<dyn SandboxProvider> {
         self.fixture.provider()
     }
 
@@ -118,14 +139,21 @@ impl Checked<'_> {
         sandbox
     }
 
-    /// One as the fixture says.
-    async fn made(&self) -> Arc<dyn Sandbox> {
+    /// One as the fixture says, destroyed with the check.
+    pub async fn made(&self) -> Arc<dyn Sandbox> {
         self.create(&self.fixture.spec()).await
     }
 }
 
-/// Runs `check` on `fixture`, then destroys the sandboxes it made, whether it passed or not.
+/// Runs `check` on `fixture`, then destroys the sandboxes it made, whether it passed or not. Skipped
+/// when the fixture lacks something.
 pub async fn run(fixture: &dyn Fixture, check: impl AsyncFnOnce(&Checked<'_>)) {
+    if let Some(lacking) = fixture.lacks() {
+        // Written directly: `eprintln!` in a test that passes is not shown.
+        let said = format!("skipped: {lacking}\n");
+        std::io::stderr().write_all(said.as_bytes()).expect("it is said");
+        return;
+    }
     let checked = Checked {
         fixture,
         made: Mutex::default(),
@@ -237,15 +265,17 @@ pub async fn a_command_runs_in_the_workspace_with_its_variables(checked: &Checke
     }
 }
 
-/// [`Error::NoProgram`], and [`SandboxProvider::finds`] agrees when it can tell.
+/// [`Error::NoProgram`], and [`SandboxProvider::finds`] agrees when it can tell. A word a shell alone
+/// knows is no program.
 pub async fn a_program_not_there_is_said(checked: &Checked<'_>) {
     let sandbox = checked.made().await;
-    let missing = "gargouille-no-such-program";
-    let refused = sandbox.exec(Command::new(missing, [""; 0])).await;
-    assert!(
-        matches!(&refused, Err(Error::NoProgram(program)) if program == missing),
-        "{refused:?}"
-    );
+    for missing in ["gargouille-no-such-program", "export"] {
+        let refused = sandbox.exec(Command::new(missing, [""; 0])).await;
+        assert!(
+            matches!(&refused, Err(Error::NoProgram(program)) if program == missing),
+            "{refused:?}"
+        );
+    }
     assert!(checked.provider().finds("sh"), "`sh`, which the checks run");
 }
 
@@ -261,15 +291,88 @@ pub async fn a_process_that_lingers_is_stopped(checked: &Checked<'_>) {
     assert!(took < GRACE * 4, "stopped after {took:?}");
 }
 
-/// Dropped, it is killed, and the processes it started too.
-pub async fn a_process_dropped_ends_with_those_it_started(checked: &Checked<'_>) {
+/// One that does not end when it is asked to either.
+pub async fn a_process_that_refuses_to_end_is_killed(checked: &Checked<'_>) {
     let sandbox = checked.made().await;
-    let process = started(&*sandbox, Script::WriteLater("late".to_owned()).command()).await;
+    let process = refusing(&*sandbox).await;
+    drop(process.stdin);
+    process.running.stop().await.expect("it is stopped");
+    assert!(!goes_on(&*sandbox).await);
+}
+
+/// At once, its streams held or not.
+pub async fn a_process_dropped_is_killed(checked: &Checked<'_>) {
+    let sandbox = checked.made().await;
+    let process = refusing(&*sandbox).await;
+    let _streams = (process.stdin, process.stdout, process.stderr);
+    drop(process.running);
+    assert!(!goes_on(&*sandbox).await);
+}
+
+/// Stopping the sandbox ends what a process left running there. Where a sandbox can't be stopped, it
+/// ends with the process: dropped while it runs, or stopped or dropped once it ended by itself.
+pub async fn what_a_process_starts_ends_with_it_or_with_its_sandbox(checked: &Checked<'_>) {
+    let provider = checked.provider();
+    let sandbox = checked.made().await;
+    let left = async || {
+        let mut process = started(&*sandbox, Script::LeaveBehind(ON.to_owned()).command()).await;
+        let exit = process.running.ended().await.expect("its end is known");
+        assert_eq!(exit.code, Some(0), "{exit}");
+        began(&*sandbox).await.expect("what it left runs");
+        assert!(goes_on(&*sandbox).await, "what it left ended by itself");
+        process.running
+    };
+    if provider.capabilities().stops {
+        drop(left().await);
+        provider.stop(sandbox.id()).await.expect("it stops");
+        provider.start(sandbox.id()).await.expect("it starts again");
+        assert!(!goes_on(&*sandbox).await);
+        return;
+    }
+    left().await.stop().await.expect("it is stopped");
+    assert!(!goes_on(&*sandbox).await, "stopped");
+    drop(left().await);
+    assert!(!goes_on(&*sandbox).await, "dropped");
+    let running = started(&*sandbox, Script::WriteLater("late".to_owned()).command()).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    drop(process);
+    drop(running);
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let late = sandbox.read(Path::new("late"), 16).await;
     assert!(matches!(late, Err(Error::File { .. })), "it went on: {late:?}");
+}
+
+/// The file [`Script::Refuse`] adds to in the checks.
+const ON: &str = "on";
+
+/// [`Script::Refuse`], once it began.
+async fn refusing(sandbox: &dyn Sandbox) -> Process {
+    let mut process = started(sandbox, Script::Refuse(ON.to_owned()).command()).await;
+    if let Err(error) = began(sandbox).await {
+        let ended = process.running.ended().now_or_never();
+        panic!("it writes nothing ({error}), its end: {ended:?}");
+    }
+    process
+}
+
+/// Waits for [`ON`] to be there; as long as a check has patience for.
+async fn began(sandbox: &dyn Sandbox) -> crate::Result<()> {
+    let asked = Instant::now();
+    loop {
+        match sandbox.read(Path::new(ON), 1 << 20).await {
+            Ok(_) => return Ok(()),
+            Err(error) if asked.elapsed() > GRACE * 2 => return Err(error),
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    }
+}
+
+/// Whether something still adds to [`ON`], which is there, a moment after it was to end.
+async fn goes_on(sandbox: &dyn Sandbox) -> bool {
+    let held = async || {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        sandbox.read(Path::new(ON), 1 << 20).await.expect("it is read")
+    };
+    held().await != held().await
 }
 
 /// In the workspace or by their whole path, whatever they hold, the folders above them made.

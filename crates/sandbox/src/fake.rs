@@ -36,7 +36,19 @@ pub struct Streams {
     pub stderr: Input,
     /// The files of its sandbox.
     pub files: Files,
+    /// What runs in its sandbox.
+    processes: Processes,
 }
+
+impl Streams {
+    /// Leaves `program` running once this one ended, until its sandbox stops.
+    pub fn leave(&self, program: impl Future<Output = ()> + Send + 'static) {
+        lock(&self.processes).push(tokio::spawn(program).abort_handle());
+    }
+}
+
+/// The programs started in a sandbox, ended or not.
+type Processes = Arc<Mutex<Vec<AbortHandle>>>;
 
 impl std::fmt::Debug for Streams {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -100,13 +112,12 @@ struct State {
     labels: Labels,
     stopped: bool,
     files: Files,
-    /// The programs started, ended or not.
-    processes: Vec<AbortHandle>,
+    processes: Processes,
 }
 
 impl State {
-    fn end_all(&mut self) {
-        for process in self.processes.drain(..) {
+    fn end_all(&self) {
+        for process in lock(&self.processes).drain(..) {
             process.abort();
         }
     }
@@ -160,6 +171,15 @@ impl FakeProvider {
     }
 }
 
+/// [`Script::Refuse`].
+async fn refuse(files: Files, file: String) {
+    loop {
+        let held = files.get(&file).unwrap_or_default();
+        files.put(&file, [held.as_slice(), b"on\n"].concat());
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 /// Runs the conformance suite's scripts, and no other.
 async fn shell(command: Command, mut streams: Streams) -> i32 {
     let code = async {
@@ -170,6 +190,8 @@ async fn shell(command: Command, mut streams: Streams) -> i32 {
             Script::Where,
             Script::Linger,
             Script::WriteLater("late".to_owned()),
+            Script::LeaveBehind("on".to_owned()),
+            Script::Refuse("on".to_owned()),
         ];
         let script = scripts.into_iter().find(|script| script.command().args == command.args);
         match script {
@@ -193,6 +215,8 @@ async fn shell(command: Command, mut streams: Streams) -> i32 {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 streams.files.put(file, "late\n");
             }
+            Some(Script::Refuse(file)) => refuse(streams.files, file).await,
+            Some(Script::LeaveBehind(file)) => streams.leave(refuse(streams.files.clone(), file)),
             None => {
                 streams
                     .stderr
@@ -212,6 +236,7 @@ impl SandboxProvider for FakeProvider {
             folders: false,
             listed: true,
             stops: true,
+            egress_enforced: false,
         }
     }
 
@@ -270,7 +295,7 @@ impl SandboxProvider for FakeProvider {
 
     fn destroy<'a>(&'a self, id: &'a SandboxId) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            if let Some(mut state) = lock(&self.sandboxes).by_id.remove(id) {
+            if let Some(state) = lock(&self.sandboxes).by_id.remove(id) {
                 state.end_all();
             }
             Ok(())
@@ -307,13 +332,14 @@ impl Sandbox for FakeSandbox {
                     stdout: Box::new(its_stdout),
                     stderr: Box::new(its_stderr),
                     files: state.files.clone(),
+                    processes: state.processes.clone(),
                 };
                 let running = program(command, streams);
                 let task = tokio::spawn(async move {
                     let code = running.await;
                     let _ = end.send(Some(Exit::code(code)));
                 });
-                state.processes.push(task.abort_handle());
+                lock(&state.processes).push(task.abort_handle());
                 Ok(Process {
                     stdin: Box::new(stdin),
                     stdout: Box::new(stdout),

@@ -57,6 +57,7 @@ impl SandboxProvider for HostProvider {
             folders: true,
             listed: false,
             stops: false,
+            egress_enforced: false,
         }
     }
 
