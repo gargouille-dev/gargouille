@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use gargouille::Workspace;
 use gargouille::state::SessionModel;
 use gargouille_model::agent::SessionKey;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 
 use super::{TempDir, chosen_in_inbox, click, click_with, engine, field_focused, row_id, secondary_key, wait_until};
@@ -250,6 +250,13 @@ pub fn send_draft(cx: &mut TestAppContext, window: AnyWindowHandle, message: &st
         window.press("enter", cx);
     })
     .unwrap();
+}
+
+/// Waits until a session's start says it failed, on its card.
+pub fn wait_start_failed(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    wait_until(cx, window, |window, _| {
+        !window.find_all_by_label("The session didn't start").is_empty()
+    });
 }
 
 /// An agent that says it runs (its pid, in `pids`), then takes `seconds` to start: the fake agent

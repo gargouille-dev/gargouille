@@ -17,8 +17,8 @@ use crate::support::{
     Fake, SECONDARY, SOURCES, TempDir, child, child_of, choose_in_menu, click, close_menu, engine, entry, fake_agent,
     field_value, in_margin, key, labels, link_row, links_of, margin, menu_items, open_from_its_row, open_items,
     open_items_with, open_pull_request_tab, open_workspace, painted, row_id, send, send_from_start, session_model,
-    setup, setup_with_git, shown, start_in_folder, tab_to, tabs, texts_in, value_in, wait_until, write_agents,
-    write_first_message, write_in, write_named_agents,
+    setup, setup_with_git, shown, start_in_folder, tab_to, tabs, texts_in, value_in, wait_start_failed, wait_until,
+    write_agents, write_first_message, write_in, write_named_agents,
 };
 
 /// The window on the fake source reaching `forge` with git, with `entries`; the fake agent (as
@@ -322,7 +322,7 @@ fn review_comments_for_an_item_not_read_yet_wait_for_its_repository_then_start_t
 }
 
 #[gpui_kit::test]
-fn choosing_another_agent_after_a_refusal_clears_why(cx: &mut TestAppContext) {
+fn another_agent_can_be_chosen_after_a_failed_start_what_happened_still_said(cx: &mut TestAppContext) {
     let (dir, window, workspace) = open_items_with(&[1], |dir| {
         let missing = dir.0.join("no-such-agent").display().to_string();
         write_named_agents(
@@ -340,9 +340,7 @@ fn choosing_another_agent_after_a_refusal_clears_why(cx: &mut TestAppContext) {
         window.try_find("start-place").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     send_from_start(cx, window, "keep this");
-    wait_until(cx, window, |window, _| {
-        window.try_find(gpui_kit::ElementId::from("start-problem")).is_some()
-    });
+    wait_start_failed(cx, window);
     let items = menu_items(cx, window, "start-agent");
     choose_in_menu(cx, window, &items, "Fake");
     wait_until(cx, window, |window, _| {
@@ -351,8 +349,8 @@ fn choosing_another_agent_after_a_refusal_clears_why(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(
-            window.try_find(gpui_kit::ElementId::from("start-problem")).is_none(),
-            "why the last one could not start no longer holds"
+            !window.find_all_by_label("The session didn't start").is_empty(),
+            "what happened stays said until the next start"
         );
     })
     .unwrap();
@@ -367,16 +365,11 @@ fn an_items_session_that_cannot_start_says_why_and_keeps_the_message(cx: &mut Te
         window.try_find("start-place").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     send_from_start(cx, window, "keep this");
-    wait_until(cx, window, |window, _| {
-        window.try_find(gpui_kit::ElementId::from("start-problem")).is_some()
-    });
+    wait_start_failed(cx, window);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("session-panel").is_none(), "still the item's start");
-        assert_eq!(
-            window.find(gpui_kit::ElementId::from("start-problem")).role(),
-            Some(Role::Alert)
-        );
+        assert!(!window.find_all_by_role(Role::Alert).is_empty(), "why is said at once");
     })
     .unwrap();
     let written = cx
@@ -954,9 +947,7 @@ fn starting_without_an_agent_clones_nothing(cx: &mut TestAppContext) {
             == Some("Where it runs: acme/widget".to_owned())
     });
     send_from_start(cx, window, "hello");
-    wait_until(cx, window, |window, _| {
-        window.try_find(gpui_kit::ElementId::from("start-problem")).is_some()
-    });
+    wait_start_failed(cx, window);
     for _ in 0..20 {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));

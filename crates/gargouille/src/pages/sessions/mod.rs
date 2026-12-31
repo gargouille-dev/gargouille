@@ -22,6 +22,7 @@ mod plan;
 mod push;
 mod session_start;
 mod start;
+mod start_steps;
 mod subagents;
 mod workplace;
 
@@ -53,7 +54,7 @@ pub use self::folders::SessionFolders;
 pub use self::links::{Known, Linked, Listed, Margin, OpenHandler, listed_in};
 pub use self::panel::{SessionPanel, SessionView};
 pub(crate) use self::session_start::{SessionStart, StartEvent};
-pub(crate) use self::start::{Reads, conversation_start, start_column, start_problem};
+pub(crate) use self::start::{Reads, conversation_start, first_message, start_column, start_problem, starting_column};
 pub(crate) use self::workplace::{ItemAbout, item_about};
 use crate::parts::tell::run;
 use crate::state::{Bridge, SessionList, SessionModel, SessionRow, explain};

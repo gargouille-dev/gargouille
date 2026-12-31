@@ -77,6 +77,19 @@ pub(crate) fn id_from(name: &str, fallback: &str, taken: &[String]) -> String {
     id
 }
 
+/// How long something ran: "45s", "6m 03s", "1h 05m".
+pub(crate) fn duration(millis: i64) -> SharedString {
+    let seconds = millis.max(0) / 1000;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m").into()
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds:02}s").into()
+    } else {
+        format!("{seconds}s").into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +127,12 @@ mod tests {
         assert_eq!(bytes_said(240 * 1024), "240 KB");
         assert_eq!(bytes_said(1_258_291), "1.2 MB");
         assert_eq!(bytes_said(8 * 1024 * 1024), "8 MB");
+    }
+
+    #[test]
+    fn how_long_is_said_in_its_two_largest_units() {
+        assert_eq!(duration(45_000), "45s");
+        assert_eq!(duration(363_000), "6m 03s");
+        assert_eq!(duration(3_900_000), "1h 05m");
     }
 }

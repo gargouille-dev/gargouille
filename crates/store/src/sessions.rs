@@ -46,9 +46,9 @@ use gargouille_model::agent::{
     MAX_PROMPT_BYTES, MessageRole, Patch, PermissionAnswer, PermissionCommand, PermissionOption, PermissionRequest,
     Plan, PlanEntry, PlanStatus, PromptBlock, PromptContent, Question, QuestionAnswer, RequestAnswer, RequestId,
     ResourceBody, SessionAbout, SessionContent, SessionId, SessionKey, SessionMessage, SessionState, SessionStatus,
-    SessionSummary, Subagent, SubagentCapabilities, SubagentProgress, SubagentState, SubagentUpdate, SummaryContent,
-    SystemPromptSent, Terminal, TerminalCapabilities, TerminalUpdate, ToolCall, ToolCallContent, ToolCapabilities,
-    ToolContent, ToolKind, ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
+    SessionSummary, StartSteps, Subagent, SubagentCapabilities, SubagentProgress, SubagentState, SubagentUpdate,
+    SummaryContent, SystemPromptSent, Terminal, TerminalCapabilities, TerminalUpdate, ToolCall, ToolCallContent,
+    ToolCapabilities, ToolContent, ToolKind, ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
 };
 use gargouille_model::{ItemEvent, ItemKey, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -160,7 +160,8 @@ pub(crate) mod sql {
     pub(crate) const TRANSCRIPT_SESSION: &str = concat!(
         "SELECT ",
         summary_columns!(),
-        ", system_prompt, config_options, commands, usage_used, usage_size, cost_amount, cost_currency
+        ", system_prompt, config_options, commands, usage_used, usage_size, cost_amount, cost_currency,
+          start_steps
          FROM sessions WHERE id = ?1"
     );
     /// The latest entry of a kind named `ref`: a tool call, a plan, a compaction, a request.
@@ -520,6 +521,17 @@ impl Writer<'_> {
     pub fn set_session_owns_folder(&mut self, key: SessionKey) -> Result<()> {
         self.transaction
             .execute("UPDATE sessions SET own_folder = 1 WHERE id = ?1", [key.0])?;
+        Ok(())
+    }
+
+    /// Keeps how session `key`'s first message started it, `steps`.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn set_session_start(&mut self, key: SessionKey, steps: &StartSteps) -> Result<()> {
+        let steps = to_json(steps, "sessions.start_steps")?;
+        self.update_session(key, "start_steps = ?2", "start_steps IS NOT ?2", &[&steps])?;
         Ok(())
     }
 
@@ -2638,6 +2650,7 @@ impl Reader<'_> {
         let Head {
             summary,
             system_prompt,
+            start,
             config_options,
             commands,
             usage,
@@ -2645,6 +2658,7 @@ impl Reader<'_> {
         Ok(Some(Transcript {
             summary,
             system_prompt,
+            start,
             entries,
             plan: self.session_plan(key)?,
             config_options,
@@ -2942,6 +2956,7 @@ struct Stored {
 struct Head {
     summary: SessionSummary,
     system_prompt: Option<String>,
+    start: Option<StartSteps>,
     config_options: Vec<ConfigOption>,
     commands: Vec<Command>,
     usage: Option<Usage>,
@@ -2956,9 +2971,13 @@ fn head_from(row: &Row<'_>) -> Result<Head> {
     let commands: Option<String> = row.get(25)?;
     let (used, size): (Option<i64>, Option<i64>) = (row.get(26)?, row.get(27)?);
     let (amount, currency): (Option<f64>, Option<String>) = (row.get(28)?, row.get(29)?);
+    let start: Option<String> = row.get(30)?;
     Ok(Head {
         summary,
         system_prompt,
+        start: start
+            .map(|steps| from_json(&steps, "sessions.start_steps"))
+            .transpose()?,
         config_options: config_options
             .map(|options| from_json(&options, "sessions.config_options"))
             .transpose()?

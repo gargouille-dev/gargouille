@@ -65,8 +65,8 @@ use gargouille_model::Timestamp;
 use gargouille_model::agent::{
     AgentDeletion, AgentFailure, AgentSession, CheckedAgent, ConfigOption, ConfigValue, ConfiguredAgent, Event,
     FirstMessage, MAX_SUBAGENTS, PermissionAnswer, PromptContent, PromptSupport, QuestionAnswer, RequestId,
-    SessionDraft, SessionEvent, SessionId, SessionKey, SessionStatus, SessionSummary, StartOptions, StopReason,
-    SystemPromptSent, Update, Workplace,
+    SessionDraft, SessionEvent, SessionId, SessionKey, SessionStatus, SessionSummary, StartAction, StartOptions,
+    StartSteps, StopReason, SystemPromptSent, Update, Workplace,
 };
 use gargouille_sandbox::{Command, SandboxSpec};
 use gargouille_store::NewSession;
@@ -84,8 +84,9 @@ pub use route::agent_route;
 pub(crate) use route::through_provider;
 pub(crate) use transcript::Queue;
 
+use crate::starting::{self, Steps};
 use crate::workspace::{self, Workspace, absolute};
-use crate::{Error, Result, Shared};
+use crate::{Error, Result, Shared, git};
 
 /// The running sessions, and the agent each request waiting for the user came from.
 #[derive(Default)]
@@ -719,22 +720,32 @@ pub(crate) async fn start(
     options: StartOptions,
     starting: bool,
 ) -> Result<SessionKey> {
-    start_about(shared, agent, workplace, options, None, starting).await
+    let launch = command(&shared, &agent).await?;
+    let (steps, _) = Steps::new(StartSteps::default());
+    start_about(shared, launch, workplace, (options, None), &steps, starting).await
 }
 
-/// [`start`], the session about `context` (what its items give: [`context::session_context`]),
-/// in its system prompt.
+/// [`start`] by `launch`, the session about `context` (what its items give:
+/// [`context::session_context`]), in its system prompt; its last `steps` told: its worktree's when
+/// it works in one, its agent's, which goes on until its first message is taken.
 async fn start_about(
     shared: Arc<Shared>,
-    agent: String,
+    launch: (Command, Launch),
     workplace: Workplace,
-    options: StartOptions,
-    context: Option<String>,
+    about: (StartOptions, Option<String>),
+    steps: &Steps,
     starting: bool,
 ) -> Result<SessionKey> {
-    let launch = command(&shared, &agent).await?;
+    let in_worktree = starting::in_worktree(&workplace).is_some();
+    if in_worktree {
+        steps.begin();
+    }
     let workspace = Workspace::prepare(&shared, &workplace).await?;
-    let opened = open(Arc::clone(&shared), launch, &workspace, (options, context), starting).await;
+    if in_worktree {
+        steps.done();
+    }
+    steps.begin();
+    let opened = open(Arc::clone(&shared), launch, &workspace, about, starting).await;
     match opened {
         Ok(key) => workspace.started(&shared, key).await,
         Err(_) => workspace.discard(&shared).await,
@@ -759,75 +770,139 @@ pub(crate) async fn delete_left_starting(shared: Arc<Shared>) {
     }
 }
 
-/// Starts `draft` with `message`, its first, answering on `answer`: the attachments' files
-/// checked, what its items give read ([`context::session_context`]: for its system prompt), the
-/// session started where it works ([`start`]), the message made (its text, the items' links, its
-/// attachments) and accepted, then the turn going on by itself. When
-/// any of it fails, nothing is left half-made: the session goes with its agent, the folder or
-/// worktree made for it, its row; the message is given back ([`Error::Unsent`]). Nobody waiting
-/// any more, it stops at its next step and leaves nothing; its answer dropped unkept, the session
-/// goes ([`crate::Started`]).
+/// Starts `draft` with `message`, its first, answering on `answer` and telling its `steps`
+/// ([`starting::planned`]): the attachments' files checked and its agent found, its repository
+/// cloned when it has none, what its items give read ([`context::session_context`]: for its system
+/// prompt), the session started where it works ([`start`]), the message made (its text, the items'
+/// links, its attachments) and accepted, then the turn going on by itself. When any of it fails,
+/// nothing is left half-made: the session goes with its agent, the folder or worktree made for it,
+/// its row; the message is given back ([`Error::Unsent`]). Nobody waiting any more, it stops (a
+/// clone at once, else at its next step) and leaves nothing; its answer dropped unkept, the
+/// session goes ([`crate::Started`]).
 pub(crate) async fn start_with_message(
     shared: Arc<Shared>,
     draft: SessionDraft,
     message: FirstMessage,
-    answer: crate::handle::Answer<crate::Started>,
+    steps: Steps,
+    mut answer: crate::handle::Answer<crate::Started>,
 ) {
-    let unsent = |error, message| Error::Unsent(Box::new(crate::Unsent { error, message }));
-    // What needs no agent first: nothing starts for a file that is not there.
-    if let Err(error) = attachments::checked(message.attachments.clone()).await {
-        answer.send(Err(unsent(error, message)));
-        return;
+    let started = first_message_starts(&shared, draft, &message, &steps, &mut answer).await;
+    match started {
+        Ok(Some((key, turn))) => answer.send(Ok(crate::Started {
+            key,
+            turn: crate::Handle::spawn(&tokio::runtime::Handle::current(), turn),
+            claim: crate::Claim::new(&shared, key),
+        })),
+        Ok(None) => {}
+        Err(error) => answer.send(Err(Error::Unsent(Box::new(crate::Unsent { error, message })))),
     }
+}
+
+/// The session `message` starts ([`start_with_message`]) and its first turn, not begun; `None`
+/// when nobody waits for `answer` any more, nothing left of it.
+async fn first_message_starts(
+    shared: &Arc<Shared>,
+    draft: SessionDraft,
+    message: &FirstMessage,
+    steps: &Steps,
+    answer: &mut crate::handle::Answer<crate::Started>,
+) -> Result<Option<(SessionKey, FirstTurn)>> {
+    // What needs no agent first: nothing starts for a file that is not there. None of its steps.
+    attachments::checked(message.attachments.clone()).await?;
+    // Nor is anything made, nor cloned, for an agent that is not installed.
+    let launch = command(shared, &draft.agent)
+        .await
+        .inspect_err(|_| steps.fail_at(&StartAction::Agent))?;
+    let failed = |_: &Error| steps.fail();
+    let Some(workplace) = cloned(shared, draft.workplace, steps, answer)
+        .await
+        .transpose()
+        .inspect_err(failed)?
+    else {
+        return Ok(None);
+    };
     if answer.given_up() {
-        return;
+        return Ok(None);
     }
     // What its items give, before its agent starts: it goes in the session's system prompt.
     let context = if message.items.is_empty() {
         None
     } else {
-        context::session_context(&shared, message.items.clone()).await
+        steps.begin();
+        let context = context::session_context(shared, message.items.clone()).await;
+        steps.done();
+        context
     };
     if answer.given_up() {
-        return;
+        return Ok(None);
     }
     let (about, links) = context.map_or((None, Vec::new()), |context| (Some(context.text), context.links));
-    let started = start_about(
-        Arc::clone(&shared),
-        draft.agent,
-        draft.workplace,
-        draft.options,
-        about,
-        true,
-    )
-    .await;
-    let key = match started {
-        Ok(key) => key,
-        Err(error) => return answer.send(Err(unsent(error, message))),
-    };
-    let removed = |why: &'static str| {
-        let shared = Arc::clone(&shared);
-        async move {
-            if let Err(error) = delete(shared, key).await {
-                tracing::warn!(%key, "cannot remove a session {why}: {error}");
-            }
+    let about = (draft.options, about);
+    let key = start_about(Arc::clone(shared), launch, workplace, about, steps, true)
+        .await
+        .inspect_err(failed)?;
+    let removed = |why: &'static str| async move {
+        if let Err(error) = delete(Arc::clone(shared), key).await {
+            tracing::warn!(%key, "cannot remove a session {why}: {error}");
         }
     };
     if answer.given_up() {
-        return removed("nobody waits for any more").await;
+        removed("nobody waits for any more").await;
+        return Ok(None);
     }
-    match first_turn(&shared, key, &message, links).await {
-        Ok(turn) => answer.send(Ok(crate::Started {
-            key,
-            turn: crate::Handle::spawn(&tokio::runtime::Handle::current(), turn),
-            claim: crate::Claim::new(&shared, key),
-        })),
+    match first_turn(shared, key, message, links).await {
+        Ok(turn) => {
+            steps.done();
+            // How it started, kept before it is shown.
+            let taken = steps.now();
+            if let Err(error) = shared.write(move |w| w.set_session_start(key, &taken)).await {
+                tracing::warn!(%key, "cannot keep how a session started: {error}");
+            }
+            Ok(Some((key, turn)))
+        }
         Err(error) => {
+            steps.fail();
             removed("whose first message did not go").await;
-            answer.send(Err(unsent(error, message)));
+            Err(error)
         }
     }
 }
+
+/// Where a session works, its repository cloned first when it has no clone (the first of its
+/// `steps`, not needed when a clone of it is there); `None` when nobody waits for `answer` any
+/// more, the clone stopped.
+async fn cloned(
+    shared: &Arc<Shared>,
+    workplace: Workplace,
+    steps: &Steps,
+    answer: &mut crate::handle::Answer<crate::Started>,
+) -> Option<Result<Workplace>> {
+    let Workplace::ToClone { request } = workplace else {
+        return Some(Ok(workplace));
+    };
+    steps.begin();
+    let clone = git::clone_for_session(
+        shared,
+        &request.connection,
+        &request.repository,
+        answer.given_up_at_last(),
+    )
+    .await?;
+    Some(clone.map(|clone| {
+        if clone.now {
+            steps.done();
+        } else {
+            steps.not_needed();
+        }
+        Workplace::Worktree {
+            clone: clone.path,
+            request,
+        }
+    }))
+}
+
+/// A session's first turn, begun once polled.
+type FirstTurn = futures::future::BoxFuture<'static, Result<StopReason>>;
 
 /// Session `key`'s first message, `message`, accepted, its items given as `links` (what they say
 /// is in the session's system prompt): its turn.
@@ -836,7 +911,7 @@ async fn first_turn(
     key: SessionKey,
     message: &FirstMessage,
     links: Vec<PromptContent>,
-) -> Result<futures::future::BoxFuture<'static, Result<StopReason>>> {
+) -> Result<FirstTurn> {
     // Review comments, cited in the session's folder, lead what it reads; the items' links go
     // between the text and the attachments as the message's chips.
     let prompt = match &message.review {

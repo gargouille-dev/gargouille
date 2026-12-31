@@ -2,24 +2,27 @@
 //! runs, no folder is made, nothing is stored; closing it leaves nothing. Its first message starts
 //! the session ([`SessionStart`], as an item's tab does: the agent and where it runs chosen under
 //! its composer), linked to the items it was opened with; then its tab shows the session
-//! ([`DraftEvent::Started`]). When the session cannot start, why is said and the message stays in
-//! the composer as it was written (its mentions items still); while it starts, nothing more is
-//! sent, and what is written meanwhile follows into the session's composer. Closed while its
-//! session starts, the start stops and leaves nothing.
+//! ([`DraftEvent::Started`]). While it starts, the message is in the chat with the start's steps
+//! under it; nothing more is sent, and what is written meanwhile follows into the session's
+//! composer. When the session cannot start, or the user stops it, the message is back in the
+//! composer as it was written (its mentions items still), before what was written meanwhile, the
+//! steps saying what happened. Closed while its session starts, the start stops and leaves
+//! nothing.
 
 use gargouille_model::ItemKey;
-use gargouille_model::agent::{Attachment, FirstMessage, StartOptions};
-use gargouille_ui::{Composer, ComposerEvent, ComposerState, DocumentHead, Prompt};
+use gargouille_model::agent::{FirstMessage, StartOptions};
+use gargouille_ui::tokens::Space;
+use gargouille_ui::{Composer, ComposerEvent, ComposerState, ConversationStart, DocumentHead, Prompt, StepsCard};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, Role, SharedString, Subscription, TestSupportExt as _, Window, div,
 };
 
-use super::attachments::{Attachments, AttachmentsChanged};
+use super::attachments::{Attachments, AttachmentsChanged, Pending};
 use super::folders::SessionFolders;
 use super::session_start::{SessionStart, SessionStarted, StartEvent};
 use super::workplace::ItemAbout;
-use super::{Reads, conversation_start};
+use super::{Reads, conversation_start, first_message, starting_column};
 use crate::state::Bridge;
 use crate::text;
 
@@ -42,8 +45,9 @@ pub struct DraftPanel {
     items: Vec<ItemKey>,
     /// Its start: the agent, where it runs, the first message's start.
     start: Entity<SessionStart>,
-    /// The first message sent, and what was attached to it, until the session started.
-    sending: Option<(Prompt, Vec<Attachment>)>,
+    /// The first message, out of the composer with what was attached to it, while its session
+    /// starts.
+    sending: Option<(Prompt, Vec<Pending>)>,
     /// The session started, until its tab takes it.
     started: Option<SessionStarted>,
     _subscriptions: Vec<Subscription>,
@@ -79,6 +83,7 @@ impl DraftPanel {
             cx.observe(&start, |draft, _, cx| draft.start_changed(cx)),
             cx.subscribe_in(&start, window, |draft, _, event: &StartEvent, window, cx| match event {
                 StartEvent::Started => draft.started(window, cx),
+                StartEvent::Returned => draft.returned(window, cx),
                 StartEvent::Agent => draft.refresh_placeholder(window, cx),
                 StartEvent::AgentsSettings => cx.emit(DraftEvent::AgentsSettings),
             }),
@@ -93,11 +98,8 @@ impl DraftPanel {
                             .attachments
                             .update(cx, |attachments, cx| attachments.attach(attached, cx));
                     }
-                    // Its start stopped: the message stays in the composer, nothing is left.
-                    ComposerEvent::Stop => {
-                        draft.sending = None;
-                        draft.start.update(cx, |start, cx| start.stop(cx));
-                    }
+                    // Its composer never shows Stop: its start's card does.
+                    ComposerEvent::Stop => {}
                 },
             ),
             cx.subscribe(&attachments, |_, _, AttachmentsChanged, cx| cx.notify()),
@@ -144,6 +146,12 @@ impl DraftPanel {
             && self.attachments.read(cx).pending().is_empty()
     }
 
+    /// What the user attached since its first message went: its session's composer's, once it
+    /// started.
+    pub fn take_attachments(&mut self, cx: &mut Context<Self>) -> Vec<Pending> {
+        self.attachments.update(cx, Attachments::take)
+    }
+
     /// The session its first message started, for its tab to show; once.
     pub fn take_started(&mut self) -> Option<SessionStarted> {
         self.started.take()
@@ -171,9 +179,8 @@ impl DraftPanel {
         cx.notify();
     }
 
-    /// The first message: the session starts with it. The composer keeps it until the session
-    /// started, then the message leaves it (what was written after it stays); while it starts the
-    /// composer says so and sends nothing more. Refused, it stays as it was written.
+    /// The first message: the session starts with it. It leaves the composer for the chat, with
+    /// what was attached to it; refused, it stays as it was written.
     fn send(&mut self, prompt: &Prompt, window: &mut Window, cx: &mut Context<Self>) {
         // The composer sends nothing while the session starts: this is a refusal all the same.
         if self.start.read(cx).busy() {
@@ -191,16 +198,12 @@ impl DraftPanel {
                 items.push(item.clone());
             }
         }
-        let sent: Vec<Attachment> = self
-            .attachments
-            .read(cx)
-            .pending()
-            .iter()
-            .map(|pending| pending.attachment().clone())
-            .collect();
+        self.composer
+            .update(cx, |composer, cx| composer.accept(prompt, window, cx));
+        let attached = self.attachments.update(cx, Attachments::take);
         let message = FirstMessage {
             text: prompt.text.clone(),
-            attachments: sent.clone(),
+            attachments: attached.iter().map(|pending| pending.attachment().clone()).collect(),
             items,
             review: None,
         };
@@ -208,31 +211,59 @@ impl DraftPanel {
             links: self.items.clone(),
             ..StartOptions::default()
         };
-        self.sending = Some((prompt.clone(), sent));
+        self.sending = Some((prompt.clone(), attached));
         self.start
             .update(cx, |start, cx| start.start(message, options, window, cx));
     }
 
-    /// Its session started: the message leaves the composer (what was written or attached
-    /// meanwhile stays), and its tab is told.
+    /// Its session started: its tab is told.
     fn started(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(started) = self.start.update(cx, |start, _| start.take_started()) else {
             return;
         };
-        if let Some((prompt, sent)) = self.sending.take() {
-            self.composer
-                .update(cx, |composer, cx| composer.accept(&prompt, window, cx));
-            self.attachments.update(cx, |attachments, cx| {
-                let rest: Vec<_> = attachments
-                    .take(cx)
-                    .into_iter()
-                    .filter(|pending| !sent.contains(pending.attachment()))
-                    .collect();
-                attachments.put_back(rest, cx);
-            });
-        }
+        self.sending = None;
+        SessionStart::leave_stop(&self.start, &self.composer, window, cx);
         self.started = Some(started);
         cx.emit(DraftEvent::Started);
+    }
+
+    /// Its session did not start: the message is back in the composer with what was attached to
+    /// it, before what was written and attached meanwhile.
+    fn returned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((prompt, attached)) = self.sending.take() {
+            self.composer
+                .update(cx, |composer, cx| composer.restore(&prompt, window, cx));
+            self.attachments
+                .update(cx, |attachments, cx| attachments.put_back(attached, cx));
+        }
+        SessionStart::leave_stop(&self.start, &self.composer, window, cx);
+        cx.notify();
+    }
+
+    /// Where its conversation starts: `composer`, what its agent reads, its settings; over it, the
+    /// `card` of its last start, when that one failed or was stopped.
+    fn render_start(
+        &self,
+        composer: Composer,
+        card: Option<StepsCard>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let bridge = self.bridge.read(cx);
+        let start = conversation_start(
+            "draft-start",
+            super::start::items_label(bridge, &self.items),
+            composer,
+            Reads {
+                items: &self.items,
+                chips: "draft-chip",
+            },
+            bridge,
+            |key| cx.listener(move |draft, _: &ClickEvent, _, cx| draft.leave_out(&key, cx)),
+            cx,
+        );
+        let start = start.when_some(card, ConversationStart::above);
+        let start = SessionStart::settings(&self.start, start, ("draft-agent", "draft-place", "draft-worktree"), cx);
+        super::start::start_column("draft-start-column", Vec::new(), start)
     }
 
     /// Its tab's head, as a session's says its agent and where it works.
@@ -275,25 +306,30 @@ impl Render for DraftPanel {
             text("session.composer.send"),
             text("session.composer.stop"),
         )
-        .hint(text("session.composer.hint"))
-        .status(self.start.read(cx).status(cx));
+        .hint(text("session.composer.hint"));
         let written = self.composer.read(cx).input().read(cx).value().len();
         // What the user attached comes first, before the items the agent reads.
         let composer = super::attachments::attach_to(composer, &self.attachments, None, written, "draft-attach", cx);
+        let composer = self.start.read(cx).composer(composer);
         let bridge = self.bridge.read(cx);
-        let start = conversation_start(
-            "draft-start",
-            super::start::items_label(bridge, &self.items),
-            composer,
-            Reads {
-                items: &self.items,
-                chips: "draft-chip",
-            },
-            bridge,
-            |key| cx.listener(move |draft, _: &ClickEvent, _, cx| draft.leave_out(&key, cx)),
-            cx,
-        );
-        let start = SessionStart::settings(&self.start, start, ("draft-agent", "draft-place", "draft-worktree"), cx);
+        let card = SessionStart::card(&self.start, "draft-steps", cx);
+        let state = self.start.read(cx);
+        let column = if state.busy() {
+            let message = state.message().map(|(said, items)| {
+                let home = state.home(items, cx);
+                let message = first_message(said, items, "draft-given", home, bridge, cx);
+                let attached = self.sending.iter().flat_map(|(_, attached)| attached);
+                let chips: Vec<_> = attached.map(|pending| pending.chip(None, None)).collect();
+                if chips.is_empty() {
+                    message
+                } else {
+                    message.body(div().flex().flex_wrap().gap(Space::Xs).pt(Space::Xs).children(chips))
+                }
+            });
+            starting_column("draft-chat", Vec::new(), message, card, state.scroll(), composer).into_any_element()
+        } else {
+            self.render_start(composer, card, cx).into_any_element()
+        };
         div()
             .id("draft-panel")
             .test_support()
@@ -302,12 +338,7 @@ impl Render for DraftPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(super::start::start_column("draft-start-column", Vec::new(), start)),
-            )
+            .child(div().flex_1().min_h_0().child(column))
             .children(
                 self.problem(cx)
                     .map(|problem| super::start::start_problem("draft-problem", problem)),

@@ -731,6 +731,7 @@ impl SessionPanel {
             &self.forms,
             &named,
         );
+        let rows = conversation::started(rows, model.start(), model.more_before());
         let led = self
             .context
             .brief
@@ -1541,6 +1542,12 @@ impl SessionPanel {
             .size(ControlSize::Sm)
             .on_click(cx.listener(|panel, _, window, cx| panel.push(window, cx)));
         (views, push)
+    }
+
+    /// Attaches `pending`, attached to its draft while it started, to its next message.
+    pub fn attach_pending(&mut self, pending: Vec<Pending>, cx: &mut Context<Self>) {
+        self.attachments
+            .update(cx, |attachments, cx| attachments.put_back(pending, cx));
     }
 
     /// `composer` taking attachments ([`super::attachments::attach_to`]), for this session's

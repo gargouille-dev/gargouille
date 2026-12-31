@@ -12,8 +12,8 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use gargouille_model::agent::{
     Attachment, Entry, FirstMessage, LinkFound, LinkState, ListedRepository, LocalClone, MessageRole, OpenChange,
-    PushOptions, RepositoryChoice, SessionDraft, SessionKey, SnapshotPoint, SourceRepository, StartOptions, Workplace,
-    WorktreeAt, WorktreeRequest,
+    PushOptions, RepositoryChoice, SessionDraft, SessionKey, SnapshotPoint, SourceRepository, StartAction,
+    StartOptions, StartSteps, StepProgress, Workplace, WorktreeAt, WorktreeRequest,
 };
 use gargouille_model::{Item, ItemKey, ItemLink, ItemState, ItemType, Timestamp};
 use gargouille_source::{
@@ -682,6 +682,19 @@ fn destination_of(engine: &crate::Engine, repository: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("{repository} listed, not cloned"))
 }
 
+/// Clones `repository` as a session's start does, stopped when the handle is dropped.
+fn clone_for_session(engine: &Engine, repository: &'static str) -> crate::Handle<PathBuf> {
+    let (mut answer, handle) = crate::Handle::pair();
+    let shared = Arc::clone(&engine.shared);
+    engine.runtime().spawn(async move {
+        let cloned = crate::git::clone_for_session(&shared, "forge", repository, answer.given_up_at_last()).await;
+        if let Some(cloned) = cloned {
+            answer.send(cloned.map(|cloned| cloned.path));
+        }
+    });
+    handle
+}
+
 /// A repository picked for a new session is cloned where the user keeps theirs: under the first
 /// clone root there is, by its forge's host (its connection, for a forge with no host) and its
 /// path there; said by the picker's list before, found among the clones after; picked again,
@@ -706,7 +719,7 @@ fn a_repository_picked_for_a_session_is_cloned_under_the_first_clone_root_by_its
     assert!(block_on(engine.clone_destination("forge".into(), "acme/../x".into())).is_err());
     assert!(!destination.exists(), "nothing cloned before it is asked");
 
-    let path = block_on(engine.clone_for_session("forge".into(), "acme/widget".into())).unwrap();
+    let path = block_on(clone_for_session(&engine, "acme/widget")).unwrap();
     assert_eq!(path, destination);
     assert!(path.join("README.md").exists());
     let clones = block_on(engine.local_clones(false)).unwrap();
@@ -721,7 +734,7 @@ fn a_repository_picked_for_a_session_is_cloned_under_the_first_clone_root_by_its
         "nothing beside it: no temporary folder left"
     );
     // Asked again: the clone there is used.
-    let again = block_on(engine.clone_for_session("forge".into(), "acme/widget".into())).unwrap();
+    let again = block_on(clone_for_session(&engine, "acme/widget")).unwrap();
     assert_eq!(again, path);
 }
 
@@ -734,7 +747,7 @@ fn a_clone_for_a_session_never_goes_inside_a_clone_nor_over_another_folder() {
     let base = setup.forge.base_url.clone();
     setup.user_repository("forge", &[("origin", &format!("{base}acme/api.git"))]);
     let engine = setup.engine();
-    let inside = block_on(engine.clone_for_session("forge".into(), "acme/widget".into()));
+    let inside = block_on(clone_for_session(&engine, "acme/widget"));
     let said = inside.expect_err("not inside a clone").to_string();
     assert!(said.contains("is a clone"), "{said}");
     assert!(!setup.code().join("forge/acme").exists(), "nothing written in it");
@@ -743,7 +756,7 @@ fn a_clone_for_a_session_never_goes_inside_a_clone_nor_over_another_folder() {
     let setup = Setup::new();
     let other = setup.user_repository("forge/acme/widget", &[("origin", "https://elsewhere.test/a/b.git")]);
     let engine = setup.engine();
-    let over = block_on(engine.clone_for_session("forge".into(), "acme/widget".into()));
+    let over = block_on(clone_for_session(&engine, "acme/widget"));
     let said = over.expect_err("not over another clone").to_string();
     assert!(said.contains("not a clone of acme/widget"), "{said}");
     assert!(!other.join("README.md").exists(), "left as it was");
@@ -773,7 +786,7 @@ fn a_clone_for_a_session_given_up_stops_and_leaves_nothing() {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let sources = "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
     let engine = setup.engine_with(sources, Arc::new(ForgeTokens), Some(script));
-    let cloning = engine.clone_for_session("forge".into(), "acme/widget".into());
+    let cloning = clone_for_session(&engine, "acme/widget");
     let under = setup.code().join("forge/acme");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::fs::read_dir(&under).map_or(0, Iterator::count) == 0 {
@@ -1879,6 +1892,118 @@ fn a_sessions_home_is_the_only_repository_it_was_started_with() {
     assert_eq!(home(&engine, several), None, "unlinked since");
 }
 
+/// A draft of a session in a new worktree of `acme/widget`, which is not cloned.
+fn draft_to_clone(agent: &str) -> SessionDraft {
+    SessionDraft {
+        agent: agent.into(),
+        workplace: Workplace::ToClone {
+            request: WorktreeRequest {
+                connection: "forge".into(),
+                repository: "acme/widget".into(),
+                at: WorktreeAt::DefaultBranch,
+            },
+        },
+        options: StartOptions::default(),
+        before: StartSteps::default(),
+    }
+}
+
+/// What the steps are, by name.
+fn named(steps: &StartSteps) -> Vec<&'static str> {
+    steps
+        .iter()
+        .map(|step| match step.action {
+            StartAction::Look { .. } => "look",
+            StartAction::Clone { .. } => "clone",
+            StartAction::Read { .. } => "read",
+            StartAction::Worktree { .. } => "worktree",
+            StartAction::Agent => "agent",
+        })
+        .collect()
+}
+
+fn all_done(steps: &StartSteps) -> bool {
+    steps
+        .iter()
+        .all(|step| matches!(step.progress, StepProgress::Done { .. }))
+}
+
+/// A session in a repository without a clone clones it first; what its start does is known from the
+/// first moment, and kept with the session. With a clone there already, cloning it is no step.
+#[test]
+fn a_start_clones_its_repository_first_and_says_its_steps() {
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.code()).unwrap();
+    let engine = setup.engine();
+    let message = || FirstMessage {
+        text: "hello".into(),
+        ..FirstMessage::default()
+    };
+    let draft = draft_to_clone("fake");
+    let to_come = engine.start_steps(&draft, &message());
+    assert_eq!(named(&to_come), ["clone", "worktree", "agent"]);
+    assert!(to_come.iter().all(|step| step.progress == StepProgress::ToCome));
+
+    let starting = engine.start_with_message(draft, message());
+    let progress = starting.steps();
+    assert_eq!(named(&progress.now()), ["clone", "worktree", "agent"]);
+    let (key, turn) = block_on(starting).unwrap().keep();
+    block_on(turn).unwrap();
+    let steps = progress.now();
+    assert_eq!(named(&steps), ["clone", "worktree", "agent"]);
+    assert!(all_done(&steps), "{steps:?}");
+    let transcript = block_on(engine.session(key)).unwrap().unwrap();
+    assert_eq!(transcript.start, Some(steps), "kept with the session");
+    let worktree = block_on(engine.worktree(key)).unwrap().unwrap();
+    assert!(worktree.created);
+    assert_eq!(worktree.clone, setup.code().join("forge/acme/widget"));
+
+    let again = engine.start_with_message(draft_to_clone("fake"), message());
+    let progress = again.steps();
+    let (_, turn) = block_on(again).unwrap().keep();
+    block_on(turn).unwrap();
+    let steps = progress.now();
+    assert_eq!(named(&steps), ["worktree", "agent"], "a clone is there");
+    assert!(all_done(&steps), "{steps:?}");
+}
+
+/// A repository that cannot be cloned fails the start at that step: nothing after it, nothing made.
+#[test]
+fn a_start_that_cannot_clone_fails_at_that_step() {
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.code()).unwrap();
+    let engine = setup.engine();
+    let mut draft = draft_to_clone("fake");
+    if let Workplace::ToClone { request } = &mut draft.workplace {
+        request.repository = "acme/missing".into();
+    }
+    let starting = engine.start_with_message(draft, FirstMessage::default());
+    let progress = starting.steps();
+    let Err(crate::Error::Unsent(unsent)) = block_on(starting) else {
+        panic!("the session started");
+    };
+    assert!(matches!(unsent.error, crate::Error::Git(_)), "{}", unsent.error);
+    let steps = progress.now();
+    assert_eq!(named(&steps), ["clone"], "none to come");
+    assert!(matches!(steps.failed(), Some(StartAction::Clone { .. })));
+    assert_eq!(block_on(engine.sessions()).unwrap(), Vec::new());
+}
+
+/// An agent that is not installed fails before anything is cloned for it.
+#[test]
+fn nothing_is_cloned_for_an_agent_that_cannot_start() {
+    let setup = Setup::new();
+    std::fs::create_dir_all(setup.code()).unwrap();
+    let engine = setup.engine();
+    let starting = engine.start_with_message(draft_to_clone("missing"), FirstMessage::default());
+    let progress = starting.steps();
+    assert!(block_on(starting).is_err());
+    let steps = progress.now();
+    assert_eq!(named(&steps), ["agent"]);
+    assert_eq!(steps.failed(), Some(&StartAction::Agent));
+    assert!(!setup.code().join("forge").exists(), "nothing cloned");
+}
+
 /// A session started by its first message in a worktree that cannot take it (an attachment that
 /// cannot be read) leaves nothing: no worktree, no branch, no session; the message comes back.
 #[test]
@@ -1896,6 +2021,7 @@ fn a_first_message_refused_in_a_worktree_leaves_no_worktree() {
             },
         },
         options: StartOptions::default(),
+        before: StartSteps::default(),
     };
     let message = FirstMessage {
         text: "fix it".into(),

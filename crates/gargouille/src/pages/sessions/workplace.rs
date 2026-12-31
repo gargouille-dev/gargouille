@@ -8,7 +8,7 @@
 //!
 //! Nothing is made while the user chooses: the first message starts the session where they chose
 //! ([`work_in`]). A repository not cloned yet is cloned then, where the user keeps their clones
-//! ([`Engine::clone_for_session`]), its new worktree from its default branch.
+//! ([`Engine::start_with_message`]), its new worktree from its default branch.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -218,77 +218,38 @@ pub(crate) fn found(choices: &[RepositoryChoice], query: &str) -> Vec<Place> {
     scratch.into_iter().chain(matching).collect()
 }
 
-/// Where a session starts, as its first message is sent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum WorkIn {
-    /// There, at once.
-    Now(Workplace),
-    /// In `repository` of `connection` (as `at` says), once cloned
-    /// ([`Engine::clone_for_session`]).
-    AfterCloning {
-        /// The connection.
-        connection: String,
-        /// The repository.
-        repository: String,
-        /// Where in it.
-        at: WorktreeAt,
-    },
-}
-
 /// Where a session in `place` worked as `checkout` says starts: a new folder under `root` for a
 /// scratch folder; in a clone of a connection's repository, a new worktree from its default
 /// branch, or the clone itself (in git all the same: its changes are followed and pushed); in a
 /// clone of no connection's repository, its folder; a repository not cloned, once cloned.
-pub(crate) fn work_in(place: &Place, checkout: Checkout, change: Option<u64>, root: PathBuf) -> WorkIn {
+pub(crate) fn work_in(place: &Place, checkout: Checkout, change: Option<u64>, root: PathBuf) -> Workplace {
     let at = match (checkout_in(place, checkout, change), change) {
         (Some(Checkout::Local), _) => WorktreeAt::Clone,
         (Some(Checkout::ChangeHead), Some(number)) => WorktreeAt::Change(number),
         _ => WorktreeAt::DefaultBranch,
     };
     match place {
-        Place::Scratch => WorkIn::Now(Workplace::NewFolderIn(root)),
+        Place::Scratch => Workplace::NewFolderIn(root),
         Place::Cloned { clone, .. } => match place.in_git() {
-            Some((connection, repository)) => WorkIn::Now(Workplace::Worktree {
+            Some((connection, repository)) => Workplace::Worktree {
                 clone: clone.path.clone(),
                 request: WorktreeRequest {
                     connection: connection.to_owned(),
                     repository: repository.to_owned(),
                     at,
                 },
-            }),
-            None => WorkIn::Now(Workplace::Folder(clone.path.clone())),
+            },
+            None => Workplace::Folder(clone.path.clone()),
         },
         Place::NotCloned {
             connection, repository, ..
-        } => WorkIn::AfterCloning {
-            connection: connection.clone(),
-            repository: repository.clone(),
-            at,
+        } => Workplace::ToClone {
+            request: WorktreeRequest {
+                connection: connection.clone(),
+                repository: repository.clone(),
+                at,
+            },
         },
-    }
-}
-
-/// The workplace `work` is in: at once, or once its repository is cloned (`engine` cloning it
-/// where the user keeps their clones); why not, when it cannot be cloned.
-pub(crate) async fn workplace_of(engine: &Engine, work: WorkIn) -> Result<Workplace, SharedString> {
-    match work {
-        WorkIn::Now(workplace) => Ok(workplace),
-        WorkIn::AfterCloning {
-            connection,
-            repository,
-            at,
-        } => engine
-            .clone_for_session(connection.clone(), repository.clone())
-            .await
-            .map(|clone| Workplace::Worktree {
-                clone,
-                request: WorktreeRequest {
-                    connection,
-                    repository,
-                    at,
-                },
-            })
-            .map_err(|error| crate::state::explain_git(&error)),
     }
 }
 
@@ -762,8 +723,24 @@ impl Decided {
     }
 
     /// Where the session starts: under `root` for a scratch folder ([`work_in`]).
-    pub(crate) fn work_in(&self, root: PathBuf) -> WorkIn {
+    pub(crate) fn work_in(&self, root: PathBuf) -> Workplace {
         work_in(&self.place, self.checkout, self.change(), root)
+    }
+
+    /// Where the session will likely start, while its item's repository is looked for: in it, once
+    /// cloned if it must be. Known, or not even which repository: `None`.
+    pub(crate) fn foreseen(&self) -> Option<Workplace> {
+        let ItemAbout::Repository(item) = &self.about else {
+            return None;
+        };
+        (!self.known).then(|| {
+            let place = Place::NotCloned {
+                connection: item.connection.clone(),
+                repository: item.repository.clone(),
+                destination: PathBuf::new(),
+            };
+            work_in(&place, self.checkout, item.change, PathBuf::new())
+        })
     }
 
     /// The repository looked for, while it is: said while a first message waits for it.
@@ -896,8 +873,14 @@ impl WhereItRuns {
 
     /// Where the session starts: under `root` for a scratch folder ([`work_in`]).
     #[must_use]
-    pub fn work_in(&self, root: PathBuf) -> WorkIn {
+    pub fn work_in(&self, root: PathBuf) -> Workplace {
         self.decided.work_in(root)
+    }
+
+    /// Where it will likely start, while that is looked for ([`Decided::foreseen`]).
+    #[must_use]
+    pub fn foreseen(&self) -> Option<Workplace> {
+        self.decided.foreseen()
     }
 
     /// The item's repository, once the choices are read: its clone, else to clone (where, asked
@@ -975,12 +958,11 @@ impl WhereItRuns {
     }
 
     /// Adds to `start`, after its agent, where `this` runs (setting `ids.0`) and, in a
-    /// repository, how (`ids.1`): both off for `off`'s reason, when given.
+    /// repository, how (`ids.1`).
     pub fn settings(
         this: &Entity<Self>,
         start: ConversationStart,
         ids: (&'static str, &'static str),
-        off: Option<&SharedString>,
         cx: &App,
     ) -> ConversationStart {
         let state = this.read(cx);
@@ -1001,15 +983,11 @@ impl WhereItRuns {
             move |_, cx| retrying.update(cx, |choices, cx| choices.refresh(cx)),
             &shown,
         );
-        let held = |setting: SessionSetting| match off {
-            Some(reason) => setting.disabled(reason.clone()),
-            None => setting,
-        };
-        let start = start.setting(held(place));
+        let start = start.setting(place);
         match state.decided.checkout() {
             Some(checkout) => {
                 let this = this.downgrade();
-                start.setting(held(checkout_setting(
+                start.setting(checkout_setting(
                     ids.1,
                     checkout,
                     worktree_possible(&state.decided.place),
@@ -1017,7 +995,7 @@ impl WhereItRuns {
                     move |chosen, _, cx| {
                         let _ = this.update(cx, |this, cx| this.choose_checkout(chosen, cx));
                     },
-                )))
+                ))
             }
             None => start,
         }
@@ -1127,7 +1105,7 @@ mod tests {
         assert_eq!(names(&found(&choices, "")), ["Scratch folder", "me/widget"]);
         let places = found(&choices, "acme/");
         assert_eq!(names(&places), ["acme/widget"]);
-        let WorkIn::Now(Workplace::Worktree { request, .. }) =
+        let Workplace::Worktree { request, .. } =
             work_in(&places[0], Checkout::NewWorktree, None, PathBuf::from("/root"))
         else {
             panic!("in git");
@@ -1141,7 +1119,7 @@ mod tests {
     fn a_scratch_folder_starts_in_a_new_folder_under_the_root() {
         assert_eq!(
             work_in(&Place::Scratch, Checkout::NewWorktree, None, PathBuf::from("/root")),
-            WorkIn::Now(Workplace::NewFolderIn(PathBuf::from("/root")))
+            Workplace::NewFolderIn(PathBuf::from("/root"))
         );
         assert_eq!(checkout_in(&Place::Scratch, Checkout::Local, None), None);
     }
@@ -1150,15 +1128,13 @@ mod tests {
     fn a_clone_starts_in_a_new_worktree_from_the_default_branch_or_in_itself() {
         let places = found(&choices(), "acme/widget");
         let place = places.first().unwrap();
-        let worktree = |at| {
-            WorkIn::Now(Workplace::Worktree {
-                clone: PathBuf::from("/src/widget"),
-                request: WorktreeRequest {
-                    connection: "fake".into(),
-                    repository: "acme/widget".into(),
-                    at,
-                },
-            })
+        let worktree = |at| Workplace::Worktree {
+            clone: PathBuf::from("/src/widget"),
+            request: WorktreeRequest {
+                connection: "fake".into(),
+                repository: "acme/widget".into(),
+                at,
+            },
         };
         assert_eq!(
             work_in(place, Checkout::NewWorktree, None, PathBuf::from("/root")),
@@ -1177,7 +1153,7 @@ mod tests {
         assert_eq!(checkout_in(place, Checkout::NewWorktree, None), Some(Checkout::Local));
         assert_eq!(
             work_in(place, Checkout::NewWorktree, None, PathBuf::from("/root")),
-            WorkIn::Now(Workplace::Folder(PathBuf::from("/src/notes")))
+            Workplace::Folder(PathBuf::from("/src/notes"))
         );
     }
 
@@ -1186,18 +1162,22 @@ mod tests {
         let places = found(&choices(), "gadget");
         assert_eq!(
             work_in(&places[0], Checkout::NewWorktree, None, PathBuf::from("/root")),
-            WorkIn::AfterCloning {
-                connection: "fake".into(),
-                repository: "acme/gadget".into(),
-                at: WorktreeAt::DefaultBranch,
+            Workplace::ToClone {
+                request: WorktreeRequest {
+                    connection: "fake".into(),
+                    repository: "acme/gadget".into(),
+                    at: WorktreeAt::DefaultBranch,
+                },
             }
         );
         assert_eq!(
             work_in(&places[0], Checkout::Local, None, PathBuf::from("/root")),
-            WorkIn::AfterCloning {
-                connection: "fake".into(),
-                repository: "acme/gadget".into(),
-                at: WorktreeAt::Clone,
+            Workplace::ToClone {
+                request: WorktreeRequest {
+                    connection: "fake".into(),
+                    repository: "acme/gadget".into(),
+                    at: WorktreeAt::Clone,
+                },
             }
         );
     }
@@ -1261,8 +1241,7 @@ mod tests {
             checkout_in(own, Checkout::ChangeHead, change),
             Some(Checkout::ChangeHead)
         );
-        let WorkIn::Now(Workplace::Worktree { request, .. }) =
-            work_in(own, Checkout::ChangeHead, change, PathBuf::from("/root"))
+        let Workplace::Worktree { request, .. } = work_in(own, Checkout::ChangeHead, change, PathBuf::from("/root"))
         else {
             panic!("in git");
         };
@@ -1332,6 +1311,25 @@ mod tests {
         assert!(!held.about(ItemAbout::Nothing));
         held.hold(false);
         assert_eq!(held, before, "nothing changed while it started");
+    }
+
+    #[test]
+    fn while_its_repository_is_looked_for_a_start_is_foreseen_in_it_to_clone() {
+        assert_eq!(Decided::new(ItemAbout::Nothing).foreseen(), None);
+        assert_eq!(Decided::new(ItemAbout::Unread).foreseen(), None, "which is not known");
+        let mut decided = Decided::new(ItemAbout::Repository(item(Some(7))));
+        assert_eq!(
+            decided.foreseen(),
+            Some(Workplace::ToClone {
+                request: WorktreeRequest {
+                    connection: "fake".into(),
+                    repository: item(None).repository,
+                    at: WorktreeAt::Change(7),
+                },
+            })
+        );
+        decided.preselect(Some(&choices()));
+        assert_eq!(decided.foreseen(), None, "known");
     }
 
     #[test]

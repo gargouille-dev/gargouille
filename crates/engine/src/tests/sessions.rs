@@ -8,7 +8,8 @@ use std::time::Duration;
 use futures::executor::block_on;
 use gargouille_model::agent::{
     AgentDeletion, AgentFailure, Attachment, Entry, FirstMessage, MessageRole, SessionDraft, SessionKey, SessionStatus,
-    SessionSummary, StartOptions, StopReason, SystemPromptSent, ToolStatus, Transcript, Workplace,
+    SessionSummary, StartAction, StartOptions, StartSteps, StopReason, SystemPromptSent, ToolStatus, Transcript,
+    Workplace,
 };
 
 use super::{TempDir, changes_from_now, start_with_fake_agent};
@@ -767,6 +768,7 @@ fn draft_in(root: &Path, agent: &str) -> SessionDraft {
         agent: agent.into(),
         workplace: Workplace::NewFolderIn(root.to_path_buf()),
         options: StartOptions::default(),
+        before: StartSteps::default(),
     }
 }
 
@@ -782,7 +784,7 @@ fn a_draft_session_is_started_by_its_first_message() {
     assert_eq!(block_on(engine.sessions()).unwrap(), Vec::new());
 
     let item = gargouille_model::ItemKey::change("github", "github.com", "acme/widget", 7);
-    let started = block_on(engine.start_with_message(
+    let starting = engine.start_with_message(
         draft,
         FirstMessage {
             text: "hello there".into(),
@@ -790,9 +792,21 @@ fn a_draft_session_is_started_by_its_first_message() {
             items: vec![item],
             review: None,
         },
-    ))
-    .unwrap();
-    let (key, turn) = started.keep();
+    );
+    let progress = starting.steps();
+    let (key, turn) = block_on(starting).unwrap().keep();
+    // Its folder is no step of its own.
+    let steps = progress.now();
+    let actions: Vec<_> = steps.iter().map(|step| step.action.clone()).collect();
+    assert_eq!(
+        actions,
+        [
+            StartAction::Read {
+                items: vec!["acme/widget#7".into()]
+            },
+            StartAction::Agent
+        ]
+    );
     assert_eq!(block_on(turn).unwrap(), StopReason::EndTurn);
     let transcript = transcript(&engine, key);
     assert_eq!(
@@ -907,6 +921,12 @@ fn a_first_message_that_cannot_go_leaves_nothing_and_is_given_back() {
         "a file that is not there is refused before any agent starts"
     );
     assert!(!root.exists(), "nor any folder made");
+
+    // Nor is any of its steps to blame: the file is.
+    let starting = engine.start_with_message(draft_in(&root, "fake"), message.clone());
+    let progress = starting.steps();
+    assert!(block_on(starting).is_err());
+    assert_eq!(progress.now().failed(), None);
 
     let Err(Error::Unsent(unsent)) = block_on(engine.start_with_message(draft_in(&root, "missing"), message.clone()))
     else {
