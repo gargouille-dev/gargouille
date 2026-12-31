@@ -11,6 +11,7 @@
 //! Sub-agents (child sessions an agent announces) and messages between sessions are in
 //! `subagent`. Background work (ACP v2 only: the list of what runs independently of a session's
 //! foreground work, tool calls that outlive their turn, the agent's terminals) is in `background`.
+//! What starting a session does, step by step, is in `start`.
 //! A session working in git (its worktree, snapshots, pushing, linked pull or merge requests) is in
 //! `worktree`. Whether an agent is signed in and its accounts (ACP `auth/status`) are in
 //! `sign_in`; the LLM providers it lets the client configure (ACP `providers/*`) in `provider`.
@@ -23,6 +24,7 @@ mod prompt;
 mod provider;
 mod requests;
 mod sign_in;
+mod start;
 mod stored;
 mod subagent;
 mod worktree;
@@ -53,6 +55,7 @@ pub use requests::{
     PermissionOption, PermissionRequest, Question, QuestionAnswer, RequestId, TextFormat, Value,
 };
 pub use sign_in::{Account, SignInState, SignInStatus};
+pub use start::{StartAction, StartStep, StartSteps, StepProgress};
 pub use stored::{
     AgentDeletion, AgentSession, Entry, FirstMessage, FirstReview, SessionAbout, SessionDraft, SessionEvent,
     SessionKey, SessionStatus, SessionSummary, StartOptions, SubagentProgress, SystemPromptSent, ToolCallContent,

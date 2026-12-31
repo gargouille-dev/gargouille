@@ -124,7 +124,7 @@ enum Kind {
 impl Workspace {
     /// Where a new session works, as `workplace` asks: made now when it has to be. Nothing is
     /// stored yet; a start that fails [`discard`](Self::discard)s it.
-    pub(crate) async fn prepare(shared: &Shared, workplace: &Workplace) -> Result<Self> {
+    pub(crate) async fn prepare(shared: &Arc<Shared>, workplace: &Workplace) -> Result<Self> {
         Ok(match workplace {
             Workplace::Folder(folder) => Self {
                 folder: absolute(folder)?,
@@ -135,13 +135,22 @@ impl Workspace {
                 kind: Kind::Made,
             },
             Workplace::Worktree { clone, request } => {
-                let worktree = git::prepare(shared, &absolute(clone)?, request).await?;
-                Self {
-                    folder: worktree.path.clone(),
-                    kind: Kind::Git(worktree),
-                }
+                Self::in_git(git::prepare(shared, &absolute(clone)?, request).await?)
+            }
+            Workplace::ToClone { request } => {
+                let cloned =
+                    git::clone_for_session(shared, &request.connection, &request.repository, std::future::pending());
+                let clone = cloned.await.ok_or(Error::Stopped)??;
+                Self::in_git(git::prepare(shared, &clone.path, request).await?)
             }
         })
+    }
+
+    fn in_git(worktree: Worktree) -> Self {
+        Self {
+            folder: worktree.path.clone(),
+            kind: Kind::Git(worktree),
+        }
     }
 
     /// Stored session `key`'s, in `folder`. What cannot be read is told as the user's own folder:

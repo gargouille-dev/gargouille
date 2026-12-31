@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use gargouille_model::agent::{
     CloseReason, CompactionStatus, Entry, MessageRole, NoticeSeverity, PermissionAnswer, PermissionRequest, Plan,
-    PromptBlock, Question, QuestionAnswer, RequestId, SessionKey, SessionSummary, ToolCall, ToolCallContent, ToolKind,
-    ToolStatus, TranscriptEntry, is_file_uri, is_image_file,
+    PromptBlock, Question, QuestionAnswer, RequestId, SessionKey, SessionSummary, StartSteps, ToolCall,
+    ToolCallContent, ToolKind, ToolStatus, TranscriptEntry, is_file_uri, is_image_file,
 };
 use gargouille_model::{Container, ItemKey, Timestamp, UserAction};
 use gargouille_ui::theme::ActiveColors as _;
@@ -31,6 +31,7 @@ use gpui_kit::{
 
 use super::attachments::{self, SentAttachment};
 use super::panel::SessionPanel;
+use super::start_steps::{Standing, steps_card};
 use crate::parts::images::preview::{Gallery, Shows};
 use crate::parts::images::{Files, Folders, Origin};
 use crate::parts::item::{BriefCard, EventShown, ItemPanel, Lead};
@@ -100,6 +101,8 @@ pub(crate) enum ConvRow {
     /// The brief of the item the conversation is about, as far as its height goes. The card is
     /// the item panel's, drawn as it is now.
     Brief(BriefCard),
+    /// How the session's first message started it, step by step, right under that message.
+    Started(StartSteps),
     /// The agent works.
     Working,
 }
@@ -203,6 +206,18 @@ pub(crate) fn rows(
         } else {
             rows.push(ConvRow::Working);
         }
+    }
+    rows
+}
+
+/// `rows` with how the session started (`start`) under the user's first message; as they are when
+/// it is not held yet (`more_before`: earlier entries may be read), or nothing was kept of it.
+pub(crate) fn started(mut rows: Vec<ConvRow>, start: Option<&StartSteps>, more_before: bool) -> Vec<ConvRow> {
+    let Some(start) = start.filter(|_| !more_before) else {
+        return rows;
+    };
+    if let Some(at) = rows.iter().position(|row| matches!(row, ConvRow::User { .. })) {
+        rows.insert(at + 1, ConvRow::Started(start.clone()));
     }
     rows
 }
@@ -658,6 +673,14 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, window: &mut Window, 
             .as_ref()
             .and_then(|panel| ItemPanel::brief(panel, cx))
             .unwrap_or_else(|| gpui_kit::div().into_any_element()),
+        ConvRow::Started(steps) => steps_card(
+            "session-steps",
+            steps,
+            &Standing::Started,
+            Some(&context.agent),
+            Timestamp::now(),
+        )
+        .into_any_element(),
         ConvRow::Working => Marker::working("session-working", text("session.working")).into_any_element(),
     }
 }
@@ -1321,6 +1344,26 @@ mod tests {
         let rows = rows(&entries, false, false, false, &HashMap::new(), &|_| None);
         assert_eq!(rows.len(), 3);
         assert!(matches!(&rows[1], ConvRow::Trace { seq: 2, steps, running: false } if steps.len() == 3));
+    }
+
+    #[test]
+    fn how_it_started_is_under_the_first_message_once_that_one_is_held() {
+        let entries = [
+            message(1, MessageRole::User, "fix it"),
+            message(2, MessageRole::Agent, "done"),
+            message(3, MessageRole::User, "thanks"),
+        ];
+        let rows = |more| rows(&entries, more, false, false, &HashMap::new(), &|_| None);
+        let steps = StartSteps::new([gargouille_model::agent::StartAction::Agent]);
+        let with = started(rows(false), Some(&steps), false);
+        assert_eq!(with.len(), 4);
+        assert_eq!(with[1], ConvRow::Started(steps.clone()));
+        assert_eq!(
+            started(rows(true), Some(&steps), true),
+            rows(true),
+            "not its first message"
+        );
+        assert_eq!(started(rows(false), None, false), rows(false));
     }
 
     #[test]

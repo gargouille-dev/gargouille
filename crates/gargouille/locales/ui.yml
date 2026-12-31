@@ -2398,12 +2398,6 @@ session.draft.panel:
   en: New session
 session.draft.stop:
   en: Stop starting
-session.draft.starting:
-  en: Starting the session…
-session.draft.looking_for:
-  en: "Looking for %{repository}…"
-session.draft.cloning:
-  en: "Cloning %{repository}…"
 session.draft.settings:
   en: Session settings
 start.agent.name:
@@ -2932,8 +2926,126 @@ workplace.worktree.change:
   en: "At #%{number}"
 workplace.worktree.change.detail:
   en: "A worktree of its own at the pull or merge request's head, on a new branch"
-start.held:
-  en: Can't be changed while the session starts
+start.starting:
+  en: "Starting the session"
+start.started:
+  en: "Session started"
+start.failed:
+  en: "The session didn't start"
+start.stopped:
+  en: "Stopped by you"
+start.stopped.clone:
+  en: "What was cloned so far was removed."
+start.stop:
+  en: "Stop"
+start.send_off:
+  en: "The session is starting"
+start.head.starting:
+  en: "Starting"
+start.head.failed:
+  en: "Didn't start"
+start.head.stopped:
+  en: "Stopped"
+start.look.to_come:
+  en: "Look for a clone of %{repository}"
+start.look.running:
+  en: "Looking for a clone of %{repository}"
+start.look.done:
+  en: "Looked for a clone of %{repository}"
+start.look.failed:
+  en: "Couldn't look for a clone of %{repository}"
+start.look.stopped:
+  en: "Stopped looking for a clone of %{repository}"
+start.look_any.to_come:
+  en: "Look for its repository"
+start.look_any.running:
+  en: "Looking for its repository"
+start.look_any.done:
+  en: "Looked for its repository"
+start.look_any.failed:
+  en: "Couldn't look for its repository"
+start.look_any.stopped:
+  en: "Stopped looking for its repository"
+start.clone.to_come:
+  en: "Clone %{repository}"
+start.clone.running:
+  en: "Cloning %{repository}"
+start.clone.done:
+  en: "Cloned %{repository}"
+start.clone.failed:
+  en: "Couldn't clone %{repository}"
+start.clone.stopped:
+  en: "Stopped cloning %{repository}"
+start.read.to_come:
+  en: "Read %{item}"
+start.read.running:
+  en: "Reading %{item}"
+start.read.done:
+  en: "Read %{item}"
+start.read.failed:
+  en: "Couldn't read %{item}"
+start.read.stopped:
+  en: "Stopped reading %{item}"
+start.read_items.to_come:
+  en: "Read %{count} items"
+start.read_items.running:
+  en: "Reading %{count} items"
+start.read_items.done:
+  en: "Read %{count} items"
+start.read_items.failed:
+  en: "Couldn't read %{count} items"
+start.read_items.stopped:
+  en: "Stopped reading %{count} items"
+start.worktree.to_come:
+  en: "Create a worktree"
+start.worktree.running:
+  en: "Creating a worktree"
+start.worktree.done:
+  en: "Created a worktree"
+start.worktree.failed:
+  en: "Couldn't create a worktree"
+start.worktree.stopped:
+  en: "Stopped creating a worktree"
+start.worktree_at.to_come:
+  en: "Create a worktree at #%{number}"
+start.worktree_at.running:
+  en: "Creating a worktree at #%{number}"
+start.worktree_at.done:
+  en: "Created a worktree at #%{number}"
+start.worktree_at.failed:
+  en: "Couldn't create a worktree at #%{number}"
+start.worktree_at.stopped:
+  en: "Stopped creating a worktree at #%{number}"
+start.agent.to_come:
+  en: "Start %{agent}"
+start.agent.running:
+  en: "Starting %{agent}"
+start.agent.done:
+  en: "Started %{agent}"
+start.agent.failed:
+  en: "Couldn't start %{agent}"
+start.agent.stopped:
+  en: "Stopped starting %{agent}"
+start.agent_any.to_come:
+  en: "Start the agent"
+start.agent_any.running:
+  en: "Starting the agent"
+start.agent_any.done:
+  en: "Started the agent"
+start.agent_any.failed:
+  en: "Couldn't start the agent"
+start.agent_any.stopped:
+  en: "Stopped starting the agent"
+start.state.to_come:
+  en: "to do"
+start.state.running:
+  en: "running"
+start.state.done:
+  en: "done"
+start.state.failed:
+  en: "failed"
+start.state.stopped:
+  en: "stopped"
 start.busy:
   en: "A session about it is starting: send this once it has started."
 update.check:

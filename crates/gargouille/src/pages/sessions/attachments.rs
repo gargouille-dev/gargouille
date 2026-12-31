@@ -385,11 +385,14 @@ impl Attachments {
 
     /// Puts back `pending`, taken to be sent and not sent, before what was attached since. Each
     /// file is looked at again: it may have changed or gone since (why the engine refused it).
+    /// Another composer's too (a draft's, its session started): what is attached next is told
+    /// apart from them.
     pub fn put_back(&mut self, pending: Vec<Pending>, cx: &mut Context<Self>) {
         if pending.is_empty() {
             return;
         }
         for pending in &pending {
+            self.next = self.next.max(pending.id + 1);
             if let Attachment::File { path } = &pending.attachment {
                 self.look(pending.id, path.clone(), cx);
             }

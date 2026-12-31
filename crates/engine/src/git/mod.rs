@@ -23,6 +23,7 @@ pub(crate) mod snapshot;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -265,9 +266,38 @@ async fn clone_repository(shared: &Shared, connection: &str, repository: &str) -
     Ok(path)
 }
 
+/// The clone a session works in ([`clone_for_session`]).
+pub(crate) struct ClonedFor {
+    /// Where it is.
+    pub(crate) path: PathBuf,
+    /// It was cloned now: no clone of it was there.
+    pub(crate) now: bool,
+}
+
+/// A clone of `repository` of `connection` for a session to work in ([`clone_under_root`]), unless
+/// it is `given_up` meanwhile (`None`): git is stopped then and what it made removed.
+pub(crate) async fn clone_for_session(
+    shared: &Arc<Shared>,
+    connection: &str,
+    repository: &str,
+    given_up: impl Future<Output = ()>,
+) -> Option<Result<ClonedFor>> {
+    // Given up: git is killed with the clone's future, its folder removed below.
+    let cloned = tokio::select! {
+        cloned = clone_under_root(shared, connection, repository) => Some(cloned),
+        () = given_up => None,
+    };
+    if cloned.is_none() {
+        discard_partial(shared, connection, repository).await;
+    }
+    cloned
+}
+
 /// Clones `repository` of `connection` where [`clones::destination`] says, unless that very
-/// clone is there ([`Engine::clone_for_session`]).
-async fn clone_for_session(shared: &Arc<Shared>, connection: &str, repository: &str) -> Result<PathBuf> {
+/// clone is there: where it is, and whether it was cloned now. It is cloned beside its place first
+/// and moved there once whole, so a clone cut short is never taken for one. The clones found are
+/// read again, the new one among them ([`Engine::local_clones`]).
+async fn clone_under_root(shared: &Arc<Shared>, connection: &str, repository: &str) -> Result<ClonedFor> {
     let path = clones::destination(shared, connection, repository)?;
     let root = shared
         .git
@@ -275,9 +305,10 @@ async fn clone_for_session(shared: &Arc<Shared>, connection: &str, repository: &
         .first_root()
         .map_or_else(|| shared.git.root.clone(), Path::to_path_buf);
     let forge = forge(shared, connection, repository, TokenUse::Read).await?;
-    {
+    let now = {
         let _cloning = shared.git.cloning.lock().await;
-        if !clones::may_clone_into(shared, &root, &path, connection, repository).await? {
+        let there = clones::may_clone_into(shared, &root, &path, connection, repository).await?;
+        if !there {
             let partial = partial_path(&path);
             // One left by a clone cut short (the app quit) goes first.
             let _ = tokio::fs::remove_dir_all(&partial).await;
@@ -294,9 +325,10 @@ async fn clone_for_session(shared: &Arc<Shared>, connection: &str, repository: &
                 return Err(error);
             }
         }
-    }
+        !there
+    };
     clones::local(shared, true).await;
-    Ok(path)
+    Ok(ClonedFor { path, now })
 }
 
 /// Where a clone for a session is made before it is whole: beside `path`, hidden (never looked
@@ -474,44 +506,11 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { clone_repository(&shared, &connection, &repository).await }))
     }
 
-    /// Where [`Engine::clone_for_session`] would clone `repository` of `connection`, listed by
-    /// the connection or not (an item's repository): under the first clone root there is, by its
-    /// forge's host.
+    /// Where a session's start ([`Engine::start_with_message`]) would clone `repository` of
+    /// `connection`, listed by the connection or not (an item's repository): under the first clone
+    /// root there is, by its forge's host.
     pub fn clone_destination(&self, connection: String, repository: String) -> Handle<PathBuf> {
         self.spawn(move |shared| Box::pin(async move { clones::destination(&shared, &connection, &repository) }))
-    }
-
-    /// Clones `repository` of `connection` for a new session to work in, where the picker said
-    /// ([`RepositoryChoice::NotCloned`]'s `destination`: under the first clone root there is, by
-    /// its forge's host), with the connection's read token (never written anywhere): its path.
-    /// A clone of that very repository already there is used. Never inside another clone, nor
-    /// over a folder that is something else: refused, said why. It is cloned beside its place
-    /// first and moved there once whole, so a clone cut short is never taken for one. Given up
-    /// (the handle dropped), git is stopped and what it made removed. The clones found are read
-    /// again, the new one among them ([`Engine::local_clones`]).
-    ///
-    /// [`RepositoryChoice::NotCloned`]: gargouille_model::agent::RepositoryChoice::NotCloned
-    pub fn clone_for_session(&self, connection: String, repository: String) -> Handle<PathBuf> {
-        let (answer, handle) = Handle::pair();
-        let shared = Arc::clone(&self.shared);
-        self.runtime().spawn(async move {
-            let cloning = clone_for_session(&shared, &connection, &repository);
-            let given_up = async {
-                while !answer.given_up() {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-            };
-            // Given up: git is killed with the clone's future, its folder removed below.
-            let cloned = tokio::select! {
-                cloned = cloning => Some(cloned),
-                () = given_up => None,
-            };
-            match cloned {
-                Some(cloned) => answer.send(cloned),
-                None => discard_partial(&shared, &connection, &repository).await,
-            }
-        });
-        handle
     }
 
     /// Whether Gargouille's git reaches the repositories of `connection` (its kind says how): a

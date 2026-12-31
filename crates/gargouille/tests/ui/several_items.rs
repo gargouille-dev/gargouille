@@ -16,7 +16,8 @@ use crate::support::{
     link_id, link_row, linked_details, links_of, numbers, open_pull_request_tab, open_views, open_views_after,
     open_workspace, painted, palette_find, palette_rows, press, row_id, said_label, secondary_key, send, send_draft,
     send_from_start, session_model, settings_row, setup, shown_menu, start_again, tab_to, tabs, user_messages,
-    view_entry, view_row, views_fake, wait_until, wait_with_clock, write_agents, write_first_message, write_in,
+    view_entry, view_row, views_fake, wait_start_failed, wait_until, wait_with_clock, write_agents,
+    write_first_message, write_in,
 };
 
 #[gpui_kit::test]
@@ -916,9 +917,7 @@ fn items_chosen_open_their_draft_even_when_its_agent_cannot_start_and_its_first_
     let (dir, window, workspace) = inbox_of_three_with_agent(cx, &|_| "gargouille-no-such-agent".into());
     draft_with_chosen(cx, window, &workspace, &[3, 1]);
     send_draft(cx, window, "keep this");
-    wait_until(cx, window, |window, _| {
-        window.try_find(gpui_kit::ElementId::from("draft-problem")).is_some()
-    });
+    wait_start_failed(cx, window);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find(draft_chip(3)).is_some() && window.try_find(draft_chip(1)).is_some());

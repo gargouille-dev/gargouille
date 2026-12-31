@@ -14,8 +14,8 @@ use super::{Forge, open_on_forge_with, same_folder, setting_label, tab_until, wr
 use crate::support::{
     Fake, SECONDARY, SOURCES, TempDir, checked_items, chip_in, choose_in_menu, click, click_labelled, close_menu,
     draft_text, engine, entry, fake_agent, field_focused, focused, key, labels, menu_items, open_draft, open_workspace,
-    painted, row_id, send, send_draft, setup, tab_to_field, tabs, user_messages, wait_until, write_agents,
-    write_named_agents,
+    painted, row_id, send, send_draft, setup, tab_to_field, tabs, user_messages, wait_start_failed, wait_until,
+    write_agents, write_named_agents,
 };
 #[cfg(unix)]
 use crate::support::{field_value, open_items_with, send_from_start, slow_agent};
@@ -124,16 +124,11 @@ fn a_drafts_first_message_that_fails_keeps_its_text_and_leaves_nothing(cx: &mut 
     open_draft(cx, window, &workspace);
 
     send_draft(cx, window, "keep this");
-    wait_until(cx, window, |window, _| {
-        window.try_find(gpui_kit::ElementId::from("draft-problem")).is_some()
-    });
+    wait_start_failed(cx, window);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("session-panel").is_none(), "still a draft");
-        assert_eq!(
-            window.find(gpui_kit::ElementId::from("draft-problem")).role(),
-            Some(Role::Alert)
-        );
+        assert!(!window.find_all_by_role(Role::Alert).is_empty(), "why is said at once");
     })
     .unwrap();
     assert_eq!(draft_text(cx, &workspace), "keep this", "the text stays");
@@ -565,15 +560,17 @@ fn a_forge_repository_not_cloned_is_cloned_under_the_clone_root_when_the_drafts_
 
     tab_to_field(cx, window, "draft-composer");
     send_draft(cx, window, "hello");
-    // The composer says it clones, before the session starts.
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            painted(window).contains("Cloning acme/widget…"),
-            "the progress says it clones"
-        );
-    })
-    .unwrap();
+    // In the chat at once, what it will do under it: all known from the first moment.
+    let steps = start_steps(cx, window);
+    assert_eq!(steps.len(), 3, "{steps:?}");
+    assert!(steps[0].contains("acme/widget"), "it is cloned: {steps:?}");
+    assert!(steps[1].contains("a worktree"), "{steps:?}");
+    assert!(steps[2].contains("Fake"), "{steps:?}");
+    assert_eq!(
+        draft_text(cx, &workspace),
+        "",
+        "the message left the field for the chat"
+    );
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     let key = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
@@ -593,8 +590,8 @@ fn a_forge_repository_not_cloned_is_cloned_under_the_clone_root_when_the_drafts_
     );
 }
 
-/// While its session starts, where it runs is decided: a choice made meanwhile changes nothing
-/// it shows, and the session starts where the message was sent for.
+/// While its session starts, where it runs is decided: its settings are gone with the form, its
+/// head says them, and the session starts where the message was sent for.
 #[cfg(unix)]
 #[gpui_kit::test]
 fn the_drafts_settings_hold_while_its_session_starts(cx: &mut TestAppContext) {
@@ -619,24 +616,17 @@ fn the_drafts_settings_hold_while_its_session_starts(cx: &mut TestAppContext) {
     send_draft(cx, window, "hello");
     cx.run_until_parked();
 
-    // Its place can't be picked meanwhile: off, a click opens nothing.
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("draft-place").disabled(), Some(true));
-        window.click("draft-place", cx);
+        for id in ["draft-agent", "draft-place", "draft-worktree"] {
+            assert!(window.try_find(id).is_none(), "{id} is not offered meanwhile");
+        }
     })
     .unwrap();
-    cx.run_until_parked();
-    assert!(workplace_choices(cx, window).is_empty(), "nothing opens");
-    assert_eq!(
-        setting_label(cx, window, "draft-place").as_deref(),
-        Some("Where it runs: acme/widget"),
-        "still where the message was sent for"
-    );
     assert_eq!(
         head_parts(cx, window),
         ["Fake", "acme/widget", "New worktree"],
-        "and its head says so"
+        "its head says where the message was sent for"
     );
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     let key = cx
@@ -685,12 +675,27 @@ fn a_repository_that_cannot_be_cloned_keeps_the_message_and_leaves_nothing(cx: &
 
     tab_to_field(cx, window, "draft-composer");
     send_draft(cx, window, "keep this");
-    wait_until(cx, window, |window, _| {
-        window.try_find(gpui_kit::ElementId::from("draft-problem")).is_some()
-    });
+    wait_start_failed(cx, window);
+    let steps = start_steps(cx, window);
+    assert_eq!(steps.len(), 1, "none after the one that failed: {steps:?}");
+    assert!(
+        steps[0].starts_with("Couldn't clone acme/missing, failed, "),
+        "{steps:?}"
+    );
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("session-panel").is_none(), "still a draft");
+        assert!(
+            window
+                .find_all_by_role(Role::Alert)
+                .into_iter()
+                .any(|why| why.label().is_some_and(|why| why.starts_with("Git: "))),
+            "why, in git's words"
+        );
+        assert!(
+            window.find("draft-place").disabled() != Some(true),
+            "all can be changed"
+        );
     })
     .unwrap();
     assert_eq!(draft_text(cx, &workspace), "keep this", "the text stays");
@@ -701,6 +706,49 @@ fn a_repository_that_cannot_be_cloned_keeps_the_message_and_leaves_nothing(cx: &
         0,
         "nothing left under the clone root"
     );
+}
+
+/// The steps of the start shown, as they are named, in order.
+fn start_steps(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let states = [", to do", ", running", ", done", ", failed", ", stopped"];
+        window
+            .find_all_by_role(Role::ListItem)
+            .into_iter()
+            .filter_map(|step| step.label().map(str::to_owned))
+            .filter(|step| states.iter().any(|state| step.contains(state)))
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Waits until nothing is left of a start: no agent running, no session, no folder.
+#[cfg(unix)]
+fn nothing_left(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>, dir: &TempDir, pids: &Path) {
+    agents_ended(pids);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let sessions = futures::executor::block_on(engine(cx, workspace).sessions()).unwrap();
+        let made = std::fs::read_dir(dir.0.join("sessions")).map_or(0, Iterator::count);
+        if sessions.is_empty() && made == 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "a session or its folder stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Waits until a slow agent runs: it wrote its pid.
+#[cfg(unix)]
+fn agent_runs(cx: &mut TestAppContext, pids: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(pids).unwrap_or_default().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the agent never started");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Every agent process whose pid is in `pids` ended (within 5 s). Not on Linux: assumed.
@@ -720,9 +768,9 @@ fn agents_ended(pids: &Path) {
     }
 }
 
-/// While its session starts, a draft says so (a progress, not a warning) and Enter sends nothing
-/// more; what the user writes meanwhile stays, and follows into the session's composer once the
-/// first message left the field.
+/// While its session starts, a draft shows its message and its steps in the chat, and Enter sends
+/// nothing more; what the user writes meanwhile stays, and follows into the session's composer,
+/// where the steps are one line, folded.
 #[cfg(unix)]
 #[gpui_kit::test]
 fn a_draft_starting_sends_nothing_more_and_keeps_what_is_written_meanwhile(cx: &mut TestAppContext) {
@@ -741,12 +789,15 @@ fn a_draft_starting_sends_nothing_more_and_keeps_what_is_written_meanwhile(cx: &
             "it says so: {}",
             painted(window)
         );
+        assert!(painted(window).contains("first"), "the message is in the chat");
         // Written meanwhile, and Enter pressed: nothing more starts, nothing is lost.
-        window.input(" then more", cx);
+        window.input("then more", cx);
         window.press("enter", cx);
     })
     .unwrap();
-    assert_eq!(draft_text(cx, &workspace), "first then more");
+    assert_eq!(draft_text(cx, &workspace), "then more");
+    let steps = start_steps(cx, window);
+    assert_eq!(steps.len(), 1, "{steps:?}");
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     let key = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
@@ -768,6 +819,25 @@ fn a_draft_starting_sends_nothing_more_and_keeps_what_is_written_meanwhile(cx: &
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(sent, ["first"]);
+    wait_until(cx, window, |window, _| {
+        !window.find_all_by_label("Session started").is_empty()
+    });
+    assert_eq!(start_steps(cx, window), Vec::<String>::new(), "folded");
+    let header = gpui_kit::ElementId::from((
+        gpui_kit::ElementId::from((gpui_kit::ElementId::from("session-steps"), "strip")),
+        "header",
+    ));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(header, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let steps = start_steps(cx, window);
+    assert!(
+        steps[0].starts_with("Started Slow, done, "),
+        "kept with the session: {steps:?}"
+    );
 }
 
 /// A first message whose session cannot start stays in the field as it was written, its mention
@@ -783,9 +853,10 @@ fn a_mention_stays_an_item_when_the_session_does_not_start(cx: &mut TestAppConte
     open_draft(cx, window, &workspace);
 
     send_draft(cx, window, "look at https://example.com/acme/widget/pull/3");
-    wait_until(cx, window, |window, _| {
-        window.try_find(gpui_kit::ElementId::from("draft-problem")).is_some()
-    });
+    wait_start_failed(cx, window);
+    let steps = start_steps(cx, window);
+    assert!(steps[0].starts_with("Read acme/widget#3, done, "), "{steps:?}");
+    assert!(steps[1].starts_with("Couldn't start Fake, failed, "), "{steps:?}");
     let tokens = |cx: &mut TestAppContext| {
         cx.update(|cx| {
             let shell = workspace.read(cx).shell().unwrap().read(cx);
@@ -857,13 +928,6 @@ fn a_draft_closed_while_its_session_starts_leaves_nothing(cx: &mut TestAppContex
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Its settings are off while it starts (#889).
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(window.find("draft-agent").disabled(), Some(true));
-        assert_eq!(window.find("draft-place").disabled(), Some(true));
-    })
-    .unwrap();
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
 
@@ -972,23 +1036,6 @@ fn review_comments_while_an_items_session_starts_are_refused_and_the_refusal_goe
         );
     })
     .unwrap();
-    // Its settings hold while it starts, and show it: off, saying why (#889).
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        for id in ["start-agent", "start-place"] {
-            let setting = window.find(id);
-            assert_eq!(setting.disabled(), Some(true), "{id} off while it starts");
-            assert!(
-                setting
-                    .description()
-                    .is_some_and(|said| said.contains("while the session starts")),
-                "{id}: {:?}",
-                setting.description()
-            );
-        }
-    })
-    .unwrap();
-    assert_eq!(setting_label(cx, window, "start-agent").as_deref(), Some("Agent: Slow"));
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     let key = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
@@ -1014,12 +1061,13 @@ fn review_comments_while_an_items_session_starts_are_refused_and_the_refusal_goe
     .unwrap();
 }
 
-/// Stopped from its composer while its session starts (Escape, or Stop in Send's place), a
-/// draft stays as it was, its message in its field, and nothing is left: no session, no folder,
-/// no agent running (#895). An item's start stops the same way.
+/// Stopped from its card while its session starts, a draft is where its message was written again:
+/// the message in its field, before what was written meanwhile, its settings free, the card
+/// saying it was stopped; and nothing is left: no session, no folder, no agent running (#895). The
+/// keyboard is back in the field. Sent again, the next start takes the card's place.
 #[cfg(unix)]
 #[gpui_kit::test]
-fn a_starting_session_stopped_from_its_composer_leaves_nothing_and_keeps_the_message(cx: &mut TestAppContext) {
+fn a_starting_session_stopped_leaves_nothing_and_gives_the_message_back(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
     let pids = dir.0.join("agent-pids");
@@ -1029,58 +1077,50 @@ fn a_starting_session_stopped_from_its_composer_leaves_nothing_and_keeps_the_mes
     open_draft(cx, window, &workspace);
 
     send_draft(cx, window, "hello");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while std::fs::read_to_string(&pids).unwrap_or_default().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "the agent never started");
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    agent_runs(cx, &pids);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let stop = window
-            .find_all_by_role(Role::Button)
-            .into_iter()
-            .find(|button| button.label() == Some("Stop starting"));
-        assert!(stop.is_some(), "Stop in Send's place");
-        window.press("escape", cx);
+        window.input("and more", cx);
+        let stop = window.find("start-stop");
+        assert_eq!(stop.label(), Some("Stop starting"));
+        window.click("start-stop", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            !painted(window).contains("Starting the session"),
-            "stopped: {}",
-            painted(window)
-        );
-    })
-    .unwrap();
-    agents_ended(&pids);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        cx.run_until_parked();
-        let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
-        let made = std::fs::read_dir(dir.0.join("sessions")).map_or(0, Iterator::count);
-        if sessions.is_empty() && made == 0 {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "a session or its folder stays");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(draft_text(cx, &workspace), "hello", "the message stays");
+    let steps = start_steps(cx, window);
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert!(steps[0].starts_with("Stopped starting Slow, stopped, "), "{steps:?}");
+    nothing_left(cx, &workspace, &dir, &pids);
+    assert_eq!(
+        draft_text(cx, &workspace),
+        "hello\nand more",
+        "the message, then what was written meanwhile"
+    );
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("draft-panel").is_some(), "still the draft");
         assert_eq!(window.find("draft-agent").disabled(), None, "its settings back");
+        assert!(!window.find_all_by_label("Stopped by you").is_empty());
+    })
+    .unwrap();
+    assert!(field_focused(cx, window, "draft-composer"), "not lost with Stop");
+
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_all_by_label("Stopped by you").is_empty(), "a next start");
+        assert!(!window.find_all_by_label("Starting the session").is_empty());
     })
     .unwrap();
 }
 
-/// An item's start stopped from its composer while its session starts leaves nothing either,
-/// what was written staying in its field (#895).
+/// An item's start stopped while its session starts leaves nothing either, what was written back
+/// in its field (#895).
 #[cfg(unix)]
 #[gpui_kit::test]
-fn an_items_starting_session_stopped_from_its_composer_leaves_nothing(cx: &mut TestAppContext) {
+fn an_items_starting_session_stopped_leaves_nothing(cx: &mut TestAppContext) {
     let (dir, window, workspace) = open_items_with(&[1], |dir| {
         let pids = dir.0.join("agent-pids");
         write_named_agents(dir, &[("slow", "Slow", &slow_agent(dir, &pids, "1"))], "slow");
@@ -1091,34 +1131,45 @@ fn an_items_starting_session_stopped_from_its_composer_leaves_nothing(cx: &mut T
         window.try_find("start-place").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     send_from_start(cx, window, "keep this");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while std::fs::read_to_string(&pids).unwrap_or_default().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "the agent never started");
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    cx.update_window(window, |_, window, cx| window.press("escape", cx))
-        .unwrap();
-    cx.run_until_parked();
-    agents_ended(&pids);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        cx.run_until_parked();
-        let sessions = futures::executor::block_on(engine(cx, &workspace).sessions()).unwrap();
-        let made = std::fs::read_dir(dir.0.join("sessions")).map_or(0, Iterator::count);
-        if sessions.is_empty() && made == 0 {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "a session or its folder stays");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    agent_runs(cx, &pids);
+    click(cx, window, "start-stop");
+    nothing_left(cx, &workspace, &dir, &pids);
     let written = cx
         .update_window(window, |_, window, cx| {
             window.render_frame(cx);
             field_value(window, "start-composer")
         })
         .unwrap();
-    assert_eq!(written, "keep this", "what was written stays");
+    assert_eq!(written, "keep this", "what was written is back");
+}
+
+/// What is written in an item's tab while its session starts follows into the session's
+/// composer, the keyboard with it.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn what_is_written_while_an_items_session_starts_follows(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = open_items_with(&[1], |dir| {
+        let pids = dir.0.join("agent-pids");
+        write_named_agents(dir, &[("slow", "Slow", &slow_agent(dir, &pids, "1"))], "slow");
+    })(cx);
+    let pids = dir.0.join("agent-pids");
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("start-place").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    send_from_start(cx, window, "hello");
+    agent_runs(cx, &pids);
+    cx.update_window(window, |_, window, cx| window.input("then this", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let written = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            field_value(window, "session-composer")
+        })
+        .unwrap();
+    assert_eq!(written, "then this");
+    assert!(field_focused(cx, window, "session-composer"));
 }
 
 /// A first turn the agent refuses comes after the start: the session is a real one, its tab

@@ -7,14 +7,17 @@
 
 use std::rc::Rc;
 
-use gargouille_model::ItemKey;
+use gargouille_model::{Container, ItemKey};
 use gargouille_ui::tokens::{Space, Width};
 use gargouille_ui::{
-    Alert, AlertVariant, ChipFoldLabels, Composer, ComposerStatus, ContextChip, Conversation, ConversationStart,
+    Alert, AlertVariant, Author, ChipFoldLabels, Composer, ContextChip, Conversation, ConversationStart, Markdown,
+    Message, StepsCard,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Div, Stateful, div};
-use gpui_kit::{App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Div, ElementId, Role, ScrollHandle, SharedString, Stateful, TestSupportExt as _,
+    Window, div,
+};
 
 use crate::state::{Bridge, stacks};
 use crate::text;
@@ -39,21 +42,23 @@ pub(crate) fn conversation_start<R>(
 where
     R: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
-    let engine = bridge.engine();
     let chips = items.iter().map(|key| {
-        let reference = engine.reference(key);
-        let chip = ContextChip::new(ElementId::Name(format!("{chips}-{key}").into()), reference.clone());
-        let chip = match bridge.live().progress(key) {
-            Some(progress) => chip.words(stacks::words(progress)),
-            None => chip,
-        };
-        chip.leading(crate::parts::item::mark_of(bridge, key, cx)).on_remove(
-            rust_i18n::t!("start.leave_out", item = reference).into_owned(),
-            remove(key.clone()),
-        )
+        let left_out = rust_i18n::t!("start.leave_out", item = bridge.engine().reference(key)).into_owned();
+        item_chip(key, chips, bridge, cx).on_remove(left_out, remove(key.clone()))
     });
     let composer = composer.attachments(fold_labels(), chips);
     ConversationStart::new(id, label, composer)
+}
+
+/// The chip of item `key`, which the agent reads: its mark, its reference; its id `{chips}-{key}`.
+fn item_chip(key: &ItemKey, chips: &str, bridge: &Bridge, cx: &App) -> ContextChip {
+    let id = ElementId::Name(format!("{chips}-{key}").into());
+    let chip = ContextChip::new(id, bridge.engine().reference(key));
+    let chip = match bridge.live().progress(key) {
+        Some(progress) => chip.words(stacks::words(progress)),
+        None => chip,
+    };
+    chip.leading(crate::parts::item::mark_of(bridge, key, cx))
 }
 
 /// The words of the composer's folded chips.
@@ -104,24 +109,68 @@ pub(crate) fn start_column(id: &'static str, leads: Vec<AnyElement>, start: Conv
         .child(start.h_auto().flex_grow(1.).flex_shrink_0())
 }
 
-/// What the composer of a session not started yet says of its start: the repository looked for
-/// (a first message waiting for it), the one cloned, the session starting, or ready.
-/// Each can be stopped from the composer (Stop in Send's place, Escape): it then leaves nothing.
-pub(crate) fn start_status(looking_for: Option<&str>, cloning: Option<&str>, starting: bool) -> ComposerStatus {
-    let stoppable = |said: String| ComposerStatus::stoppable(said, text("session.draft.stop"));
-    match (looking_for, cloning) {
-        (_, Some(repository)) => {
-            stoppable(rust_i18n::t!("session.draft.cloning", repository = repository).into_owned())
-        }
-        (Some(repository), None) if starting => {
-            stoppable(rust_i18n::t!("session.draft.looking_for", repository = repository).into_owned())
-        }
-        (_, None) if starting => stoppable(text("session.draft.starting").to_string()),
-        _ => ComposerStatus::Ready,
-    }
+/// The column `id` of a conversation while its session starts, as a session's own: what `leads` it
+/// (an item's events and brief), the user's `message`, the `card` of its steps, the `composer` at
+/// its foot; scrolled as `scroll` says.
+pub(crate) fn starting_column(
+    id: &'static str,
+    leads: Vec<AnyElement>,
+    message: Option<Message>,
+    card: Option<StepsCard>,
+    scroll: &ScrollHandle,
+    composer: Composer,
+) -> Div {
+    // Across as a session's conversation and composer are.
+    let across = || div().w_full().max_w(Width::Reading).mx_auto().px(Space::Xl);
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .child(
+                    across()
+                        .py(Conversation::ROW_GAP)
+                        .flex()
+                        .flex_col()
+                        .gap(Conversation::ROW_GAP)
+                        .children(leads)
+                        .children(message)
+                        .children(card),
+                ),
+        )
+        .child(across().pb(Space::Md).child(composer))
 }
 
-/// Why a session did not start, under its start, in the reading column (`id`, its alert
+/// The user's first message while its session starts, in the chat as it will be once it did: its
+/// words (`said`), the `items` its agent reads as chips (`{chips}-{item}`), its bare references read in
+/// `home`.
+pub(crate) fn first_message(
+    said: &SharedString,
+    items: &[ItemKey],
+    chips: &'static str,
+    home: Option<Container>,
+    bridge: &Bridge,
+    cx: &App,
+) -> Message {
+    let mut message = Message::new("start-message", Author::You, text("session.you"));
+    if !said.trim().is_empty() {
+        message = message.body(Markdown::new("start-message-text", said.clone()).when_some(home, Markdown::home));
+    }
+    if !items.is_empty() {
+        let chips = items.iter().map(|key| item_chip(key, chips, bridge, cx));
+        message = message.body(div().flex().flex_wrap().gap(Space::Xs).pt(Space::Xs).children(chips));
+    }
+    message
+}
+
+/// Why a session's first message was refused, under its start, in the reading column (`id`, its alert
 /// `{id}-alert`): found by its id and named by its words, which the design system's alert is not.
 pub(crate) fn start_problem(id: &'static str, problem: SharedString) -> impl IntoElement {
     div()

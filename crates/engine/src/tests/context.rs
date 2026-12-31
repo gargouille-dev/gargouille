@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::agent::{
-    Entry, MessageRole, PromptBlock, PromptContent, ResourceBody, SessionKey, StartOptions, SystemPromptSent,
+    Entry, MessageRole, PromptBlock, PromptContent, ResourceBody, SessionKey, StartOptions, StartSteps,
+    SystemPromptSent,
 };
 use gargouille_model::{ChangeSize, Comment, Discussion, Fact, ItemKey, Reason, Section, Timestamp};
 use serde_json::Value;
@@ -443,6 +444,7 @@ fn review_comments_start_a_session_as_its_first_message() {
             agent: "fake".into(),
             workplace: Workplace::Folder(dir.0.clone()),
             options: StartOptions::default(),
+            before: StartSteps::default(),
         },
         FirstMessage {
             items: vec![key(2)],
@@ -476,6 +478,7 @@ fn start_about(engine: &Engine, dir: &TempDir, text: &str, items: Vec<ItemKey>) 
             agent: "fake".into(),
             workplace: Workplace::Folder(dir.0.clone()),
             options: StartOptions::default(),
+            before: StartSteps::default(),
         },
         FirstMessage {
             text: text.into(),
@@ -715,6 +718,7 @@ fn a_session_about_several_items_is_linked_to_them_and_its_first_prompt_gives_ea
                 links: items.clone(),
                 ..StartOptions::default()
             },
+            before: StartSteps::default(),
         },
         FirstMessage {
             text: "compare".into(),

@@ -133,6 +133,12 @@ pub enum Workplace {
         /// Where in it, and through which connection.
         request: super::WorktreeRequest,
     },
+    /// In git, as [`Worktree`](Self::Worktree), in a repository without a clone: cloned first,
+    /// where the user keeps theirs.
+    ToClone {
+        /// Where in it, and through which connection.
+        request: super::WorktreeRequest,
+    },
 }
 
 /// A session not started yet: what it will start with once its first message is sent
@@ -146,6 +152,9 @@ pub struct SessionDraft {
     pub workplace: Workplace,
     /// How it will start, beyond its agent and folder.
     pub options: StartOptions,
+    /// What its starter did for it already (looked for its repository, say): the first steps of
+    /// its start.
+    pub before: super::StartSteps,
 }
 
 /// The message that starts a session ([`SessionDraft`]): the user's text, what they attached,
@@ -271,6 +280,8 @@ pub struct Transcript {
     pub summary: SessionSummary,
     /// The system prompt it was started with.
     pub system_prompt: Option<String>,
+    /// How its first message started it, step by step; `None` when none did.
+    pub start: Option<super::StartSteps>,
     /// What was said and done, in order: every entry, or the window's.
     pub entries: Vec<TranscriptEntry>,
     /// The steps of the checklist it is on, wherever its entry is in the transcript (a window may

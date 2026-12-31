@@ -24,7 +24,8 @@ pub fn explain(error: &Error) -> SharedString {
             .into(),
         // A first message that did not start its session: why.
         Error::Unsent(unsent) => explain(&unsent.error),
-        error => error.to_string().into(),
+        // Where it works, in git.
+        error => explain_git(error),
     }
 }
 

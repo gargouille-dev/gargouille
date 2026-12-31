@@ -61,7 +61,7 @@ use crate::pages::review::{ReviewPage, SendToAgent};
 use crate::pages::sessions::{
     DraftEvent, DraftPanel, ItemAbout, Known, Listed, Margin, OpenHandler, OpenSession, Reads, SessionDetails,
     SessionFolders, SessionPanel, SessionStart, SessionsView, StartEvent, StartSession, StartedSession,
-    conversation_start, item_about, listed_in, start_problem,
+    conversation_start, first_message, item_about, listed_in, start_column, start_problem, starting_column,
 };
 use crate::pages::settings::{OpenPage, Section, SettingsDialog, SettingsPage, add_connection};
 use crate::pages::views::{FormDone, FormOpening, ItemHandler, OpenView, ViewPage, ViewsPanel, open_view_form};
@@ -257,6 +257,21 @@ enum OpenTab {
     Review(ReviewTab),
     /// One of a frame before this one, not looked at yet.
     Waiting(Waiting),
+}
+
+/// The session's composer `to` takes the place of `from`, its start's: what was written there
+/// while the session started, and the focus when it had it.
+fn written_meanwhile(from: &Entity<ComposerState>, to: &Entity<ComposerState>, window: &mut Window, cx: &mut App) {
+    let (from, to) = (from.read(cx).input().clone(), to.read(cx).input().clone());
+    let rest = from.read(cx).content();
+    if !rest.text().trim().is_empty() {
+        to.update(cx, |to, cx| to.set_value(rest, window, cx));
+        from.update(cx, |from, cx| from.set_value("", window, cx));
+    }
+    if from.read(cx).focus_handle(cx).contains_focused(window, cx) {
+        let focus = to.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
 }
 
 /// The first message of a session being started.
@@ -1125,15 +1140,8 @@ impl Shell {
             cx.subscribe_in(&composer, window, move |shell, _, event: &ComposerEvent, window, cx| {
                 match event {
                     ComposerEvent::Send(prompt) => shell.start_about(&key, prompt.clone(), window, cx),
-                    // Its session's start stopped: what was written stays, nothing is left.
-                    ComposerEvent::Stop => {
-                        if let Some(tab) = shell.item_tab(&key) {
-                            tab.start.sending = None;
-                            let session = tab.start.session.clone();
-                            session.update(cx, |session, cx| session.stop(cx));
-                        }
-                    }
-                    ComposerEvent::Attach(_) => {}
+                    // Its composer never shows Stop: its start's card does.
+                    ComposerEvent::Stop | ComposerEvent::Attach(_) => {}
                 }
             })
         };
@@ -1145,6 +1153,7 @@ impl Shell {
             cx.subscribe_in(&session, window, move |shell, _, event: &StartEvent, window, cx| {
                 match event {
                     StartEvent::Started => shell.item_session_started(&key, window, cx),
+                    StartEvent::Returned => shell.item_message_returned(&key, window, cx),
                     StartEvent::Agent => shell.refresh_start_placeholder(&key, window, cx),
                     StartEvent::AgentsSettings => shell.open_settings(Section::Agents, window, cx),
                 }
@@ -1240,7 +1249,7 @@ impl Shell {
 
     /// The user wrote the first message about item `key`: the session about it starts as its
     /// start says (the agent, where it runs), then the message goes, with the items the agent
-    /// reads. Until then the message stays in the field (the composer keeps what it sends).
+    /// reads.
     fn start_about(&mut self, key: &ItemKey, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         self.start_item_session(key, First::Written(prompt), window, cx);
     }
@@ -1260,8 +1269,9 @@ impl Shell {
 
     /// Starts the session about item `key` with its tab's start ([`SessionStart`], as a
     /// draft's): `first`, what was written or review comments, with the items the agent reads.
-    /// Once it started, its tab shows it ([`Shell::item_session_started`]); refused, why is said
-    /// there and what was written stays. Its tab closed meanwhile, it leaves nothing.
+    /// What was written leaves its field for the chat while it starts. Once it started, its tab
+    /// shows it ([`Shell::item_session_started`]); failed or stopped, what was written is back
+    /// ([`Shell::item_message_returned`]). Its tab closed meanwhile, it leaves nothing.
     fn start_item_session(&mut self, key: &ItemKey, first: First, window: &mut Window, cx: &mut Context<Self>) {
         let mut items = self.first_items(key, cx);
         let message = match &first {
@@ -1296,25 +1306,39 @@ impl Shell {
         let session = tab.start.session.clone();
         // One first message: another while one starts is refused there, said why.
         if !session.read(cx).busy() {
+            if let First::Written(prompt) = &first {
+                let composer = tab.start.composer.clone();
+                composer.update(cx, |composer, cx| composer.accept(prompt, window, cx));
+            }
             tab.start.sending = Some(first);
         }
         session.update(cx, |session, cx| session.start(message, options, window, cx));
     }
 
-    /// The session item `key`'s start started: shown in its tab, its first turn followed, the
-    /// message written leaving its field (what was written since stays). Its tab showing
-    /// another session about it meanwhile, it opens in a tab of its own.
+    /// The session item `key`'s start did not start: what was written is back in its field, before
+    /// what was written meanwhile.
+    fn item_message_returned(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.item_tab(key) else { return };
+        let (composer, session) = (tab.start.composer.clone(), tab.start.session.clone());
+        if let Some(First::Written(prompt)) = tab.start.sending.take() {
+            composer.update(cx, |composer, cx| composer.restore(&prompt, window, cx));
+        }
+        SessionStart::leave_stop(&session, &composer, window, cx);
+        cx.notify();
+    }
+
+    /// The session item `key`'s start started: shown in its tab, its first turn followed. Its tab
+    /// showing another session about it meanwhile, it opens in a tab of its own.
     fn item_session_started(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.item_tab(key) else { return };
         let Some(started) = tab.start.session.update(cx, |session, _| session.take_started()) else {
             return;
         };
-        let first = tab.start.sending.take();
+        tab.start.sending = None;
+        let written = tab.start.composer.clone();
+        let start = tab.start.session.clone();
+        SessionStart::leave_stop(&start, &written, window, cx);
         let (session, turn) = started.started.keep();
-        if let Some(First::Written(prompt)) = &first {
-            let composer = tab.start.composer.clone();
-            composer.update(cx, |composer, cx| composer.accept(prompt, window, cx));
-        }
         let shown = StartedSession {
             key: session,
             agent: started.agent,
@@ -1326,9 +1350,11 @@ impl Shell {
             conversation
                 .panel
                 .update(cx, |panel, cx| panel.follow_turn(turn, window, cx));
+            let to = conversation.panel.read(cx).composer().clone();
             if let Some(tab) = self.item_tab(key) {
                 tab.show(conversation, cx);
             }
+            written_meanwhile(&written, &to, window, cx);
         } else {
             self.open_tab_of(session, Some(shown), window, cx);
             if let Some(panel) = self.session_panel(session).cloned() {
@@ -1442,15 +1468,6 @@ impl Shell {
             return;
         };
         let (key, turn) = started.started.keep();
-        // The field written in had the focus: the session's takes it.
-        let had_focus = panel
-            .read(cx)
-            .composer()
-            .read(cx)
-            .input()
-            .read(cx)
-            .focus_handle(cx)
-            .contains_focused(window, cx);
         let session = StartedSession {
             key,
             agent: started.agent,
@@ -1460,12 +1477,14 @@ impl Shell {
         conversation
             .panel
             .update(cx, |panel, cx| panel.follow_turn(turn, window, cx));
-        let field = conversation.panel.read(cx).composer().read(cx).input().clone();
-        // What was written after the first message, while the session started, follows.
-        let rest = panel.read(cx).composer().read(cx).input().read(cx).content();
-        if !rest.text().trim().is_empty() {
-            field.update(cx, |field, cx| field.set_value(rest, window, cx));
-        }
+        let attached = panel.update(cx, DraftPanel::take_attachments);
+        conversation
+            .panel
+            .update(cx, |panel, cx| panel.attach_pending(attached, cx));
+        let (from, to) = (
+            panel.read(cx).composer().clone(),
+            conversation.panel.read(cx).composer().clone(),
+        );
         self.tabs.replace(
             id,
             OpenTab::Session(Box::new(SessionTab {
@@ -1479,10 +1498,7 @@ impl Shell {
             self.show(Place::Agents, cx);
         }
         self.follow_active(cx);
-        if had_focus {
-            let focus = field.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
-        }
+        written_meanwhile(&from, &to, window, cx);
     }
 
     /// Review comments picked to give the agent of the item's session: into its session (one
@@ -2201,6 +2217,9 @@ impl Shell {
                         let place = if key.path().is_empty() { key.host() } else { key.path() };
                         head = head.part(SourceMark::new("head-source", source), place.to_owned());
                     }
+                    if tab.conversation.is_none() {
+                        head = tab.start.session.read(cx).standing(head);
+                    }
                     let name: SharedString = engine.reference(key).into();
                     let column = self.render_item_column(tab, cx);
                     let first = Self::item_first(key, &tab.model, cx);
@@ -2497,13 +2516,31 @@ impl Shell {
             .map(|(n, event)| event.marker(n, now).into_any_element())
             .chain(ItemPanel::brief(&tab.panel, cx))
             .collect();
-        let column = crate::pages::sessions::start_column("item-timeline", leads, self.render_start(tab, cx));
+        let session = tab.start.session.read(cx);
+        let column = if session.busy() {
+            let bridge = self.bridge.read(cx);
+            let message = session
+                .message()
+                .map(|(said, items)| first_message(said, items, "start-given", session.home(items, cx), bridge, cx));
+            let card = SessionStart::card(&tab.start.session, "start-steps", cx);
+            starting_column(
+                "item-timeline",
+                leads,
+                message,
+                card,
+                session.scroll(),
+                self.start_composer(tab, cx),
+            )
+            .into_any_element()
+        } else {
+            start_column("item-timeline", leads, self.render_start(tab, cx)).into_any_element()
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().child(column))
-            // Why its session did not start: found by its id and named by its words (the design
+            // Why its message was refused: found by its id and named by its words (the design
             // system's alert is neither), as a draft's.
             .children(
                 tab.start
@@ -2516,13 +2553,10 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Where an item's conversation starts: the composer in the middle of the column, what the
-    /// agent reads attached to it (each removable), things to ask under it.
-    fn render_start(&self, tab: &ItemTab, cx: &mut Context<Self>) -> ConversationStart {
-        let engine = Arc::clone(self.bridge.read(cx).engine());
-        let name = engine.reference(&tab.key);
-        let agent = self.start_agent_name(tab.start.session.read(cx).agent(), cx);
-        let composer_label: SharedString = match &agent {
+    /// The composer where an item's conversation starts, or while its session does.
+    fn start_composer(&self, tab: &ItemTab, cx: &App) -> Composer {
+        let session = tab.start.session.read(cx);
+        let label: SharedString = match self.start_agent_name(session.agent(), cx) {
             Some(agent) => rust_i18n::t!("session.composer.label", agent = agent)
                 .into_owned()
                 .into(),
@@ -2531,12 +2565,20 @@ impl Shell {
         let composer = Composer::new(
             "start-composer",
             &tab.start.composer,
-            composer_label,
+            label,
             text("session.composer.send"),
             text("session.composer.stop"),
         )
-        .hint(text("session.composer.hint"))
-        .status(tab.start.session.read(cx).status(cx));
+        .hint(text("session.composer.hint"));
+        session.composer(composer)
+    }
+
+    /// Where an item's conversation starts: the composer in the middle of the column, what the
+    /// agent reads attached to it (each removable), things to ask under it.
+    fn render_start(&self, tab: &ItemTab, cx: &mut Context<Self>) -> ConversationStart {
+        let engine = Arc::clone(self.bridge.read(cx).engine());
+        let name = engine.reference(&tab.key);
+        let composer = self.start_composer(tab, cx);
         let item = tab.key.clone();
         let reads = Self::reads(tab, cx);
         let start = conversation_start(
@@ -2553,6 +2595,11 @@ impl Shell {
                 cx.listener(move |shell, _: &ClickEvent, _, cx| shell.leave_out(&item, left.clone(), cx))
             },
             cx,
+        );
+        // How its last start ended, when it did without a session.
+        let start = start.when_some(
+            SessionStart::card(&tab.start.session, "start-steps", cx),
+            ConversationStart::above,
         );
         let mut start = SessionStart::settings(
             &tab.start.session,

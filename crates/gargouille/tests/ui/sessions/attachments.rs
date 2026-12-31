@@ -12,10 +12,12 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, Window};
 
 use super::entry_seq;
 use crate::support::{
-    Fake, PICTURE, SOURCES, TempDir, child_of, click, draft_with_chosen, entry, focused, key, open_workspace, painted,
-    preview_caption, prompts_received, row_id, send, send_draft, session_model, setup, start_again, start_in_folder,
-    wait_for_preview, wait_until, write_agents,
+    Fake, PICTURE, SOURCES, TempDir, child_of, click, draft_with_chosen, entry, focused, key, open_draft,
+    open_workspace, painted, preview_caption, prompts_received, row_id, send, send_draft, session_model, setup,
+    start_again, start_in_folder, wait_for_preview, wait_until, write_agents,
 };
+#[cfg(unix)]
+use crate::support::{slow_agent, write_named_agents};
 
 /// A PNG the kit's stories show.
 fn screenshot_png() -> gpui_kit::Image {
@@ -657,6 +659,38 @@ fn a_first_message_on_a_start_with_items_gives_them_before_its_attachments(cx: &
     // Sent: the session's tab has no chip left; nothing is attached to its next message.
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
     assert_eq!(composer_chips(cx, window), Vec::<String>::new());
+}
+
+/// What is attached while a draft's session starts stays for the next message: its session's
+/// composer has it once started, what the first message took with it gone.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn what_is_attached_while_a_drafts_session_starts_follows(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let pids = dir.0.join("agent-pids");
+    write_named_agents(&dir, &[("slow", "Slow", &slow_agent(&dir, &pids, "1"))], "slow");
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_draft(cx, window, &workspace);
+    let [first, second] = ["first.md", "second.md"].map(|name| dir.0.join(name));
+    std::fs::write(&first, "one").unwrap();
+    std::fs::write(&second, "two").unwrap();
+    drop_on(cx, window, "draft-composer", std::slice::from_ref(&first));
+    send_draft(cx, window, "read it");
+    // Copied and pasted: a file dropped after a key press is lost (#719).
+    cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let composer = shell.active_draft().unwrap().read(cx).composer().clone();
+        let attached = gargouille_ui::Attached::File(second.clone());
+        composer.update(cx, |_, cx| {
+            cx.emit(gargouille_ui::ComposerEvent::Attach(vec![attached]));
+        });
+    });
+    wait_until(cx, window, |window, _| {
+        chips_within(window, "draft-composer") == ["second.md"]
+    });
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    wait_until(cx, window, |window, _| chips_in(window) == ["second.md"]);
 }
 
 #[gpui_kit::test]

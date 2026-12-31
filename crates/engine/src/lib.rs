@@ -58,6 +58,7 @@ mod search;
 mod session;
 mod sources_file;
 mod stacks;
+mod starting;
 mod sync;
 mod tokens;
 mod views;
@@ -121,6 +122,7 @@ pub use providers::{ConfiguredProvider, KeyChange, Providers, SignInStarted};
 pub use round::{Round, RoundQuery, SessionWindow};
 pub use search::{Filter as SearchFilter, Is as SearchIs, Search, Term as SearchTerm};
 pub use sources_file::{NewConnection, NewFeed, SourcesFile};
+pub use starting::{StartProgress, Starting};
 pub use tokens::{TokenStore, account};
 /// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.
 pub use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -1736,15 +1738,34 @@ impl Engine {
     /// The handle dropped before it answers (the draft closed while it starts), the start stops
     /// at its next step and leaves nothing either; its answer dropped unkept, the session goes
     /// ([`Started`]).
-    pub fn start_with_message(&self, draft: SessionDraft, message: FirstMessage) -> Handle<Started> {
+    ///
+    /// What it does shows as it goes ([`Starting::steps`]): the steps [`Engine::start_steps`]
+    /// says, one that turns out not to be needed leaving (a clone already there). A failure is
+    /// the running step's; kept, the session says how it started
+    /// ([`Transcript::start`](gargouille_model::agent::Transcript::start)). A repository to clone
+    /// first ([`Workplace::ToClone`]) is cloned under
+    /// the first clone root there is, by its forge's host, with the connection's read token (never
+    /// written anywhere); a clone of that very repository already there is used. Never inside
+    /// another clone, nor over a folder that is something else: refused, said why. Stopped
+    /// meanwhile, git is, and what it made is removed.
+    pub fn start_with_message(&self, draft: SessionDraft, message: FirstMessage) -> Starting {
         let (answer, handle) = Handle::pair();
+        let (steps, following) = starting::Steps::new(starting::planned(&self.shared, &draft, &message));
         self.runtime().spawn(agents::start_with_message(
             Arc::clone(&self.shared),
             draft,
             message,
+            steps,
             answer,
         ));
-        handle
+        Starting::new(handle, following)
+    }
+
+    /// The steps starting `draft` with `message` would take, all to come: said while what the
+    /// start waits for is not known yet (where it runs, say).
+    #[must_use]
+    pub fn start_steps(&self, draft: &SessionDraft, message: &FirstMessage) -> gargouille_model::agent::StartSteps {
+        starting::planned(&self.shared, draft, message)
     }
 
     /// Every stored session but sub-agents' ([`Engine::subagents`] lists those of a session),
