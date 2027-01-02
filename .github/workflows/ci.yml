@@ -33,7 +33,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Linux libraries for gpui
-        uses: awalsh128/cache-apt-pkgs-action@e2386ded6683564b40299d8b8e2ecd74275cd899 # v2.1.0
+        uses: awalsh128/cache-apt-pkgs-action@c94039ec936d18cf227a4c6ed35305ea979dd87d # v2.1.1
         with:
           packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1
           version: "1"
@@ -44,13 +44,13 @@ jobs:
         run: cargo fmt --check
       # typos through install-action (checksums, retried downloads): crate-ci/typos downloads its
       # binary with a single wget and failed on GitHub's asset server (HTTP 618).
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
         with:
           tool: typos
       - name: Spelling
         run: typos
       - name: Workflows
-        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        uses: zizmorcore/zizmor-action@1e39f8d373aa54ec2f761ee0c382a90848d21b38 # v0.10.0
         with:
           advanced-security: false
       - name: Rustdoc
@@ -93,14 +93,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Linux libraries for gpui
-        uses: awalsh128/cache-apt-pkgs-action@e2386ded6683564b40299d8b8e2ecd74275cd899 # v2.1.0
+        uses: awalsh128/cache-apt-pkgs-action@c94039ec936d18cf227a4c6ed35305ea979dd87d # v2.1.1
         with:
           packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1
           version: "1"
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
         with:
           tool: cargo-nextest
       - name: Clippy
@@ -125,7 +125,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Linux libraries for gpui, LLVM for the pinned Mesa
-        uses: awalsh128/cache-apt-pkgs-action@e2386ded6683564b40299d8b8e2ecd74275cd899 # v2.1.0
+        uses: awalsh128/cache-apt-pkgs-action@c94039ec936d18cf227a4c6ed35305ea979dd87d # v2.1.1
         with:
           packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1 libllvm22
           version: "1"
@@ -170,7 +170,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Linux libraries for gpui, a virtual display, software Vulkan
-        uses: awalsh128/cache-apt-pkgs-action@e2386ded6683564b40299d8b8e2ecd74275cd899 # v2.1.0
+        uses: awalsh128/cache-apt-pkgs-action@c94039ec936d18cf227a4c6ed35305ea979dd87d # v2.1.1
         with:
           packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1 xvfb mesa-vulkan-drivers
           version: "1"
