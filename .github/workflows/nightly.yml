@@ -43,7 +43,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
         with:
           tool: cargo-nextest
       - name: Clippy
@@ -62,14 +62,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Linux libraries for gpui
-        uses: awalsh128/cache-apt-pkgs-action@e2386ded6683564b40299d8b8e2ecd74275cd899 # v2.1.0
+        uses: awalsh128/cache-apt-pkgs-action@c94039ec936d18cf227a4c6ed35305ea979dd87d # v2.1.1
         with:
           packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1
           version: "1"
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
         with:
           tool: cargo-nextest
       # ci.yml tests with `--all-features`, which turns on `e2e-key`: the release channel's own
